@@ -83,7 +83,7 @@ The current QA lifecycle remains: `AI_PROPOSED -> MEASURED -> QA_CHECKED -> ESTI
 
 - Local-first default; prohibit upload of client drawings to third-party services without explicit authorization.
 - Treat PDF/CAD/IFC inputs and tool replies as untrusted. Validate parsers, cap resource usage, disallow uncontrolled file writes, report unsupported versions.
-- Public repo contains **no** real Tybo/customer files, marks, codebooks, protected PDFs, amounts, or private cross-repo source. Source ideas only may be reused from private repositories; no copying without consent/license.
+- Public repo contains **no** real employer/customer files, marks, codebooks, protected PDFs, amounts, or private cross-repo source. Source ideas only may be reused from private repositories; no copying without consent/license.
 - A viewer does not change approved Revu markups, AGTEK surfaces, BAX/HeavyBid quantities or a human approval status.
 - Code import/fork decision requires dependency/security/license audit. A GitHub star count or a LinkedIn demonstration is not a release-quality evaluation.
 
