@@ -1,6 +1,6 @@
 # Field lessons
 
-Rules that came out of several months of agent-assisted civil takeoffs, July to November 2026. Each one is a failure that actually happened, reduced to what was seen and the rule that now applies.
+Rules that came out of several months of agent-assisted civil takeoffs, July to December 2026. Each one is a failure that actually happened, reduced to what was seen and the rule that now applies.
 
 Project names, clients, people, sheet identifiers and quantities are left out on purpose, as the [data policy](../DATA_POLICY.md) requires. Where a number appears it is a ratio or a rounded proportion, kept only because the size of the error is the lesson. Connector-specific facts are in [mcp-notes.md](mcp-notes.md); the shorter stories behind the three main rules are in [failure-modes.md](failure-modes.md).
 
@@ -20,6 +20,10 @@ These are procedures. Nothing in this repository enforces them yet unless a tool
 
 **The payment clause defines the quantity.** A trench pay width was fixed by the measurement clause while the drawn trench was wider; depth bands were measured from a different surface than the one assumed; edge cuts were incidental to an area item. One item's reading changed three times before anyone read the measurement and payment section. Read it first, and write the pay basis next to the item. Decide which pay item each class of line belongs to, or that it is incidental to another, before measuring.
 
+**List what is needed to build but is not drawn.** The agreed list held fittings only where callouts label them; plugs, test points, adjustment rings and service stubs had no line, although the specification said such items are "not necessarily shown". Take that list from the payment clauses, give each line a rule or a NOT PLANNED reason, and reconcile it against an independent list from a colleague when one exists: each side had item groups the other lacked.
+
+**Restoration that is not on the drawings: the standard and the surface first.** Reinstatement over trenches was first taken as a strip of trench width plus a margin, from linework. Looked at from street level, the walk was concrete panels, which come out whole, joint to joint, with everything standing on them. One row changed fourfold and then went to zero in an afternoon. In order: read the owner's reinstatement standard; take the surface type and joint spacing at each spot from the existing-feature layers and dated street-level imagery; build the zone from drawn curb and property lines, and label any closing edge you invent as assumed; list everything standing on the surface as its own line; get the method agreed on one location before doing the rest.
+
 ## 2. Reading the drawing
 
 **A callout points with its leader, not with its text.** Features were located where the label sat instead of where its arrow ended, and one label serving two leaders was counted once. Follow the leader to its end; count leaders, not text blocks.
@@ -27,6 +31,10 @@ These are procedures. Nothing in this repository enforces them yet unless a tool
 **The whole detail in the frame, or no reading.** An agent rendered a crop that cut off half of a detail, with the leader's arrowhead outside the frame, and then stated which edge the leader pointed to. Cite a leader, note or dimension only from a frame that holds the detail's title and both ends of every leader. If printed words are cut by the frame edge, the frame is too small.
 
 **Read the governing detail as a picture, and register its leaders first.** Before an edge, zone or linear takeoff, render each relevant section and typical detail and list every leader that carries a work verb (sawcut, seal, mill, remove): what it points at, depth, material, the plan element and the pay item. Resolve every conditional ("IF REINFORCED", "WHICHEVER IS SMALLER") per location. A row carrying two values is not ready to hand over.
+
+**A printed station and offset beat the drawn symbol.** Short leads measured to symbol centres came out almost a tenth short of the lengths computed from printed stations and offsets: the printed offset referred to the edge of the structure, not its centre. Where a structure carries printed coordinates, compute the length from them, compare with the markup and report the difference.
+
+**Tie two sheets by two features printed on both.** A side-street alignment was joined to the main street on an assumed origin and sat more than ten metres off; a person saw the empty strip before the agent did. Join sheets, alignments or a control model only through two or more common features, and report the residual before any quantity crosses the join.
 
 **Nested and adjacent dimensions.** A minimum width was read as the neighbouring radius; the outer of three nested widths was the one that mattered. Read the whole dimension chain and check that it closes.
 
@@ -66,6 +74,8 @@ These are procedures. Nothing in this repository enforces them yet unless a tool
 
 **Overlap-test lines as well as polygons.** New edge lines sat on top of existing ones, and at shared joints both neighbours were drawn with full perimeters: four cuts where the method needs two. Overlapping polygons of one item summed to nearly twice their union. Fix the geometry, never the total: a deduction kept in a spreadsheet leaves the wrong markup on the sheet.
 
+**The same ground on several drawing sets is counted on one.** A patch drawn on two utility drawings was counted twice, three times in one day in different forms, and each was found only by a second reader of the saved files. An overlap check that works within one sheet cannot see this. Name the owning sheet in the subject and mark the copies on other sheets as reference.
+
 **The pay item comes from the drawing's hatch.** Surface items were assigned from a background fill instead of the vector hatch read against the legend, and the check meant to catch it compared our polygons with our own earlier polygons. Every geometric check references the drawing's linework or hatch.
 
 **The sequence changes the quantities.** Once a removal or pour sequence is chosen, joints shared by units done in different shifts are cut twice and shift counts change. Re-derive every dependent quantity, and have a generated schedule assert that every unit was placed exactly once.
@@ -79,6 +89,12 @@ These are procedures. Nothing in this repository enforces them yet unless a tool
 ## 4. Verifying
 
 **A check must be able to fail.** If you cannot state the result that would falsify it, it is not a check. A test that compares our markups with our own earlier markups cannot fail. Two agents that share a model or a reading method verify arithmetic only.
+
+**Set the pass mark before the run.** One control comparison had its expected result and tolerance written down first, and the zone that fell outside the band was investigated. Another compared depth per square metre, matched, and hid that a large share of the area was missing from the model. Reconcile area before volume, and do not file missing scope under "known limits".
+
+**On a rotated page, look at the saved file.** Five markups landed a quarter turn away from where they were proposed. Their lengths were right, the readback matched, single-markup thumbnails looked fine, and the writer's own check used the same transform as the write. A second reader found it by rendering the saved page. After the first write on every sheet, and always on a rotated one, render the saved file with its annotations.
+
+**A reviewer's minimum is hash, recompute and a full-page render.** Recomputing markups from their own vertices proves arithmetic. Only the render, or a measurement of the drawing's own vectors, says anything about place.
 
 **A coincidence is not a verification, in either direction.** A wrong total agreed closely with the length of a CAD layer and was marked verified. The layer drew a different physical thing. A check names the physical object on both sides.
 
@@ -110,6 +126,10 @@ These are procedures. Nothing in this repository enforces them yet unless a tool
 
 **Every quantity gets a markup.** Quantities that existed only in a spreadsheet could not be split, challenged or found on the drawing. Draw computed geometry too and label it as calculated.
 
+**Markups first, then the workbook from the saved file.** Two workbook versions were issued while the markups still showed the earlier geometry, and a reviewer looking at the drawing saw no change. Change the markups, save, read back, and generate the workbook from that file. No row leaves before its geometry has been rendered over the sheet.
+
+**Evidence a person can follow.** Crops without their sheet were rejected three times; a label typed in by coordinate missed its feature; questions used the agent's internal ids. Show the whole sheet with a numbered highlight beside the enlarged crop, with file name, sheet and page; place labels from the feature's geometry; ask in plain words.
+
 **A reviewer must be able to reproduce every quantity from the markups list.** Every workbook row carries its origin: a markup subject, a calculation from named markups, or a placeholder. A conversion shows source unit, factor and result. Say where to find each quantity: sheet, filter text, tab and row.
 
 **Subject conventions.** Search in a markup list is a substring match, so a search for one code also finds longer codes that contain it. Put codes first, listed one by one and never as a range, then a separator, then the drawing's own wording, the same in every file. Keep zones, dates, sequence and review status out of the subject, in the label or a column.
@@ -123,6 +143,12 @@ These are procedures. Nothing in this repository enforces them yet unless a tool
 ## 7. Running agents
 
 **One writer per markup application.** The connector is one bridge to one window for the whole machine. Two sessions writing at once land in each other's documents.
+
+**Saved means the file changed on disk.** A save step answered "not saved" several times in one session and was counted as a save; a person's "saved" was wrong for some tabs; a readback sent together with the save read the old file. Accept a save only from the file's new modified time and hash, tab by tab, and never send the save and the readback together.
+
+**A fix is done when it is merged and installed.** A change to a noisy guard was recorded as done on the day it was written, while the installed copy stayed the old one for eleven days and fired dozens of times a day on one job. "Done" on a branch is "in review".
+
+**A tool fault that pushes work outside the tools is reported that day.** One failing tool call moved a whole job to hand-typed requests with no record, no history and no checks, and the fault sat in a job note for ten days. The same goes for a hold: it needs an owner, a condition and a date, or it outlives its reason.
 
 **A write approval is typed by the person in the session that writes.** An approval relayed by another agent session is information, not approval.
 

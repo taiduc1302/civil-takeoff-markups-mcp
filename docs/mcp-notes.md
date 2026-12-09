@@ -56,6 +56,8 @@ Added 2026-12-08. Each item cost at least one wasted round trip. Re-test before 
 
 **Classify the error before touching the payload.** These are document or connector states, not payload faults: "MCP disabled", "Revu needs to be restarted to use MCP", "MCP command already in progress", "No active document", "Cannot modify ReadOnly markups", "Not allowed due to security restrictions", "File is locked". Before asking for a restart, look for an open modal dialog in the application; one such dialog caused three pointless restarts.
 
+**"Needs to be restarted" and "MCP disabled"** (added 2026-12-09). "Revu needs to be restarted to use MCP" came back from an open-file call nine times in two sessions and cleared every time without a restart, after a dialog was closed or the file was opened by hand; every call sent beside it answered "already in progress". Send one call at a time, look for a dialog, retry one read, and only then consider a restart. The opposite case: "MCP disabled" kept coming back after the preference had been ticked in a running application, until the application was restarted.
+
 **Requests**
 
 - `pageNumber` belongs inside each markup. At the top level it returns an invalid page index for any value, which looks like the wrong-document error.
@@ -65,6 +67,10 @@ Added 2026-12-08. Each item cost at least one wasted round trip. Re-test before 
 - Listing all markups of a large document can return more than a megabyte. List per page.
 - A custom `status` value is rejected unless a state model defines it.
 - A custom-column import replaces the whole column set: export, append, re-import.
+- On later builds a count can be created as a polygon with a count intent and a list of centres, and its members moved by setting the centres again. Re-test on your build; the earlier note above still describes what was seen in September.
+- A label set through a property change applies to measurements only; on a plain line the text went into the comment.
+- Layers can be added to a copy of the PDF with a PDF library before it is opened; the connector then accepts them.
+- A length is drawn with its leader a few points off the measured points. The offset is display only, and reviewers ask about it.
 
 **Documents and pages**
 
