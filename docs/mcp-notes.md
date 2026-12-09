@@ -50,6 +50,44 @@ In order:
 
 Only after all four is it reasonable to suspect the connector itself. Starting a fresh conversation cannot fix a malformed request, and the appearance that it might has cost several wasted sessions.
 
+## Further observations (September to November 2026)
+
+Added 2026-12-08. Each item cost at least one wasted round trip. Re-test before relying on any of them.
+
+**Classify the error before touching the payload.** These are document or connector states, not payload faults: "MCP disabled", "Revu needs to be restarted to use MCP", "MCP command already in progress", "No active document", "Cannot modify ReadOnly markups", "Not allowed due to security restrictions", "File is locked". Before asking for a restart, look for an open modal dialog in the application; one such dialog caused three pointless restarts.
+
+**Requests**
+
+- `pageNumber` belongs inside each markup. At the top level it returns an invalid page index for any value, which looks like the wrong-document error.
+- An `add_markup` batch is all-or-nothing: one self-intersecting area rejects the whole batch. Split self-touching rings first.
+- Holes in an area go in `shape.cutouts`; paths close with `H`.
+- One call at a time. Parallel calls return "MCP command already in progress".
+- Listing all markups of a large document can return more than a megabyte. List per page.
+- A custom `status` value is rejected unless a state model defines it.
+- A custom-column import replaces the whole column set: export, append, re-import.
+
+**Documents and pages**
+
+- Writes go to whatever document is in front. Page count and page size do not prove which one that is: two documents had the same number of pages of the same size. Prove it by page labels or a text search for a sheet number, immediately before each write batch.
+- "Measurement requires a scale" means the page, or the viewport the points fall in, has no scale. A viewport calibration is not visible in the page information; prove it with one disposable length on a printed dimension.
+- A page whose MediaBox does not start at 0,0 shifts every markup by that origin. Rotated pages (`/Rotate`) have a displayed frame that differs from the content frame.
+- A digitally signed PDF can refuse a page-scale change ("protected scale", reported as a security restriction) while still accepting markups.
+- Hide captions and per-segment values on dense sheets; the numbers stay in the markups list.
+
+**Saving and reading back**
+
+- The connector cannot save. On a local file a created measurement lives in the application's memory until a person or a separate step saves it, and the unsaved marker is not set reliably by connector edits. Save after every batch and keep the payloads so a batch can be replayed.
+- The application overwrites a measurement's comment with its quantity. Keep traceability in the subject.
+- A thumbnail of one markup shows only that markup; it cannot show whether it sits in the right place.
+- When reading a saved PDF with a library, group members and replies are separate annotations pointing at a parent (`/IRT`); counting them as markups inflated one count by about half. Page insertion with a PDF library can drop those children and the page scale: compare markup counts per page after any split or merge.
+- A markup created or reshaped with a PDF library keeps stale stored quantity text, or a library placeholder. Compute totals from geometry and compare with the stored text; never read the stored text alone.
+
+**Shared sessions**
+
+- In a shared review session, layers and custom columns were refused, and markups that arrived inside an uploaded document were read-only for everyone. Say which markups will stay editable before uploading.
+- A `true` from the connector, or an immediate readback, does not prove a session write persisted. Wait for the session to show it, and never resend additions while it lags.
+- Large property updates in one call started a long sync and then a "busy" state. Batches of about a hundred were safe.
+
 ## Version note
 
-Everything above was observed against Revu 21 with the MCP connector as of **2026-09-17**. The payload-shape change described in step 1 happened between July and September 2026. Re-test rather than trusting these notes if they are more than a few weeks stale, and open an issue if behaviour has moved.
+Everything above the "Further observations" section was observed against Revu 21 with the MCP connector as of **2026-09-17**; that section was observed on later builds through November 2026. The payload-shape change described in step 1 happened between July and September 2026. Re-test rather than trusting these notes if they are more than a few weeks stale, and open an issue if behaviour has moved.

@@ -32,6 +32,7 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `docs/traceability-contract.md` | How every markup is named, and why the record lives outside the PDF |
 | `docs/qa-lifecycle.md` | The status ladder. What an agent may set, and what only a person may set |
 | `docs/failure-modes.md` | Ways this fooled me, and the checks that survived |
+| `docs/field-lessons.md` | Rules from several months of agent-assisted takeoffs, with project data removed |
 | `docs/municipal-context-check.md` | Optional jurisdiction-specific permit/fee/timing preflight, with evidence and human review rules |
 | `docs/mcp-notes.md` | Practical notes on the connector: payload shape, measurement intents, what it can't do |
 | `tools/build_synthetic_sheet.py` | Generates the synthetic plan-and-profile sheet and derives the markup geometry from it |
