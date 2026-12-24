@@ -53,6 +53,17 @@ class SavedCase(unittest.TestCase):
         return report["markups"][0]
 
 
+class LayerTests(SavedCase):
+    def test_markup_on_a_layer_that_is_switched_off(self):
+        path = self.file(f"{LINE} {MEASURE} /Contents (50.00 m)")
+        for on in (True, False):
+            with fitz.open(path) as doc:
+                doc.xref_set_key(doc[0].annot_xrefs()[0][0], "OC", f"{doc.add_ocg('Takeoff', on=on)} 0 R")
+                other = path.with_name(f"layer-{on}.pdf")
+                doc.save(other)
+            self.assertEqual(read_saved(other)["markups"][0]["problems"], [] if on else ["it is on a layer that is switched off"])
+
+
 class ExampleTests(unittest.TestCase):
     def test_every_markup_of_the_marked_example_with_its_number(self):
         report = read_saved(EXAMPLE)
@@ -188,10 +199,13 @@ class FileTests(SavedCase):
     def test_command(self):
         good = self.file(f"{LINE} {MEASURE} /Contents (Duct\\r50.00 m) /Subj (\\320\\237)", name="good.pdf")
         stale = self.file(f"{LINE} {MEASURE} /Contents (Duct\\r51.00 m)", name="stale.pdf")
+        grouped = self.file(f"{LINE} {MEASURE} /Contents (Duct\\r50.00 m)", f"{LINE} {MEASURE} /Contents (51.00 m) /IRT 5 0 R",
+                            name="grouped.pdf")
+        nothing = self.file("/Subtype /FreeText /Contents (50.00 m)", name="nothing.pdf")
         locked = self.file(name="locked.pdf", encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
         text = Path(self.tmp.name) / "text.pdf"
         text.write_text("no pdf", encoding="utf-8")
-        for args, code in (([good], 0), ([stale], 1), ([locked], 2), ([text], 2), (["none.pdf"], 2), ([], 2)):
+        for args, code in (([good], 0), ([stale], 1), ([grouped], 1), ([nothing], 1), ([locked], 2), ([text], 2), (["none.pdf"], 2), ([], 2)):
             out = io.StringIO()
             with self.subTest(args=args), contextlib.redirect_stdout(out):
                 self.assertEqual(main([str(arg) for arg in args]), code)

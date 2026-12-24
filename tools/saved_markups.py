@@ -11,7 +11,8 @@ scale. A number that cannot be read is None with a reason, never zero.
 This reads a file. It cannot tell which program wrote it, whether its scale is the scale of the drawing, or
 whether a markup lies on the right feature.
 
-Exit codes: 0 every measurement reads well, 1 something is wrong with at least one, 2 the file cannot be read.
+Exit codes: 0 every measurement reads well, 1 something is wrong with at least one or there is none, 2 the file
+cannot be read.
 """
 from __future__ import annotations
 
@@ -184,7 +185,9 @@ def _markup(obj, page_index, label):
               "author": text["T"], "shape": (raw["Subtype"] or "/unknown")[1:], "measurement_type": None,
               "points": _pairs(raw["L"] if raw["Subtype"] == "/Line" else raw["Vertices"]),
               "rect": _numbers(raw["Rect"], 4), "quantity": None, "unit": None, "stored_text": text["Contents"],
-              "scale_text": None, "ratio": None, "geometry_quantity": None, "not_measured": None, "problems": []}
+              "scale_text": None, "ratio": None, "geometry_quantity": None, "not_measured": None, "problems": [],
+              "looks_measured": (raw["Subtype"], raw["IT"]) in KINDS or raw["Measure"] is not None
+              or raw["MeasurementTypes"] is not None}
     if not text["NM"]:
         markup["problems"].append("it has no id of its own (/NM)")
     if isinstance(raw["F"], int) and raw["F"] & (2 | 32):
@@ -221,6 +224,7 @@ def read_saved(path):
     with fitz.open(stream=data, filetype="pdf") as doc:
         if doc.needs_pass:
             raise ValueError("password-protected PDF cannot be read")
+        switched_off = {xref for xref, layer in (doc.get_ocgs() or {}).items() if not layer["on"]}
         pdf, producer = mupdf.pdf_document_from_fz_document(doc.this), doc.metadata.get("producer") or ""
         for page in doc:
             label = page.get_label() or str(page.number + 1)
@@ -236,6 +240,8 @@ def read_saved(path):
                 markup = _markup(obj, page.number, label)
                 if unit not in (None, 1):
                     markup["problems"].append("the page has a unit of its own (/UserUnit), so its points are not points")
+                if mupdf.pdf_to_num(mupdf.pdf_dict_gets(obj, "OC")) in switched_off:
+                    markup["problems"].append("it is on a layer that is switched off")
                 belongs = not mupdf.pdf_is_null(mupdf.pdf_dict_gets(obj, "IRT"))
                 (grouped if belongs else markups).append(markup)
     ids = [markup["native_id"] for markup in markups]
@@ -259,7 +265,8 @@ def main(argv=None):
         print(f"UNRESOLVED: {exc}")
         return 2
     print(json.dumps(report, indent=2, ensure_ascii=False))
-    return 1 if any(markup["problems"] for markup in report["markups"]) else 0
+    marks = report["markups"] + report["grouped_or_replies"]
+    return 0 if any(mark["looks_measured"] for mark in marks) and not any(mark["problems"] for mark in marks) else 1
 
 
 if __name__ == "__main__":
