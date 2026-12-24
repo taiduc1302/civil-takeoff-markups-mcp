@@ -269,17 +269,16 @@ def inspect_pdf(path, page_index=0, max_items=10000):
         page.set_rotation(0)
         zoom = min(2, math.sqrt(4e7 / max(visible[2] * visible[3], 1)))
         sheet = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=fitz.csGRAY)
-        pixels = sheet.samples
+        pixels, wide, high, stride = sheet.samples, sheet.width, sheet.height, sheet.stride
 
         def painted(x, y):
             column, row = math.floor(x * zoom), math.floor(y * zoom)
-            return (0 <= column < sheet.width and 0 <= row < sheet.height
-                    and pixels[row * sheet.stride + column] < 255)
+            return 0 <= column < wide and 0 <= row < high and pixels[row * stride + column] < 255
 
         def blank(box):
             left, top = (max(0, math.floor(value * zoom)) for value in box[:2])
-            right, bottom = min(sheet.width, math.ceil(box[2] * zoom)), min(sheet.height, math.ceil(box[3] * zoom))
-            return not any(pixels[row * sheet.stride + left:row * sheet.stride + right].strip(b"\xff")
+            right, bottom = min(wide, math.ceil(box[2] * zoom)), min(high, math.ceil(box[3] * zoom))
+            return not any(pixels[row * stride + left:row * stride + right].strip(b"\xff")
                            for row in range(top, bottom))
 
         drawings = page.get_drawings(extended=True)

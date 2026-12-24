@@ -53,7 +53,8 @@ class PathCase(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def save(self, content, name="sheet.pdf", keys=(), size=(600, 400), image=None):
+    def save(self, content, name="sheet.pdf", keys=(), size=(600, 400), image=None, more_pages=()):
+        """more_pages: the keys of further pages that show the same content."""
         path = Path(self.tmp.name) / name
         doc = fitz.open()
         page = doc.new_page(width=size[0], height=size[1])
@@ -67,12 +68,15 @@ class PathCase(unittest.TestCase):
         stream = doc.get_new_xref()
         doc.update_object(stream, "<<>>")
         doc.update_stream(stream, before + b"\n" + content.encode())
-        page.set_contents(stream)
         if not image:
             doc.xref_set_key(page.xref, "Resources", "<</Font<</F0<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>"
                                                      "/ExtGState<</CLEAR<</CA 0>>>>>>")
-        for key, value in keys:
-            doc.xref_set_key(page.xref, key, value)
+        resources = doc.xref_get_key(page.xref, "Resources")[1]
+        for page_keys in (keys, *more_pages):
+            page = page if page_keys is keys else doc.new_page(width=size[0], height=size[1])
+            page.set_contents(stream)
+            for key, value in (("Resources", resources), *page_keys):
+                doc.xref_set_key(page.xref, key, value)
         doc.save(path)
         doc.close()
         return path
@@ -413,9 +417,10 @@ class FrameTests(PathCase):
     def test_points_come_back_as_they_are_written_in_the_file(self):
         """The operators are in PDF user space whatever the page boxes and the rotation are."""
         line = [(100, 100), (300, 100), (420, 250)]
+        path = self.save(way(*line) + way((100, 300), (300, 300)), more_pages=[self.keys(*page) for page in self.PAGES[1:]])
         for number, page in enumerate(self.PAGES):
             with self.subTest(page=page):
-                report = self.report(way(*line) + way((100, 300), (300, 300)), name=f"{number}.pdf", keys=self.keys(*page))
+                report = inspect_pdf(path, number)
                 self.assertPoints(choose_path(report, [line[0], line[-1]])["points"], line)
                 shown = to_reader(report, line)
                 self.assertPoints(to_user_space(report, shown), line)
@@ -625,19 +630,19 @@ class PreviewTests(PathCase):
         return hits and [min(x for x, _ in hits), min(y for _, y in hits), max(x for x, _ in hits), max(y for _, y in hits)]
 
     def test_overlay_lies_on_the_line_on_turned_cropped_and_shifted_pages(self):
-        line = [(100, 100), (300, 100), (420, 250)]
-        for number, page in enumerate(FrameTests.PAGES[::4]):
+        line, pages = [(100, 100), (300, 100), (420, 250)], FrameTests.PAGES[::4]
+        # Both lines belong to one drawing object, as in a file that puts all lines of a style into one path.
+        path = self.save(" 100 100 m 300 100 l 420 250 l 100 101.5 m 300 101.5 l S ",
+                         more_pages=[FrameTests.keys(self, *page) for page in pages[1:]])
+        before = path.read_bytes()
+        for number, page in enumerate(pages):
             with self.subTest(page=page):
-                # Both lines belong to one drawing object, as in a file that puts all lines of a style into one path.
-                both = " 100 100 m 300 100 l 420 250 l 100 101.5 m 300 101.5 l S "
-                path = self.save(both, f"{number}.pdf", FrameTests.keys(self, *page))
-                before = path.read_bytes()
                 png = Path(self.tmp.name) / f"{number}.png"
-                chosen = choose_path(inspect_pdf(path), [line[0], line[-1]])
+                chosen = choose_path(inspect_pdf(path, number), [line[0], line[-1]])
                 self.assertEqual(preview_path(path, chosen, png, dpi=72)["others_drawn"], 1)
                 self.assertEqual(path.read_bytes(), before)
                 with fitz.open(path) as doc:
-                    black = self.box_of(doc[0].get_pixmap(), lambda r, g, b: max(r, g, b) < 150)
+                    black = self.box_of(doc[number].get_pixmap(), lambda r, g, b: max(r, g, b) < 150)
                 red = self.box_of(fitz.Pixmap(str(png)), lambda r, g, b: r > 200 and g < 90 and b < 90)
                 self.assertLessEqual(max(abs(p - q) for p, q in zip(black, red)), 2, (black, red))
                 orange = self.box_of(fitz.Pixmap(str(png)), lambda r, g, b: r > 200 and 110 < g < 200 and b < 120)
