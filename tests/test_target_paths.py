@@ -323,6 +323,44 @@ class JoinTests(PathCase):
                     found = choose_path(self.report("1.2 w" + content_), [(200, 200), (200, end)])
                     self.assertAlmostEqual(found["length_pt"], end - 200, places=3)
                     self.assertLessEqual(len(found["other_ways"]), 1)
+        with self.subTest("another way over two lines that run on beyond the points is named"):
+            content = way((20, 200), (300, 200)) + " 1.5 w" + way((300, 100), (300, 380)) + " 0.7 w" + way((100, 200), (100, 320), (300, 320))
+            found = choose_path(self.report("1.2 w" + content), [(100, 200), (300, 320)])
+            self.assertEqual([(line["leaves_at"], line["comes_back_at"]) for line in found["other_ways"]], [([100, 200], [300, 320])])
+
+    def test_hatching_at_the_line_is_no_other_way(self):
+        """An edge along a patch with 45 degree hatch, whole or in part; the lines at the end of the patch in several styles."""
+        def hatch(step, x0=200, x1=400, y0=200, y1=260, first=None):
+            found = ""
+            for c in range(x0 - (y1 - y0) + (step // 2 if first is None else first), x1, step):  # x = c + (y - y0)
+                low, high = max(c, x0), min(c + y1 - y0, x1)
+                found += way((low, y0 + low - c), (high, y0 + high - c))
+            return " 0.18 w" + found
+        edges, cuts = way((50, 200), (550, 200)) + way((50, 260), (550, 260)), way((200, 200), (200, 260)) + way((400, 200), (400, 260))
+        for step in (4, 12, 20):
+            for name, content, ends in (
+                    ("a part of the edge", edges + " 0.5 w" + cuts, [(200, 200), (400, 200)]),
+                    ("the whole edge", edges + " 0.5 w" + cuts, [(50, 200), (550, 200)]),
+                    ("the end of the patch", edges + " 0.5 w" + cuts, [(400, 200), (400, 260)]),
+                    ("match lines", way((200, 200), (400, 200)) + way((200, 260), (400, 260)) + " 1 w" + way((200, 150), (200, 320))
+                     + way((400, 150), (400, 320)), [(200, 200), (400, 200)]),
+                    ("the outline in one stroke, one side", way((200, 260), (200, 200), (400, 200), (400, 260)), [(200, 200), (400, 200)]),
+                    ("the edge of a side street", way((50, 200), (550, 200)) + way((400, 200), (400, 260)), [(50, 200), (550, 200)])):
+                with self.subTest(name, step=step):
+                    found = choose_path(self.report(" 0.7 w" + content + hatch(step)), ends, part=True)
+                    self.assertAlmostEqual(found["length_pt"], length(ends), places=3)
+                    self.assertEqual(found["other_ways"], [])
+        for step in (4, 20):
+            with self.subTest("one of the lines ends in the corner of the patch", step=step):
+                found = choose_path(self.report(" 0.7 w" + edges + " 0.5 w" + cuts + hatch(step, first=0)), [(200, 200), (400, 200)], part=True)
+                self.assertEqual([(line["leaves_at"], line["comes_back_at"]) for line in found["other_ways"]], [([340, 200], [400, 200])])
+                content = way((200, 200), (400, 200)) + way((200, 260), (400, 260)) + " 1 w" + way((200, 150), (200, 320)) + way((400, 150), (400, 320))
+                found = choose_path(self.report(" 0.7 w" + content + hatch(step, first=0)), [(200, 200), (400, 200)])
+                self.assertEqual(found["other_ways"], [])
+        with self.subTest("one line at the corner of the patch is named, and stops nothing"):
+            found = choose_path(self.report(" 0.7 w" + edges + " 0.5 w" + cuts + " 0.18 w" + way((380, 200), (400, 220))),
+                                [(200, 200), (400, 200)], part=True)
+            self.assertEqual([(line["leaves_at"], line["comes_back_at"]) for line in found["other_ways"]], [([380, 200], [400, 200])])
 
     def test_what_leads_nowhere_else_is_no_other_way(self):
         """Laterals, a crossing, a line drawn over a part of the chosen one, and a second duct in the same trench."""

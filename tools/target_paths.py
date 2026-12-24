@@ -570,14 +570,28 @@ def _symbol(line):
     return [min(xs), min(ys), max(xs), max(ys)] if small else None
 
 
+def _hatching(lines, meets, style):
+    """The lines of a hatch: three or more straight ones of one other style and direction that end on the chosen line."""
+    found = defaultdict(set)
+    for number, _ in meets:
+        points = lines[number]["points"]
+        if len(points) == 2 and lines[number]["style"] != style:
+            turn = math.degrees(math.atan2(points[1][1] - points[0][1], points[1][0] - points[0][0]))
+            for direction in {math.floor(turn) % 180, math.ceil(turn) % 180}:  # 44.99 and 45.01 have one in common
+                found[json.dumps(lines[number]["style"]), direction].add(number)
+    return set().union(*(numbers for numbers in found.values() if len(numbers) >= 3))
+
+
 def _other_ways(pieces, line, places, near, lines, index, tolerance):
     """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
 
     The lines of one way may have several styles, as in a main that changes its width at a lateral, and at one place it
     may go on from the side of a line of another style; see _groups. from and to: how far along the stretch. open: a line
     of the chosen style leaves it or comes back to it, and no given point between these two places tells which way is meant.
-    Two groups that only touch at the side are listed and leave nothing open where one of them runs past the chosen line:
-    a main and the property line pass both ends of a lateral, and the next lateral joins them.
+    Two groups that only touch at the side count if both touch the stretch with more than its own rest and the lines of a
+    hatch. They are listed and leave nothing open where one of them runs past the chosen line:
+    a main and the property line pass both ends of a lateral, and the next lateral joins them. Nor does a way leave
+    anything open that only a hatch line leads away from the stretch, for example into the corner of a patch.
     The rest of the chosen line itself, before and after the stretch, counts as another line. Where the stretch does not
     leave the box of a small symbol, there is no way of its own: a main that runs on behind a manhole touches its circle.
     """
@@ -585,38 +599,51 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     on_it, nodes = Near([stretch]), _nodes(stretch)
     by = {number for x, y in on_it.cells for i in (-1, 0, 1) for j in (-1, 0, 1)
           for number, _ in index.cells.get((x + i, y + j), ())}
-    rest, small = [], []
+    rest, small, beyond = [], [], set()  # beyond: the rest of the chosen line itself
     for number, other in enumerate(lines):
-        rest += _without(other, on_it, nodes) if number in by else [other]
+        parts = _without(other, on_it, nodes) if number in by else [other]
+        rest += parts
         small += [_symbol(other)] * (len(rest) - len(small))  # as it was drawn: one side of it may lie on the chosen line
+        beyond.update(range(len(rest))[len(rest) - len(parts):] if other is line else ())
     there = Near(rest)
-    (group, sides), touched, alike = _groups(rest, there), defaultdict(set), set()
+    group, sides = _groups(rest, there)
     meets = [(number, node) for number, other in enumerate(rest) for node in _nodes(other)]
     meets += [(number, node) for node in nodes for number, _ in there.at(node, JOIN)]
-    for number, node in meets:
-        if at := _places(on_it, node):
-            touched[group[number]].update(at)
-            alike.update({group[number]} if rest[number]["style"] == line["style"] else ())
+    meets = [(number, at) for number, node in meets if (at := _places(on_it, node))]
     given = [place - places[0] for place in places]
+
+    def contacts(without=()):
+        """({group: its places on the stretch}, the groups of which a line of the chosen style touches it)."""
+        touched, alike = defaultdict(set), set()
+        for number, at in meets:
+            if number not in without:
+                touched[group[number]].update(at)
+                alike.update({group[number]} if rest[number]["style"] == line["style"] else ())
+        for point, end in ((near[0], 0), (near[-1], given[-1])):  # what passes within the tolerance fits that point as well
+            here = [number for number, _ in there.at(point, tolerance) if number not in without]
+            for number in [n for n in here if all(abs(place - end) > 2 * tolerance for place in touched[group[n]])]:
+                touched[group[number]].add(end)
+                alike.update({group[number]} if rest[number]["style"] == line["style"] else ())
+        return touched, alike
+    touched, alike = contacts()
 
     def at_a_symbol(low, high):
         between = [along(stretch["points"], place)[0] for place in (low, high)]
         between += [p for place, p in zip(on_it.before[0], stretch["points"]) if low < place < high]
         return any(all(_in_box(box, p, JOIN) for p in between) for box in boxes)
     boxes = [box for number in by if (box := _symbol(lines[number]))]
-    for point, end in ((near[0], 0), (near[-1], given[-1])):  # what passes within the tolerance fits that point as well
-        here = there.at(point, tolerance)
-        for key in {group[number] for number, _ in here}:
-            if all(abs(place - end) > 2 * tolerance for place in touched[key]):
-                touched[key].add(end)
-                alike.update({key} if any(group[number] == key and rest[number]["style"] == line["style"] for number, _ in here) else ())
     beside = [{group[number] for number, _ in there.at(point, tolerance)} for point in near[1:-1]]
+    hatch = _hatching(rest, meets, line["style"])
+    firm, _ = contacts(without=hatch)
+    others, in_style = contacts(without=hatch | beyond)  # nobody comes back to the last point from behind it
     alone = {key for key, at in touched.items() if max(at) - min(at) > 2 * JOIN}
-    pairs = [pair for pair in sides if set(pair) <= set(touched) and (alone.isdisjoint(pair) or not alike.isdisjoint(pair))]
-    ways = [(sorted(set().union(*(touched[key] for key in keys))),
+    pairs = {tuple(sorted(pair)) for pair in sides if set(pair) <= set(others)
+             and (alone.isdisjoint(pair) or not in_style.isdisjoint(pair))}
+    ways = [(sorted(set().union(*((others if len(keys) > 1 else touched)[key] for key in keys))),
              [at_point for at_point, passed in zip(given[1:-1], beside) if passed.isdisjoint(keys)],
-             [other for number, other in enumerate(rest) if group[number] in keys], not alike.isdisjoint(keys), keys)
-            for keys in [*((key,) for key in touched), *pairs]
+             [other for number, other in enumerate(rest) if group[number] in keys],
+             not (in_style if len(keys) > 1 else alike).isdisjoint(keys), keys)
+            for keys in [*((key,) for key in touched), *sorted(pairs)]
             if not all(symbol for number, symbol in enumerate(small) if group[number] in keys)]
     ways += [(sorted(at), given[1:-1], [stretch], True, ()) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
     found = []
@@ -628,6 +655,7 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
         apart = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not at_a_symbol(p, q)]
         if apart:
             undecided = [(p, q) for p, q in apart if not any(p < point < q for point in decided)
+                         and not (len(keys) == 1 and not firm[keys[0]].issuperset((p, q)))
                          and not (len(keys) > 1 and (runs_past(p, keys) or runs_past(q, keys)))]
             found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided) and same_style, way))
     return found
