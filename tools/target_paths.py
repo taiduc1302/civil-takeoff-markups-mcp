@@ -712,6 +712,8 @@ RISE = re.compile(r"\b(?:H\s*:\s*V|V\s*:\s*H)\b|\bSLOPE[SD]?\b|\bBATTER(?:S|ED)?
                   r"\bBEVEL\b|\bCHAMFER\b|\bSPLAY\b", re.I)
 WITH_A_SLOPE = re.compile(r"\b(?:MAX|MIN|MAXIMUM|MINIMUM|TYP|APPROX|AT|OR|SIDE|CUT|FILL|EXISTING|FLATTER|STEEPER)\b|"
                           r"\d+(?:\.\d+)?\s*%", re.I)
+STEEP = 5  # details are drawn at 1:5 and smaller; 1:3 right beside the word slope is a slope, whatever else the text says
+BESIDE_A_SLOPE = re.compile(r"\b(?:SLOPES?|BATTERS?|TAPERS?)\W*1\s*[:\u2236]|1\s*[:\u2236]\s*[\d.]+\W*(?:SLOPES?|BATTERS?|TAPERS?)\b", re.I)
 DRAWING = re.compile(r"\b(?:SCALES?|DETAILS?|SECTIONS?|PLANS?|PROFILES?|ELEVATIONS?|VIEWS?|INSETS?)\b", re.I)
 
 
@@ -756,7 +758,9 @@ def scale_notes(report):
     """What the page prints about scales: text, box in PDF user space, ratios, and whether it says "not to scale".
 
     1:3 can also be a slope. A ratio below 1:50 is taken for one only if the text has a word for a slope and nothing
-    else but words such as MAX, because TAPERED INLET 1:20 is the title of a detail. It is then listed as "maybe a slope" and does not block anything. Every other ratio is a scale.
+    else but words such as MAX, because TAPERED INLET 1:20 is the title of a detail; steeper than 1:5 also if it stands
+    right beside that word, as in DITCH SLOPE 1:3, and no word such as DETAIL is there. It is then listed as "maybe a
+    slope" and does not block anything. Every other ratio is a scale.
     """
     notes = []
     split = [{"text": text, "bbox": box} for text, box in _over_lines(report["text_lines"])]
@@ -764,7 +768,8 @@ def scale_notes(report):
         text, ratios = line["text"], printed_ratios(line["text"])
         never = bool(NO_SCALE.search(text))
         slope = ratios and max(ratios) < 50 and RISE.search(text) \
-            and not re.search(r"\w", WITH_A_SLOPE.sub(" ", RISE.sub(" ", RATIO.sub(" ", text))))
+            and not re.search(r"\w", WITH_A_SLOPE.sub(" ", RISE.sub(" ", RATIO.sub(" ", text)))) \
+            or ratios and max(ratios) < STEEP and BESIDE_A_SLOPE.search(WITH_A_SLOPE.sub(" ", text)) and not DRAWING.search(text)
         exaggerated = bool(EXAGGERATED.search(text))
         unread = not ratios and not never and bool(NUMBER_BY_SCALE.search(text)
                                                    or DRAWING.search(text) and LIKE_A_SCALE.search(text))

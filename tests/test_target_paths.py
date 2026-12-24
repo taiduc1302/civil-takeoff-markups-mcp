@@ -852,6 +852,15 @@ class ViewTests(PathCase):
                 self.assertAlmostEqual(found["length_m"], 30, places=3)
                 self.assertEqual(found["printed_scale_agrees"], name != "nothing printed")
 
+    def test_ordinary_slope_notes_are_no_scale(self):
+        for note, length in (("DITCH SIDE SLOPES 1:3", 30), ("SLOPE 1:3 TO MATCH EXISTING GROUND", 30), ("EMBANKMENT SLOPE 1:2", 30),
+                             ("GRASSED SLOPE 1:3", 30), ("1:3 SLOPE TO DITCH", 30), ("RIPRAP ON 1:2 SLOPE", 30), ("SLOPES 1:3 U.N.O.", 30),
+                             ("SLOPE AT MAX. 1:1.5 TO DITCH", 30), ("EMBANKMENT SLOPE 1:20", None), ("DITCH SLOPE DETAIL 1:2", None),
+                             ("SLOPE PROTECTION 1:2", None), ("TAPERED INLET 1:2", None), ("DITCH SLOPE 1:3 SCALE 1:4", None)):
+            with self.subTest(note):
+                found = self.length(self.drawing(text(200, 350, note, 5)), [PLAN, DETAIL])["length_m"]
+                self.assertEqual(found and round(found, 3), length)
+
     def test_profile_on_the_repository_sheet_gives_no_length(self):
         """Along the profile 1:500 even passes the test with its own grid. Only the printed note tells."""
         report, views = repository_sheet(), json.loads((ROOT / "examples" / "views_synthetic.json").read_text(encoding="utf-8"))
