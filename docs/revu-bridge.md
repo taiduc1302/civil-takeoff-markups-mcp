@@ -30,7 +30,8 @@ Before anything is sent, the bridge looks for the id in the document and in its 
 | `NOT_WRITTEN` | sent, looked, not there. The next run may send it |
 | `UNKNOWN` | sent, and the document could not be read. Nothing is sent until it can be |
 | `LOST` | it was there and is gone. A person decides; a fresh copy starts again |
-| `DUPLICATE`, `WRONG_ID` | two markups with one id, or another markup than the host named |
+| `DUPLICATE` | two markups with one id. A person removes one |
+| `WRONG_ID` | another markup than the host named, or one that may be there without its operation id. It is not sent again; a person looks |
 | `NOT_SENT` | an earlier one has to be settled first |
 
 A second run on the same copy is refused while the first one is writing. A run that was killed leaves `<copy>.lock` behind; a person deletes it.
@@ -115,7 +116,7 @@ Tested offline, with synthetic files: every refusal named above; timeouts before
 
 Not tested, and not claimed:
 
-- **Whether Revu takes this payload, answers like the stand-in, or measures like it.** The payload has the form that worked in September 2026.
+- **Whether Revu takes this payload, answers like the stand-in, or measures like it.** The payload has the form that worked in September 2026. Rotated and cropped pages are tested with the stand-in only.
 - **Whether the errors still have these texts.** An unknown text is reported as an unknown connector error.
 - **Shared sessions.** They are refused, because a write that is late there looks like a write that is lost.
 
@@ -124,6 +125,7 @@ Limits:
 - A write that takes effect after the bridge has looked is found by the next run before anything is sent. If it takes effect in the short time between that look and the next call, there are two markups. The run then reports `DUPLICATE`.
 - The journal and the plan are text files. They stop a mistake, not somebody who edits them. The same goes for the signature of the stand-in.
 - Reconciled means that the saved file holds the planned geometry at the tested scale. It says nothing about whether the line lies on the right feature. That is the location check of the register.
+- After a write, a foreign markup that somebody adds to the copy ends the approval. A foreign markup that somebody only edits is not noticed.
 - Where a detail scale lies inside a page scale, two scales cover the markup and the preflight refuses it. A transport for a real host has to say which one applies.
 - A copy counts as the same drawing if its pages look the same at 72 dpi with the markups left out, and have the same size, rotation and label.
 - Feet and inches, several scales inside one markup, arcs and cut-outs are not read. They come back as open, with the reason.

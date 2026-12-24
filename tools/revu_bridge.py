@@ -226,7 +226,8 @@ def make_plan(register, source_pdf, revision, target, transport=None, markups=No
                   for row in register["markups"] if row["markup_id"] in report["to_draw"]]
     plan = {"schema_version": 1, "kind": "bridge plan", "source_pdf": str(Path(source_pdf).resolve()),
             "source_sha256": report["source_sha256"], "source_revision": revision, "target_pdf": str(Path(target).resolve()),
-            "target_sha256": file_hash(target), "host": report["host"], "operations": operations, "left_out": report["left_out"]}
+            "target_sha256": file_hash(target), "target_markups": others_on_disk(target, operations), "host": report["host"],
+            "operations": operations, "left_out": report["left_out"]}
     return {**plan, "digest": fingerprint(plan)}
 
 
@@ -280,7 +281,7 @@ def checklist(plan):
 
 def journal_path(target):
     """One journal for one working copy, always in the same place, so a retry cannot forget it."""
-    return Path(f"{target}.journal.jsonl")
+    return Path(f"{Path(target).resolve()}.journal.jsonl")
 
 
 def read_journal(target):
@@ -345,6 +346,13 @@ def on_disk(target):
     return {operation_in(mark["subject"]): mark["native_id"] for mark in read_saved(target)["markups"]}
 
 
+def others_on_disk(target, operations):
+    """Native ids of everything in the saved file that is not one of these operations."""
+    names, saved = {op["operation_id"] for op in operations}, read_saved(target)
+    return sorted(str(mark["native_id"]) for mark in saved["markups"] + saved["grouped_or_replies"]
+                  if operation_in(mark["subject"]) not in names)
+
+
 def not_saved_yet(target, entries):
     """Was anything sent that the file on disk does not show? Then changes that are not saved may be ours."""
     saved = on_disk(target)
@@ -354,18 +362,32 @@ def not_saved_yet(target, entries):
 # --- write ------------------------------------------------------------------------------------------------------
 
 
-def look_up(transport, plan):
-    """{operation id: [native ids]} of the document in front, or Refused if it cannot be read."""
-    found = {op["operation_id"]: [] for op in plan["operations"]}
-    for page in sorted({op["page_index"] for op in plan["operations"]}):
+def page_count(path):
+    import fitz
+    with fitz.open(path) as doc:
+        return len(doc)
+
+
+def look_up(transport, plan, sent=()):
+    """({operation id: [native ids]}, every id on the planned pages) of the document in front, or Refused.
+
+    What was sent and is not on its page is looked for on all the others: a host that puts it on the wrong page
+    must not get it a second time.
+    """
+    found, seen = {op["operation_id"]: [] for op in plan["operations"]}, set()
+    planned = sorted({op["page_index"] for op in plan["operations"]})
+    for page in planned + [index for index in range(page_count(plan["target_pdf"])) if index not in planned]:
+        if page not in planned and all(found[name] for name in sent):
+            break
         listed = asked(transport.list_markups, page)
         if not isinstance(listed, list) or not all(
                 isinstance(mark, dict) and good_text(mark.get("id")) and isinstance(mark.get("subject"), str) for mark in listed):
             raise Refused([problem("connector", "MALFORMED_ANSWER", "the list of markups cannot be read")])
+        seen |= {mark["id"] for mark in listed if page in planned}
         for mark in listed:
             if operation_in(mark["subject"]) in found:
                 found[operation_in(mark["subject"])].append(mark["id"])
-    return found
+    return found, seen
 
 
 def state(name, native_id=None, reason=None):
@@ -376,34 +398,43 @@ def twice(ids):
     return state("DUPLICATE", None, f"{len(ids)} markups carry this operation id; a person removes what is too much")
 
 
-def settle(transport, plan, journal, names, reason):
-    """After a call, ask the document what is there. If it cannot be asked, the operations stay UNKNOWN."""
+def nameless(what):
+    return state("WRONG_ID", None, f"no markup carries this operation id, but {what}; a person looks, it is not sent again")
+
+
+def settle(transport, plan, journal, names, reason, seen, ids):
+    """After a call, ask the document what is there. If it cannot be asked, the operations stay UNKNOWN.
+
+    seen: the ids that were on these pages before the call; ids: the ids that the host answered, or None.
+    """
     try:
-        found = look_up(transport, plan)
-    except Refused as exc:
+        found, now = look_up(transport, plan, names)
+    except Exception as exc:  # whatever it is, the markups may be there
         return {name: state("UNKNOWN", None, f"{reason}; reading the document failed too: {exc}") for name in names}
     there = {name: found[name][0] for name in names if len(found[name]) == 1}
     missing = [name for name in names if not found[name]]
+    strangers = sorted(now - seen - {native_id for listed in found.values() for native_id in listed})
+    what = f"the host answered {', '.join(ids)}" if ids else f"{', '.join(strangers)} appeared without one" if strangers else None
     if there:
         journal.add("found", operations=there)
     if missing:
-        journal.add("not there", operations=dict.fromkeys(missing), reason=reason)
-    return {name: state("WRITTEN", there[name]) if name in there else state("NOT_WRITTEN", None, reason) if name in missing
-            else twice(found[name]) for name in names}
+        journal.add("without its id" if what else "not there", operations=dict.fromkeys(missing), reason=what or reason)
+    return {name: state("WRITTEN", there[name]) if name in there else twice(found[name]) if name not in missing
+            else nameless(what) if what else state("NOT_WRITTEN", None, reason) for name in names}
 
 
-def send(transport, plan, journal, batch):
+def send(transport, plan, journal, batch, seen):
     """One call. The state of every operation in it comes from the document, never from the answer alone."""
-    names, ids, reason = [op["operation_id"] for op in batch], None, "the host reported success, but it is not in the document"
+    names, ids, reason = [op["operation_id"] for op in batch], None, None
     journal.add("sending", operations=dict.fromkeys(names), plan=plan["digest"])
     try:
         ids = transport.add_markups(copy.deepcopy([op["payload"] for op in batch]))
         if not isinstance(ids, list) or len(ids) != len(names) or not all(map(good_text, ids)) or len(set(ids)) != len(ids):
             ids, reason = None, "the answer of the host does not name one new id for each markup"
-    except (HostError, HostTimeout) as exc:
+    except Exception as exc:  # also a broken connection: the call may have taken effect
         fault = classify(exc)
         reason = f"{fault['about']}/{fault['kind']}: {fault['text']}"
-    states = settle(transport, plan, journal, names, reason)
+    states = settle(transport, plan, journal, names, reason, seen, ids)
     for name, answered in zip(names, ids or []):
         if states[name]["state"] == "WRITTEN" and states[name]["native_id"] != answered:
             states[name] = state("WRONG_ID", None, f"the host answered {answered}, the document has {states[name]['native_id']}")
@@ -420,8 +451,9 @@ def still_ours(plan, journal, target):
     if plan["digest"] not in sent or set(sent[sent.index(plan["digest"]):]) != {plan["digest"]}:
         return False
     saved, names = on_disk(target), {op["operation_id"] for op in plan["operations"]}
-    ours = {name: native_id for name, (event, native_id) in last_words(journal.entries).items() if event == "found" and name in names}
-    return all(saved.get(name) == native_id for name, native_id in ours.items()) \
+    ours = {name: native_id for name, (event, native_id) in last_words(journal.entries).items()
+            if event == "found" and name in names}
+    return ours.items() <= saved.items() and others_on_disk(target, plan["operations"]) == plan["target_markups"] \
         and not same_sheets(plan["source_pdf"], target, {op["page_index"] for op in plan["operations"]})
 
 
@@ -429,8 +461,11 @@ def write(plan, approval, transport, batch_size=BATCH):
     """Send what is not there yet, once, and save. Reports what is in the document, not what was sent.
 
     State of an operation: WRITTEN; ALREADY_THERE; NOT_WRITTEN (looked, it is not there); UNKNOWN (sent, and the
-    document cannot be read); LOST (was there and is gone); DUPLICATE; WRONG_ID; NOT_SENT.
+    document cannot be read); LOST (was there and is gone); DUPLICATE; WRONG_ID (also if it may be there without
+    its operation id); NOT_SENT.
     """
+    if not isinstance(batch_size, int) or batch_size < 1:
+        raise ValueError("a batch has at least one markup")
     refusals = approval_refusals(checked_plan(plan), approval)
     if plan["host"] is None:
         refusals.append(problem("plan", "NO_HOST", "the plan was made for a person; no host was looked at"))
@@ -449,10 +484,12 @@ def write(plan, approval, transport, batch_size=BATCH):
             or scale_refusals(transport, rows)
         if refusals:
             raise Refused(refusals)
-        before, there, states, waiting = file_hash(target), look_up(transport, plan), {}, []
+        words = last_words(journal.entries)
+        there, seen = look_up(transport, plan, [op["operation_id"] for op in operations if op["operation_id"] in words])
+        before, states, waiting = file_hash(target), {}, []
         for op in operations:
             name = op["operation_id"]
-            event, native_id = last_words(journal.entries).get(name, (None, None))
+            event, native_id = words.get(name, (None, None))
             if len(there[name]) > 1:
                 states[name] = twice(there[name])
             elif there[name] and event == "found" and native_id != there[name][0]:
@@ -464,10 +501,12 @@ def write(plan, approval, transport, batch_size=BATCH):
             elif event == "found":
                 states[name] = state("LOST", None, "it was in the document before and is gone; a person decides, and a fresh "
                                      "working copy starts again")
+            elif event == "without its id":
+                states[name] = nameless("an earlier call may have drawn it without one")
             else:
                 waiting.append(op)
         while waiting and all(entry["state"] in DONE for entry in states.values()):
-            states.update(send(transport, plan, journal, waiting[:batch_size]))
+            states.update(send(transport, plan, journal, waiting[:batch_size], seen))
             waiting = waiting[batch_size:]
         states.update({op["operation_id"]: state("NOT_SENT", None, "another one has to be settled first") for op in waiting})
         return finish(plan, approval, transport, journal, before, states)
@@ -477,22 +516,23 @@ def finish(plan, approval, transport, journal, before, states):
     """Save if the file lacks something, look whether it is there now, and say plainly if a person still has to save."""
     target, problems = Path(plan["target_pdf"]), []
     present = {name: entry["native_id"] for name, entry in states.items() if entry["state"] in DONE}
-    missing = present.items() - on_disk(target).items()
-    if missing:
-        try:
+    missing = set(present.items())
+    try:
+        missing -= on_disk(target).items()
+        if missing:
             said = transport.save()
-            missing = present.items() - on_disk(target).items()
+            missing -= on_disk(target).items()
             if said is True and missing:
                 problems.append(problem("document", "NOT_SAVED", "the host says it saved, but the file on disk lacks a markup"))
-        except (HostError, HostTimeout) as exc:
-            problems.append(classify(exc))
-        if file_hash(target) != before:
-            journal.add("saved", sha256=file_hash(target))
+            if file_hash(target) != before:
+                journal.add("saved", sha256=file_hash(target))
+    except Exception as exc:  # the markups are drawn; this report must not get lost
+        problems.append(classify(exc))
     saved = bool(present) and not missing
     complete = saved and not problems and len(present) == len(states)
     return {"schema_version": 1, "kind": "bridge write", "plan_digest": plan["digest"], "host": plan["host"],
-            "stand_in": plan["host"]["stand_in"], "approval": approval, "result": "WRITTEN" if complete else "OPEN", "operations": states,
-            "saved": saved, "person_has_to_save": bool(missing), "problems": problems, "status_moved": False}
+            "stand_in": plan["host"]["stand_in"], "approval": approval, "result": "WRITTEN" if complete else "OPEN",
+            "operations": states, "saved": saved, "person_has_to_save": bool(missing), "problems": problems, "status_moved": False}
 
 
 # --- read back and reconcile ------------------------------------------------------------------------------------
@@ -565,16 +605,18 @@ def mark_problems(op, mark, how, answered_id):
 def readback_refusals(plan, report, written, approval):
     """Why nothing in this file can be read back for this plan."""
     if written is not None and not (
-            isinstance(written, dict) and written.get("plan_digest") == plan["digest"] and isinstance(written.get("operations"), dict)
-            and set(written["operations"]) == {op["operation_id"] for op in plan["operations"]}
+            isinstance(written, dict) and written.get("plan_digest") == plan["digest"]
+            and isinstance(written.get("operations"), dict) and set(written["operations"]) == {op["operation_id"] for op in plan["operations"]}
             and all(isinstance(entry, dict) and set(entry) == {"state", "native_id", "reason"}
                     for entry in written["operations"].values())):
         return [problem("plan", "OTHER_PLAN", "the result of the write belongs to another plan")]
     if (plan["host"] is None) != (written is None):
         return [problem("plan", "NOT_WRITTEN", "this plan was made for a host; its write comes first" if plan["host"] else
                         "this plan was made for a person, so there is no write to go with it")]
-    if approval is not None and approval_refusals(plan, approval):
-        return approval_refusals(plan, approval)
+    if written is not None or approval is not None:
+        refusals = approval_refusals(plan, written.get("approval") if written else approval)
+        if refusals:
+            return refusals
     if not Path(plan["source_pdf"]).is_file() or file_hash(plan["source_pdf"]) != plan["source_sha256"]:
         return [problem("source", "MISMATCH", "the source PDF is gone or is another file now")]
     something_new = written is None or any(entry["state"] != "ALREADY_THERE" for entry in written["operations"].values())
@@ -607,9 +649,9 @@ def read_back(plan, saved_pdf, written=None, host=None, approval=None):
             problems = ["it is grouped with another markup or a reply to it; take it out of the group and save again"]
         if mark:
             problems = mark_problems(op, mark, how, wrote["native_id"])
-            if mark["native_id"] in used:
-                problems.append(f"the same markup was already taken for {used[mark['native_id']]}")
-            used[mark["native_id"]] = name
+            if id(mark) in used:
+                problems.append(f"the same markup was already taken for {used[id(mark)]}")
+            used[id(mark)] = name
         if wrote["state"] not in (*DONE, "BY_HAND"):
             problems.append(f"write: {wrote['state']}, {wrote['reason']}")
         results.append({
@@ -626,10 +668,10 @@ def read_back(plan, saved_pdf, written=None, host=None, approval=None):
     return {"schema_version": 1, "kind": "bridge receipt", "plan_digest": plan["digest"], "at": now_text(),
             "result": "RECONCILED" if all(result["state"] == "RECONCILED" for result in results) else "OPEN",
             "route": "bridge" if written else "by hand", "stand_in": stand_in, "host": plan["host"] if written else host,
-            "host_authenticated": False, "approval": written.get("approval") if written else approval, "source_sha256": plan["source_sha256"], "source_revision": plan["source_revision"],
-            "saved_pdf_sha256": report["file_sha256"], "operations": results,
+            "host_authenticated": False, "approval": written["approval"] if written else approval,
+            "source_sha256": plan["source_sha256"], "source_revision": plan["source_revision"], "saved_pdf_sha256": report["file_sha256"], "operations": results,
             "measurements_not_in_the_plan": [{"native_id": mark["native_id"], "subject": mark["subject"]} for mark in marks
-                                             if mark["measurement_type"] and mark["native_id"] not in used],
+                                             if mark["measurement_type"] and id(mark) not in used],
             "warning": "SIMULATED: no program measured this" if stand_in else "NOT APPROVED / NOT FOR BID"}
 
 

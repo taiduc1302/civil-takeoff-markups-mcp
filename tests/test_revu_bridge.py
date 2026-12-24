@@ -417,6 +417,41 @@ class WriteTests(BridgeCase):
         self.assertEqual(len(self.plan(both, self.host())["operations"]), 2)  # two pieces of one plan row are no old version
         self.refused("ALREADY_IN_COPY", self.plan, self.register(self.row()))
 
+    def test_markup_on_a_wrong_page_or_without_its_id_is_not_sent_a_second_time(self):
+        for name, distort, fail, first in (
+                ("page", lambda m: dict(m, page_index=1), None, "WRITTEN"),
+                ("subject", lambda m: dict(m, subject=m["subject"][:-3]), None, "WRONG_ID"),
+                ("silent", lambda m: dict(m, subject=m["subject"][:-3]), {"add_markups": ["timeout after"]}, "WRONG_ID")):
+            with self.subTest(name=name):
+                self.copy = self.dir / f"{name}.pdf"
+                make_copy(self.source, self.copy, [(0, None, 500), (1, None, 500)])
+                plan, approval, host, report = self.written(self.register(self.row()), distort=distort, fail=fail)
+                self.assertEqual(self.states(report), [first])
+                self.assertEqual(self.states(write(plan, approval, host)), ["ALREADY_THERE" if first == "WRITTEN" else first])
+                self.assertEqual(host.calls.count("add_markups"), 1)
+
+    def test_broken_connection_is_looked_up_like_a_timeout(self):
+        host = self.host()
+        plan, real = self.plan(self.reg, self.host()), host.add_markups
+
+        def broken(payload):
+            real(payload)
+            raise ConnectionResetError("gone")
+        host.add_markups = broken
+        approval = approve(plan, "Fictional Estimator", "SYN-1")
+        for size in (0, -1, None):
+            with self.assertRaises(ValueError):
+                write(plan, approval, host, batch_size=size)
+        self.assertEqual(self.states(write(plan, approval, host)), ["WRITTEN"] * 3)
+
+    def test_foreign_markup_in_the_copy_ends_the_approval(self):
+        plan, approval, *_ = self.written(self.reg, fail={"add_markups": ["partial"]})
+        with fitz.open(self.copy) as doc:
+            doc[0].add_line_annot((10, 10), (90, 90))
+            data = doc.tobytes()
+        self.copy.write_bytes(data)
+        self.refused("FILE_CHANGED", write, plan, approval, self.host())
+
     def test_change_by_somebody_else_stops_the_next_run(self):
         plan, approval, host, _ = self.written(self.reg)
         host.add_markups([plan["operations"][0]["payload"]])  # not through the bridge
@@ -511,6 +546,7 @@ class ReadbackTests(BridgeCase):
         self.refused("NOT_SAVED", read_back, plan, self.source, report)
         self.refused("NOT_WRITTEN", read_back, plan, self.copy)
         self.refused("OTHER_PLAN", read_back, plan, self.copy, dict(report, plan_digest="0" * 64))
+        self.refused("MISSING", read_back, plan, self.copy, dict(report, approval=None))
         by_person = make_plan(register, self.source, "A", self.fresh_copy())
         self.refused("NOT_SAVED", read_back, by_person, self.dir / "fresh.pdf")
 
