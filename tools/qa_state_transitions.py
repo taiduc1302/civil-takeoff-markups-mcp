@@ -16,6 +16,8 @@ sent to `set_markup_property`.
 """
 import sys
 
+from validate_evidence_register import utf8_output
+
 STATES = [
     "AI_PROPOSED",
     "MEASURED",
@@ -70,6 +72,7 @@ def check_transition(from_state: str, to_state: str, actor: str) -> list:
 
 def main() -> int:
     args = sys.argv[1:]
+    utf8_output()
     if len(args) < 2:
         print(__doc__)
         return 2
