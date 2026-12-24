@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read vector geometry and text from a SAVED PDF, independent of fixture source.
 
-Markups saved in the file are left out: a markup cannot confirm itself. A line
-that is in the file but does not show on the sheet is marked as hidden.
+Markups saved in the file are left out: a markup cannot confirm itself. A line or
+a text that is in the file but does not show on the sheet is marked as hidden.
 
 Local-only inspection; does NOT identify the intended civil drawing feature or
 calibrate a scale. PyMuPDF coordinates are returned in its page coordinate
@@ -18,7 +18,8 @@ import sys
 from pathlib import Path
 
 EDGE = 0.01  # points; a line drawn exactly on the edge of the page or of a clip is still visible
-SHOWN = 0.25  # part of a line that must show: a dotted line has gaps and a label may cover a stretch
+SHOWN = 0.25  # part of a line that must show, of all of it and of either end: a label may cover a stretch
+END = 10  # points, 3.5 mm on paper: the end of a line; a symbol such as a manhole may cover the very tip
 EVERYWHERE = (-math.inf, -math.inf, math.inf, math.inf)
 
 
@@ -54,8 +55,8 @@ def _clip_box(clip):
     """Area left visible by a clip as (x0, y0, x1, y1), or None if it is not one upright rectangle."""
     if clip["type"] == "group":
         return EVERYWHERE
-    if clip["type"] != "clip" or not clip["items"]:
-        return None
+    if clip["type"] != "clip" or clip.get("even_odd") is None or not clip["items"]:
+        return None  # without a fill rule it is not an area but a stroke painted with a pattern
     points = []
     for kind, *shape in clip["items"]:
         if kind == "re":
@@ -78,7 +79,7 @@ def _clips_are_known(page, listed):
     """False if PyMuPDF does not list every clip.
 
     After a soft mask or an empty clip it loses count, and a line that is cut off comes
-    back as if no clip lay around it.
+    back as if no clip lay around it. A stroke painted with a pattern is on its list too.
     """
     from fitz import mupdf
 
@@ -88,48 +89,64 @@ def _clips_are_known(page, listed):
         def clip_path(self, *_):
             self.clips += 1
 
+        clip_stroke_path = clip_path
+
         def begin_mask(self, *_):
             self.masks += 1
 
     count = Count()
     count.use_virtual_clip_path()
+    count.use_virtual_clip_stroke_path()
     count.use_virtual_begin_mask()
     mupdf.fz_run_page(mupdf.FzPage(page.this), count, mupdf.FzMatrix(), mupdf.FzCookie())
     mupdf.fz_close_device(count)
     return not count.masks and count.clips == listed
 
 
-def _share_shown(painted, start, end, width, pixel):
-    """Part of a line, 0 to 1, along which the rendered sheet is more than white paper.
+def _shows(painted, start, end, width, pixel, ink):
+    """Is enough of this stretch of a line on the rendered sheet? ink: the part that its dash pattern paints.
 
-    Looks half a pixel to either side of the line, because its ink can fall on one side
-    only, and beside the line: a white line shows when it has paint on both sides.
+    Looks half a pixel to either side of the line, because its ink can fall on one side only, and beside
+    the line: a white line shows when it has paint on both sides.
     """
     length = math.dist(start, end)
     if not length:
-        return 0.0
+        return False
     dx, dy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
     near, beside = pixel / 2, width / 2 + 1
-    steps, seen = min(200, math.ceil(2 * length)), 0
+    steps = math.ceil(2 * length) if ink < 1 else min(200, math.ceil(2 * length))  # wider steps can miss every dash
+    missing = max(1, SHOWN * ink * steps)
     for step in range(steps):
         along = (step + 0.5) * length / steps
         x, y = start[0] + along * dx, start[1] + along * dy
-        seen += (painted(x - near * dy, y + near * dx) or painted(x + near * dy, y - near * dx)
-                 or (painted(x - beside * dy, y + beside * dx) and painted(x + beside * dy, y - beside * dx)))
-    return seen / steps
+        missing -= (painted(x - near * dy, y + near * dx) or painted(x + near * dy, y - near * dx)
+                    or (painted(x - beside * dy, y + beside * dx) and painted(x + beside * dy, y - beside * dx)))
+        if missing <= 0:
+            return True
+    return False
 
 
 def _why_hidden(drawing, clips, painted, pixel, start, end):
     """Reason why a line in the file does not show in full on the sheet, or None."""
     if "s" not in drawing["type"]:
         return "is the edge of a filled area, not a drawn line"
+    if drawing["stroke_opacity"] == 0:
+        return "is transparent"
     if None in clips:
         return "may be cut off by a clip that the reader cannot judge, so how much of it shows is unknown"
     if any(not (box[i] - EDGE <= end_point[i] <= box[i + 2] + EDGE)
            for box in clips for end_point in (start, end) for i in (0, 1)):
         return "is cut off by a clip: a part of it is in the file but never on the sheet"
-    if _share_shown(painted, start, end, drawing["width"], pixel) < SHOWN:
+    dashes = [float(number) for number in drawing["dashes"].split("]")[0].strip("[ ").split()]
+    dashes *= 2  # with an odd number of them, dash and gap change places in the second round
+    ink = sum(dashes[::2]) / sum(dashes) if any(dashes) else 1
+    if not _shows(painted, start, end, drawing["width"], pixel, ink):
         return "does not show on the rendered sheet: blank, or painted over"
+    reach = min(1, (END + max(dashes[1::2], default=0)) / math.dist(start, end))
+    for tip, other in ((start, end), (end, start)):
+        inner = [a + reach * (b - a) for a, b in zip(tip, other)]
+        if not _shows(painted, tip, inner, drawing["width"], pixel, ink):
+            return "does not show near both of its ends on the rendered sheet: blank there, or painted over"
     return None
 
 
@@ -169,6 +186,12 @@ def inspect_pdf(path, page_index=0, max_items=10000):
             column, row = math.floor(x * zoom), math.floor(y * zoom)
             return (0 <= column < sheet.width and 0 <= row < sheet.height
                     and pixels[row * sheet.stride + column] < 255)
+
+        def blank(box):
+            left, top = (max(0, math.floor(value * zoom)) for value in box[:2])
+            right, bottom = min(sheet.width, math.ceil(box[2] * zoom)), min(sheet.height, math.ceil(box[3] * zoom))
+            return not any(pixels[row * sheet.stride + left:row * sheet.stride + right].strip(b"\xff")
+                           for row in range(top, bottom))
 
         drawings = page.get_drawings(extended=True)
         known = _clips_are_known(page, sum(drawing["type"] == "clip" for drawing in drawings))
@@ -213,6 +236,8 @@ def inspect_pdf(path, page_index=0, max_items=10000):
             value = block[4].strip()
             if value:
                 texts.append({"bbox": _bbox(block[:4]), "text": value})
+                if blank(block[:4]):
+                    texts[-1]["hidden"] = "nothing shows in its box: the text is invisible, white, or painted over"
         return {
             "schema_version": 1,
             "source_sha256": raw_hash,
