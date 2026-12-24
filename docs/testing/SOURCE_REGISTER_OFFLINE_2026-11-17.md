@@ -21,7 +21,7 @@ A register can declare arbitrary SHA-256, revision and page label. The existing 
     python -m unittest discover -s tests -p test_source_register.py -v
     python -m unittest discover -s tests -v
 
-The JSON register follows docs/evidence-register-v1.md. For an actual PDF, use its exact page labels; a synthetic sheet's title-block visible text is not automatically its PDF page label. Do not attach any real tender data to this public repository.
+The JSON register follows docs/markup-register-v2.md or the older docs/evidence-register-v1.md; each version is checked by its own rules. For an actual PDF, use its exact page labels; a synthetic sheet's title-block visible text is not automatically its PDF page label. Do not attach any real tender data to this public repository.
 
 ## Evidence
 

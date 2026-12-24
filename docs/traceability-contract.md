@@ -29,7 +29,7 @@ So the comment field is the tool's. Structured traceability goes in the register
 
 ## Register: the authoritative record
 
-One row per markup, in a JSON file kept alongside the drawing. Keyed on the source file, the page and the markup's own ID, so a subject rename can never orphan it.
+One row per markup, in a JSON file kept alongside the drawing, one file for each source PDF and revision. Keyed on the markup's own ID, so a subject rename can never orphan it.
 
 | Field | Purpose |
 |---|---|
@@ -40,14 +40,14 @@ One row per markup, in a JSON file kept alongside the drawing. Keyed on the sour
 | `bid_item_id` | The bid item this quantity feeds |
 | `station` | Station range or a plain-language location |
 | `events` | QA lifecycle state and how it got there, see `qa-lifecycle.md` |
-| `scale` | Which scale was used, and how it was tested at this spot |
+| `scale` | Which scale was used, and the known length at this spot that tests it |
 | `created_by` | `MCP` or `GUI` — record honestly |
 | `note` | Free text: why a value looks unusual, what was ambiguous |
 
 [markup-register-v2.md](markup-register-v2.md) has all fields, what each status needs, and what the register cannot show. `tools/markup_register.py` checks it:
 
 ```bash
-python tools/markup_register.py check examples/markup_register_synthetic.json
+python tools/markup_register.py check examples/markup_register_synthetic.json   # exits 1: one run needs a person
 ```
 
 Before the register existed, some of this was written into comments as one string. `tools/validate_register.py` still reads such a string, but only on request. Even a complete one is not evidence:

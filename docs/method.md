@@ -49,7 +49,7 @@ In that order, and the second step is the one people skip.
 
 - **Read back** the computed quantities from the tool.
 - **Look** at each markup rendered in place. One question: does the boundary sit on the feature the drawing draws?
-- **Reconcile** every measured run against what the sheet prints. Agreement within a metre is normal. A larger difference is flagged `CHECK`, with both numbers shown. The agent does not choose between them.
+- **Reconcile** every measured run against what the sheet prints. A difference of up to 1 percent, and never more than a metre, is normal. A larger one is flagged `CHECK`, with both numbers shown. The agent does not choose between them.
 - **Roll up** into the takeoff table, excluding anything labelled `DO NOT SUM`.
 
 Why the order matters is in `failure-modes.md`: reading a quantity back is circular, and numeric checks prove validity, never location.

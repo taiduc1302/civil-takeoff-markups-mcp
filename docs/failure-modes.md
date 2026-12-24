@@ -17,8 +17,8 @@ On the same set, corridor bands passed those same checks while running up to 1.8
 Independent evidence has to be a *different kind* of evidence. Three are accepted:
 
 1. A dimension printed on the drawing.
-2. The drawing's own vector geometry.
-3. A rendered image of the markup in place, which a person looks at.
+2. The drawing's own vector geometry, if the markup was not placed from it.
+3. A rendered image of the markup in place, which somebody looks at. The register names who it was.
 
 Every markup gets rendered and looked at before it is reported as done. One question: does the boundary sit on the feature the drawing draws? It costs seconds and it is the cheapest check in the method.
 
