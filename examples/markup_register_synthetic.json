@@ -1,0 +1,195 @@
+{
+  "schema_version": 2,
+  "markups": [
+    {
+      "markup_id": "MUACCEXIPACWGRDZ",
+      "plan_id": "S-M1",
+      "subject": "DUCT | S-M1 | Duct 8-125 C.E. 0+005.00 - 0+078.40",
+      "source_sha256": "34fbaad9d34b1d716eaf614dda701184f968c506906e5ed90584e6886e9f440d",
+      "source_revision": "A",
+      "page_index": 0,
+      "page_label": "1",
+      "measurement_type": "Length",
+      "unit": "m",
+      "do_not_sum": false,
+      "bid_item_id": "SYN-DUCT",
+      "created_by": "MCP",
+      "geometry": {
+        "points": [
+          [
+            238.35,
+            1024.0
+          ],
+          [
+            654.47,
+            1024.0
+          ]
+        ]
+      },
+      "scale": {
+        "viewport": "plan view, not the profile below it",
+        "box": [
+          190,
+          880,
+          1640,
+          1500
+        ],
+        "resolved": {
+          "ratio": 500,
+          "read_from": "SCALE 1:500 under the plan title"
+        },
+        "verified": {
+          "basis": "duct centreline from station 0+000 to the bend printed at STA 0+095.00",
+          "known_m": 95.0,
+          "measured_m": 95.0
+        }
+      },
+      "computed_quantity": 73.4,
+      "native_readback": {
+        "saved_pdf_sha256": "e2b623a956bcf9342acb4a2333d4881ede7100cdae72f0316032ed07d88037c6",
+        "source_pdf_sha256": "34fbaad9d34b1d716eaf614dda701184f968c506906e5ed90584e6886e9f440d",
+        "native_markup_id": "MUACCEXIPACWGRDZ",
+        "measurement_type": "Length",
+        "unit": "m",
+        "quantity": 73.4,
+        "points": [
+          [
+            238.35,
+            1024.0
+          ],
+          [
+            654.47,
+            1024.0
+          ]
+        ]
+      },
+      "independent_evidence": {
+        "kind": "schedule",
+        "ref": "duct schedule, run 1",
+        "value": 75.0
+      },
+      "note": "CHECK: the schedule prints 75.0 m, the stations 0+005.00 to 0+078.40 give 73.40 m. A person decides.",
+      "events": [
+        {
+          "to": "AI_PROPOSED",
+          "at": "2026-12-24T03:55:31Z",
+          "by": "agent",
+          "evidence": null,
+          "previous": null
+        },
+        {
+          "to": "MEASURED",
+          "at": "2026-12-24T03:55:32Z",
+          "by": "agent",
+          "evidence": "ca94c08ccdc0e16392ab4bd1b9ddec6b1a8599d925bd50f97bdc3e0af9aeb5c1",
+          "previous": "d1c855fdb68a453042b564f99e17c9121854db7f251a4ed63ffb6dc57f3fdcfa"
+        }
+      ]
+    },
+    {
+      "markup_id": "UFVWCXDAJBVLHMIE",
+      "plan_id": "S-M2",
+      "subject": "DUCT | S-M2 | Duct 8-125 C.E. 0+084.00 - 0+150.00",
+      "source_sha256": "34fbaad9d34b1d716eaf614dda701184f968c506906e5ed90584e6886e9f440d",
+      "source_revision": "A",
+      "page_index": 0,
+      "page_label": "1",
+      "measurement_type": "Length",
+      "unit": "m",
+      "do_not_sum": false,
+      "bid_item_id": "SYN-DUCT",
+      "created_by": "MCP",
+      "geometry": {
+        "points": [
+          [
+            686.22,
+            1024.0
+          ],
+          [
+            748.58,
+            1024.0
+          ],
+          [
+            1054.41,
+            1084.78
+          ]
+        ]
+      },
+      "scale": {
+        "viewport": "plan view, not the profile below it",
+        "box": [
+          190,
+          880,
+          1640,
+          1500
+        ],
+        "resolved": {
+          "ratio": 500,
+          "read_from": "SCALE 1:500 under the plan title"
+        },
+        "verified": {
+          "basis": "duct centreline from station 0+000 to the bend printed at STA 0+095.00",
+          "known_m": 95.0,
+          "measured_m": 95.0
+        }
+      },
+      "computed_quantity": 66.0,
+      "native_readback": {
+        "saved_pdf_sha256": "e2b623a956bcf9342acb4a2333d4881ede7100cdae72f0316032ed07d88037c6",
+        "source_pdf_sha256": "34fbaad9d34b1d716eaf614dda701184f968c506906e5ed90584e6886e9f440d",
+        "native_markup_id": "UFVWCXDAJBVLHMIE",
+        "measurement_type": "Length",
+        "unit": "m",
+        "quantity": 66.0,
+        "points": [
+          [
+            686.22,
+            1024.0
+          ],
+          [
+            748.58,
+            1024.0
+          ],
+          [
+            1054.41,
+            1084.78
+          ]
+        ]
+      },
+      "location_check": {
+        "image_sha256": "c9c5cb0544f83ab6832253d86363162a7ea5f06f4c17488455f2900e17e1dfab",
+        "on_intended_feature": true,
+        "checked_by": "agent, looked at examples/marked_sheet.png"
+      },
+      "independent_evidence": {
+        "kind": "schedule",
+        "ref": "duct schedule, run 2",
+        "value": 66.0
+      },
+      "note": "Synthetic. Values read from the saved example files, not from a live Revu session.",
+      "events": [
+        {
+          "to": "AI_PROPOSED",
+          "at": "2026-12-24T03:55:31Z",
+          "by": "agent",
+          "evidence": null,
+          "previous": null
+        },
+        {
+          "to": "MEASURED",
+          "at": "2026-12-24T03:55:32Z",
+          "by": "agent",
+          "evidence": "ffd2460d364722bd4d6ffb53ba04e34ce328f5273ae3172b8c1acdfbd5890539",
+          "previous": "d1c855fdb68a453042b564f99e17c9121854db7f251a4ed63ffb6dc57f3fdcfa"
+        },
+        {
+          "to": "QA_CHECKED",
+          "at": "2026-12-24T03:55:34Z",
+          "by": "agent",
+          "evidence": "9a1ef270f0e2afb68b7e0a5e2f32b27b41174c54df4edad258bf56ae2423409d",
+          "previous": "79f94cbbafb23caaae49597b075a46570933bc4e5a858f582ce4a0063ffbf096"
+        }
+      ]
+    }
+  ]
+}

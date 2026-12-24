@@ -69,7 +69,7 @@ class SourceRegisterTests(unittest.TestCase):
 
     def test_malformed_or_missing_source_fails(self):
         with self.assertRaises(ValueError):
-            verify_pdf_source({"schema_version": 2, "markups": []}, self.pdf, "A")
+            verify_pdf_source({"schema_version": 3, "markups": []}, self.pdf, "A")
         with self.assertRaises(ValueError):
             verify_pdf_source(self.register, self.pdf.with_name("missing.pdf"), "A")
         with self.assertRaises(ValueError):

@@ -28,8 +28,9 @@ def verify_pdf_source(register, pdf_path, current_revision):
     """Return source integrity evidence and stale reasons without modifying data."""
     import fitz
 
-    if not isinstance(register, dict) or register.get("schema_version") != 1:
-        raise ValueError("expected evidence register schema_version=1")
+    version = register.get("schema_version") if isinstance(register, dict) else None
+    if type(version) is not int or version not in (1, 2):  # both name the source in the same fields
+        raise ValueError("expected evidence register schema_version 1 or 2")
     rows = register.get("markups")
     if not isinstance(rows, list):
         raise ValueError("markups must be an array")

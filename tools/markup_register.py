@@ -1,0 +1,404 @@
+#!/usr/bin/env python3
+"""The external markup register, schema version 2 (offline).
+
+    python tools/markup_register.py check register.json [--since older.json] [--pdf sheet.pdf --revision A]
+    python tools/markup_register.py event register.json --markup ID [ID ...] --to MEASURED --by NAME --out new.json
+
+The status of a markup is the last entry of its event list; there is no status field
+to type in. Each event stores a digest of the evidence it was recorded on, so a later
+change of scale, source, geometry or quantity makes that status stale.
+
+This finds records that are incomplete, out of date or contradict themselves. It cannot
+tell who wrote them, whether a readback really came from Revu, or whether a markup lies
+on the right feature, and it never reports a quantity as approved.
+
+Exit codes: 0 every row has the evidence for its status, 1 something is open or a
+person has to confirm it, 2 malformed or refused.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import json
+import math
+import sys
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+
+from qa_state_transitions import HUMAN_ONLY_STATES, STATES, check_transition
+from reconcile_quantity_preview import (TYPES, good_hash, good_id, good_quantity, good_text, letters,
+                                        receipt_problems)
+from validate_evidence_register import load_json
+
+VERSION = 2
+TEXT = ("subject", "page_label", "source_revision")
+IDENTITY = ("markup_id", "plan_id", *TEXT, "source_sha256", "page_index", "measurement_type", "unit", "do_not_sum")
+OPTIONAL = {"bid_item_id", "station", "created_by", "note", "geometry", "depth_m", "scale", "native_readback",
+            "computed_quantity", "location_check", "independent_evidence"}
+# What a status rests on. A change in one of these fields makes the recorded status stale.
+MEASURED_ON = (*IDENTITY, "geometry", "depth_m", "scale", "native_readback", "computed_quantity")
+CHECKED_ON = (*MEASURED_ON, "location_check", "independent_evidence")
+RESTS_ON = {"MEASURED": MEASURED_ON, "QA_CHECKED": CHECKED_ON,
+            "ESTIMATOR_REVIEWED": (*CHECKED_ON, "bid_item_id"), "APPROVED": (*CHECKED_ON, "bid_item_id")}
+EVENT_KEYS = {"to", "at", "by", "evidence", "previous"}
+EVIDENCE_KINDS = ("printed_dimension", "schedule", "vector_geometry")
+TOLERANCE = 0.01  # of the quantity: catches a print at 97 percent, allows for picking and rounding
+SAME_POINT = 0.05  # points; saved files round coordinates
+
+
+def plain(value):
+    """10.0 and 10 are one number, whichever program saved the file last."""
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    if isinstance(value, list):
+        return [plain(item) for item in value]
+    if isinstance(value, dict):
+        return {key: plain(item) for key, item in value.items()}
+    return value
+
+
+def fingerprint(value):
+    return hashlib.sha256(json.dumps(plain(value), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def digest(row, status):
+    """Digest of everything the status rests on; None for a state that claims nothing yet."""
+    return fingerprint({key: row.get(key) for key in RESTS_ON[status]}) if status in RESTS_ON else None
+
+
+def status_of(row):
+    return row["events"][-1]["to"] if row["events"] else None
+
+
+def part(row, key):
+    value = row.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def points(geometry):
+    """Points of a geometry, or an empty list if any of them is not a finite x, y pair."""
+    found = geometry.get("points")
+    ok = isinstance(found, list) and all(
+        isinstance(p, list) and len(p) == 2 and all(
+            isinstance(c, (int, float)) and not isinstance(c, bool) and abs(c) < 1e7 for c in p) for p in found)
+    return found if ok else []
+
+
+def differs(a, b, kind):
+    return a != b if kind == "Count" else abs(a - b) > TOLERANCE * abs(b)
+
+
+def drawn_quantity(row):
+    """The quantity that the geometry itself gives at the resolved ratio, or None."""
+    kind, pts = row["measurement_type"], points(part(row, "geometry"))
+    if kind == "Count":
+        return len(pts) or None
+    metres = part(row, "scale")["resolved"]["ratio"] * 0.0254 / 72  # one point on paper, on the ground
+    if kind == "Length":
+        return sum(math.dist(p, q) for p, q in zip(pts, pts[1:])) * metres
+    area = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(pts, pts[1:] + pts[:1]))) / 2 * metres ** 2
+    if kind == "Area":
+        return area
+    return area * row["depth_m"] if good_quantity(row.get("depth_m")) else None
+
+
+def scale_problems(row):
+    """SCALE_RESOLVED says which ratio is in use. SCALE_VERIFIED says that somebody tested it here."""
+    scale = part(row, "scale")
+    resolved, verified, box = part(scale, "resolved"), part(scale, "verified"), scale.get("box")
+    problems = []
+    if not good_quantity(resolved.get("ratio")) or not good_text(resolved.get("read_from")):
+        problems.append("SCALE_RESOLVED missing: the ratio and where it was read")
+    known, measured = verified.get("known_m"), verified.get("measured_m")
+    if not good_text(verified.get("basis")) or not good_quantity(known) or not good_quantity(measured):
+        problems.append("SCALE_VERIFIED missing: a known length, the same length as measured, and the basis")
+    elif letters(verified["basis"]) == letters(resolved.get("read_from")):
+        problems.append("SCALE_VERIFIED missing: the ratio was compared with the place it was read from")
+    elif differs(measured, known, "Length"):
+        problems.append(f"scale is wrong: a known {known} m measures {measured} m")
+    corners = points({"points": [box[:2], box[2:]]}) if isinstance(box, list) and len(box) == 4 else []
+    if not good_text(scale.get("viewport")) or not corners:
+        problems.append("the viewport and the box in which the scale was tested are missing")
+    elif any(not corners[0][i] <= p[i] <= corners[1][i] for p in points(part(row, "geometry")) for i in (0, 1)):
+        problems.append("geometry lies outside the box in which the scale was tested")
+    return problems
+
+
+def evidence_gaps(row, status):
+    """What is missing or contradictory before this row can have this status."""
+    if status not in RESTS_ON:
+        return []
+    kind, unit, quantity = row["measurement_type"], row["unit"], row.get("computed_quantity")
+    gaps = scale_problems(row) if kind != "Count" else []
+    pts, saved = points(part(row, "geometry")), points(part(row, "native_readback"))
+    if len(pts) < {"Count": 1, "Length": 2}.get(kind, 3):
+        gaps.append("geometry of the markup missing")
+    elif len(saved) != len(pts) or not any(all(math.dist(p, q) <= SAME_POINT for p, q in zip(pts, order))
+                                           for order in (saved, saved[::-1])):
+        gaps.append("geometry read back from the saved file is missing or is not the one recorded")
+    gaps += receipt_problems(row)
+    if not good_quantity(quantity):
+        gaps.append("computed quantity missing")
+    elif not gaps:
+        drawn = drawn_quantity(row)
+        if drawn is None or differs(quantity, drawn, kind):
+            gaps.append(f"quantity {quantity} {unit} does not follow from its own geometry and scale"
+                        + (f" ({drawn:.2f} {unit})" if drawn is not None else " (volume without depth_m)"))
+    if status == "MEASURED":
+        return gaps
+    look, other = part(row, "location_check"), part(row, "independent_evidence")
+    if look.get("on_intended_feature") is not True or not good_hash(look.get("image_sha256")) \
+            or not good_text(look.get("checked_by")):
+        gaps.append("no rendered image that somebody looked at and found on the intended feature")
+    if other.get("kind") not in EVIDENCE_KINDS or not good_text(other.get("ref")) \
+            or not good_quantity(other.get("value")):
+        gaps.append(f"no independent evidence: kind ({', '.join(EVIDENCE_KINDS)}), ref and value")
+    elif good_quantity(quantity) and differs(quantity, other["value"], kind):
+        gaps.append(f"independent evidence says {other['value']} {unit}, the markup {quantity} {unit}")
+    if row["do_not_sum"]:
+        gaps.append("QA-only markup (DO NOT SUM) cannot go beyond MEASURED")
+    return gaps
+
+
+def moment(text):
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+
+
+def event_errors(events):
+    """Check that a history is complete in itself: order, links, legal steps, named decisions."""
+    if not isinstance(events, list):
+        return ["events: expected a list"]
+    errors, last = [], None
+    for number, event in enumerate(events):
+        where = f"events[{number}]: "
+        if not isinstance(event, dict) or not EVENT_KEYS <= set(event) <= EVENT_KEYS | {"reason", "review"} \
+                or event["to"] not in STATES:
+            return errors + [where + "malformed or unknown state"]
+        to, when, review = event["to"], moment(event["at"]), event.get("review")
+        if event["previous"] != (fingerprint(last) if last else None):
+            errors.append(where + "does not follow the event before it; the history was edited")
+        if last is None:
+            if to != "AI_PROPOSED":
+                errors.append(where + "a history starts with AI_PROPOSED")
+        else:
+            errors += [where + text for text in check_transition(last["to"], to, "human" if review else "automation")]
+        if not good_text(event["by"]) or when is None:
+            errors.append(where + "by (who recorded it) and at (UTC, like 2026-12-23T20:00:00Z) are required")
+        elif last and moment(last["at"]) and when < moment(last["at"]):
+            errors.append(where + "is dated before the event it follows")
+        if (event["evidence"] is None) != (to not in RESTS_ON):
+            errors.append(where + "evidence digest missing or not expected here")
+        if to == "REJECTED-REWORK" and not good_text(event.get("reason")):
+            errors.append(where + "REJECTED-REWORK needs a reason")
+        if review is not None:
+            errors += [where + text for text in review_errors(review, when, moment(last["at"]) if last else None)]
+        last = event
+    return errors
+
+
+def review_errors(review, recorded, evidence_at):
+    if not isinstance(review, dict) or set(review) != {"reviewer", "decision_ref", "decided_on"} \
+            or not all(good_text(text) for text in review.values()):
+        return ["a decision needs reviewer, decision_ref and decided_on"]
+    try:
+        decided = date.fromisoformat(review["decided_on"])
+    except ValueError:
+        return ["decided_on is not a date"]
+    day = timedelta(days=1)  # a local evening can already be tomorrow in UTC
+    if evidence_at and decided < evidence_at.date() - day:
+        return ["the decision is older than the evidence it is about"]
+    if recorded and decided > recorded.date() + day:
+        return ["the decision is dated after it was recorded"]
+    return []
+
+
+def row_errors(row):
+    """Structure of one row, including its history."""
+    if not isinstance(row, dict):
+        return ["expected an object"]
+    if "status" in row:
+        return ["status is not a field; it is the last event"]
+    missing, unknown = {*IDENTITY, "events"} - set(row), set(row) - {*IDENTITY, "events"} - OPTIONAL
+    if missing or unknown:
+        return [f"{word} field: {name}" for word, names in (("missing", missing), ("unknown", unknown))
+                for name in sorted(map(str, names))]
+    errors = [f"{key}: required text" for key in TEXT if not good_text(row[key])]
+    errors += [f"{key}: required text without padding" for key in ("markup_id", "plan_id") if not good_id(row[key])]
+    if not good_hash(row["source_sha256"]):
+        errors.append("source_sha256: expected 64 hex digits")
+    if type(row["page_index"]) is not int or row["page_index"] < 0:
+        errors.append("page_index: expected a zero-based integer")
+    kind = row["measurement_type"]
+    if not isinstance(kind, str) or kind not in TYPES or row["unit"] != TYPES[kind]:
+        errors.append("measurement_type and unit do not belong together: "
+                      + ", ".join(f"{name} {unit}" for name, unit in TYPES.items()))
+    label = letters(row["subject"])
+    if not isinstance(row["do_not_sum"], bool):
+        errors.append("do_not_sum: expected true or false")
+    elif row["do_not_sum"] != ("DONOTSUM" in label) or (not row["do_not_sum"] and "QACHECK" in label):
+        errors.append("do_not_sum and the QA CHECK - DO NOT SUM label in the subject contradict each other")
+    scale = part(row, "scale")
+    if part(scale, "verified") and not part(scale, "resolved"):
+        errors.append("scale is marked verified but not resolved")
+    return errors + event_errors(row["events"])
+
+
+def row_gaps(row):
+    status = status_of(row)
+    if status is None:
+        return ["no event yet; record AI_PROPOSED"]
+    gaps = evidence_gaps(row, status)
+    if row["events"][-1]["evidence"] != digest(row, status):
+        gaps.append(f"evidence changed after {status} was recorded; send the row back and measure again")
+    return gaps
+
+
+def identity(row):
+    return row["source_sha256"].lower(), row["page_index"], row["markup_id"]
+
+
+def validate(register):
+    """Return (structural errors, open points), worded like validate_evidence_register."""
+    if not isinstance(register, dict) or register.get("schema_version") != VERSION:
+        return ["schema_version: expected 2"], []
+    rows = register.get("markups")
+    if not isinstance(rows, list):
+        return ["markups: expected a list"], []
+    errors, gaps, seen = [], [] if rows else ["register has no markup rows; nothing was checked"], set()
+    for index, row in enumerate(rows):
+        where = f"markups[{index}]: "
+        problems = row_errors(row)
+        if problems:
+            errors += [where + text for text in problems]
+            continue
+        if identity(row) in seen:
+            errors.append(where + "duplicate source, page and markup id")
+        seen.add(identity(row))
+        gaps += [where + text for text in row_gaps(row)]
+    return errors, gaps
+
+
+def history_errors(older, newer):
+    """A register only grows: every row and event of the older file must still be there."""
+    kept = {identity(row): row["events"] for row in newer["markups"]}
+    errors = []
+    for row in older["markups"]:
+        events = kept.get(identity(row))
+        if events is None:
+            errors.append(f"{row['markup_id']}: in the older register, gone from this one")
+        elif events[:len(row["events"])] != row["events"]:
+            errors.append(f"{row['markup_id']}: events of the older register were changed or removed")
+    return errors
+
+
+def check(register, older=None, source=None):
+    """Report on every row. A quantity is given only for a row whose evidence is complete.
+
+    older: an earlier copy of the register; source: (PDF path, revision in force).
+    """
+    errors, gaps = validate(register)
+    if older is not None and not errors:
+        errors = [f"older register: {text}" for text in validate(older)[0]] or history_errors(older, register)
+    if source and not errors:
+        from verify_source_register import verify_pdf_source  # needs PyMuPDF
+        gaps += verify_pdf_source(register, *source)["unresolved"]
+    rows, unconfirmed = [], []
+    for index, row in enumerate([] if errors else register["markups"]):
+        where, status = f"markups[{index}]: ", status_of(row)
+        complete = status in RESTS_ON and not any(gap.startswith(where) for gap in gaps)
+        needs_scale = row["measurement_type"] != "Count"
+        scale = scale_problems(row) if needs_scale else []
+        rows.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "status": status,
+                     "scale_resolved": not any("RESOLVED" in text for text in scale) if needs_scale else None,
+                     "scale_verified": not scale if needs_scale else None, "do_not_sum": row["do_not_sum"], "unit": row["unit"],
+                     "measured_quantity": row["computed_quantity"] if complete and not row["do_not_sum"] else None})
+        if status in HUMAN_ONLY_STATES:
+            review = row["events"][-1]["review"]
+            unconfirmed.append(f"{where}{status} is what the file says {review['reviewer']} decided "
+                               f"({review['decision_ref']}); confirm it with that person")
+    return {"schema_version": VERSION, "result": "MALFORMED" if errors else
+            "REVIEW_REQUIRED" if gaps or unconfirmed else "RECORDED",
+            "rows": rows, "errors": errors, "open": gaps, "unconfirmed_decisions": unconfirmed,
+            "reviewer_authenticated": False, "native_receipt_authenticated": False,
+            "warning": "NOT APPROVED / NOT FOR BID"}
+
+
+def add_event(row, to, by, at, reason=None, review=None):
+    """Return a copy of the row with one more event, or raise ValueError with every reason against it."""
+    problems = row_errors(row)
+    if not problems:
+        row = copy.deepcopy(row)
+        event = {"to": to, "at": at, "by": by, "evidence": digest(row, to) if isinstance(to, str) else None,
+                 "previous": fingerprint(row["events"][-1]) if row["events"] else None}
+        event.update({key: value for key, value in (("reason", reason), ("review", review)) if value is not None})
+        before = row_gaps(row) if row["events"] and to != "REJECTED-REWORK" else []
+        row["events"].append(event)
+        problems = event_errors(row["events"]) or evidence_gaps(row, to)
+        problems += [text for text in before if text.startswith("evidence changed")]
+    if problems:
+        raise ValueError(f"{row.get('markup_id') if isinstance(row, dict) else 'row'}: " + "; ".join(problems))
+    return row
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    look = commands.add_parser("check", help="report every row and what is still open")
+    look.add_argument("register")
+    look.add_argument("--since", help="an older copy of the register: nothing in it may have changed or gone")
+    look.add_argument("--pdf", help="the source PDF, to compare hash, page and page label")
+    look.add_argument("--revision", help="the revision in force, needed with --pdf")
+    write = commands.add_parser("event", help="record a status change in a new file")
+    write.add_argument("register")
+    write.add_argument("--markup", nargs="+", required=True)
+    write.add_argument("--to", required=True, choices=STATES)
+    write.add_argument("--by", required=True, help="who records this")
+    write.add_argument("--out", required=True, help="new file; the register given is never changed")
+    write.add_argument("--reason", help="why a row is sent back")
+    for name in ("reviewer", "decision-ref", "decided-on"):
+        write.add_argument("--" + name, help="only for a decision made by a person")
+    args = parser.parse_args(argv)
+    try:
+        register = load_json(args.register)
+        if args.command == "check":
+            if bool(args.pdf) != bool(args.revision):
+                raise ValueError("--pdf and --revision belong together")
+            report = check(register, load_json(args.since) if args.since else None,
+                           (args.pdf, args.revision) if args.pdf else None)
+            print(json.dumps(report, indent=2, ensure_ascii=False))
+            return {"RECORDED": 0, "REVIEW_REQUIRED": 1}.get(report["result"], 2)
+
+        errors = validate(register)[0]
+        if errors:
+            raise ValueError("; ".join(errors))
+        review = {"reviewer": args.reviewer, "decision_ref": args.decision_ref, "decided_on": args.decided_on}
+        review = review if any(review.values()) else None
+        ids = [row["markup_id"] for row in register["markups"]]
+        for name in args.markup:
+            if ids.count(name) != 1:
+                raise ValueError(f"{name}: found {ids.count(name)} times in the register")
+        now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        for name in dict.fromkeys(args.markup):
+            place = ids.index(name)
+            register["markups"][place] = add_event(register["markups"][place], args.to, args.by, now,
+                                                   args.reason, review)
+        if review:
+            # Not proof of identity, only a stop for scripts: a decision is typed at a terminal.
+            if not sys.stdin.isatty() or input(f"Type {args.decision_ref} again to record {args.to}: ") != args.decision_ref:
+                raise ValueError("a person's decision is typed at a terminal; nothing was recorded")
+        with open(args.out, "x", encoding="utf-8", newline="\n") as target:
+            target.write(json.dumps(register, indent=2, ensure_ascii=False) + "\n")
+        print(f"{args.to} recorded for {len(set(args.markup))} markup(s) in {args.out}"
+              + ("; the reviewer's identity is NOT verified" if review else ""))
+        return 0
+    except (OSError, UnicodeError, ValueError, RuntimeError, ImportError) as exc:
+        print(f"REFUSED: {exc}")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
