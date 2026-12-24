@@ -10,7 +10,7 @@ python -m unittest discover -s tests -v
 
 **The key distinction:** a vector primitive in the PDF is not an approved takeoff line. A sheet can contain several visually plausible polylines (kerb, property, existing utility, leader). This tool does **not** select between them. Every report declares `feature_targeting_verified=false` and `scale_verified=false`. The coordinates count y down from the top of the visible page. Do not feed them into the register or into a Bluebeam MCP payload, which count y up: `to_user_space()` in `tools/target_paths.py` turns them around, also on rotated, cropped and shifted pages.
 
-`drawing_styles` has the colour, width, dashes, layer and opacity of each drawing object, by `drawing_index`. `pen_lifted` marks a segment that starts a new part of its path in the very place where the last part ended; without the mark the two look like one line. `text_lines` are the texts line by line, `images` the boxes of the pictures; a page that is mostly a picture is a scan.
+`drawing_styles` has the colour, width, dashes, layer and opacity of each drawing object, by `drawing_index`; the opacity of a transparency group around it is counted in. `pen_lifted` marks a segment that starts a new part of its path in the very place where the last part ended; without the mark the two look like one line. `text_lines` are the texts line by line, `images` the boxes of the pictures; a page that is mostly a picture is a scan.
 
 **A page that was not read completely is refused**, with the first message of MuPDF: a damaged file that had to be repaired, content that breaks off, a missing form, unknown operators. MuPDF itself goes on after such an error. Messages about fonts and colour profiles do not stop the reader; `reader_messages` has them.
 

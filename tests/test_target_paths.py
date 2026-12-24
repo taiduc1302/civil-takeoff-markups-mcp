@@ -180,10 +180,68 @@ class JoinTests(PathCase):
         self.assertAlmostEqual(found["length_pt"], 640, places=3)
         self.assertEqual([(line["style"]["width"], line["length_pt"]) for line in found["other_ways"]], [(0.7, 200)])
 
+    def test_how_the_strokes_were_written_does_not_decide_at_a_branch(self):
+        """The same lines on the sheet, 400 pt straight on or 640 pt around, one of them in one stroke with both ends."""
+        a, j, up, down, k, b = (50, 200), (150, 200), (150, 320), (350, 320), (350, 200), (450, 200)
+        m, lateral = (250, 200), way((250, 200), (250, 100))
+        straight, around = way(a, j, k, b), way(a, j, up, down, k, b)
+        cases = {
+            "straight in one stroke": straight + way(j, up, down, k),
+            "straight in one stroke without a corner at the branches": way(a, b) + way(j, up, down, k),
+            "around in one stroke": around + way(j, k),
+            "around in one stroke, the other way in two": around + way(j, m) + way(m, k) + lateral,
+            "around in one stroke, the other way over a corner of another line": around + way(j, m, (250, 100)) + way(m, k),
+            "around in one stroke, the other way is an outline": around + " 150 150 200 50 re S",
+            "a loop in one stroke that meets itself": way(a, j, up, (100, 320), j, b),
+        }
+        for name, content in cases.items():
+            with self.subTest(name):
+                self.refused("not the only way: at 150.00,200.00 .* at (350|150).00,200.00 ", self.report(content), [a, b])
+        for name, between, expected in (("straight in one stroke", (250, 200), 400), ("around in one stroke", (250, 320), 640),
+                                        ("around in one stroke, the other way in two", (250, 320), 640)):
+            with self.subTest(name, between=between):
+                found = choose_path(self.report(cases[name]), [a, between, b])
+                self.assertAlmostEqual(found["length_pt"], expected, places=3)
+                self.assertEqual([(line["leaves_at"], line["comes_back_at"]) for line in found["other_ways"]], [([150, 200], [350, 200])])
+        with self.subTest("a point where the two ways meet decides nothing"):
+            self.refused("not the only way", self.report(cases["straight in one stroke"]), [a, j, b])
+        with self.subTest("a part: straight on from (250, 320), or back and over the short way"):
+            self.refused("not the only way", self.report(cases["around in one stroke"]), [(250, 320), b], part=True)
+
+    def test_what_leads_nowhere_else_is_no_other_way(self):
+        """Laterals, a crossing, a line drawn over a part of the chosen one, and a second duct in the same trench."""
+        a, b, j, k = (50, 200), (450, 200), (150, 200), (320, 200)
+        for name, content in (("laterals", way(j, (150, 320)) + way(k, (320, 320)) + way((320, 100), k)),
+                              ("crossings", way((100, 100), (100, 320), (300, 320), (300, 100))),
+                              ("drawn twice", way(j, k)), ("the same trench", way((150, 320), j, k, (320, 320)))):
+            with self.subTest(name):
+                found = choose_path(self.report(way(a, b) + content), [a, b])
+                self.assertEqual((found["length_pt"], found["other_ways"]), (400, []))
+
     def test_another_style_is_not_joined(self):
         for style in ("1 0 0 RG", "0.5 w", "[5 3] 0 d", "/PALE gs"):
             with self.subTest(style=style):
                 report = self.report(way((50, 200), (225, 200)) + f" q {style} " + way((225, 200), (400, 200)) + " Q ")
+                self.refused("0 fit", report, [(50, 200), (400, 200)])
+
+    def test_a_line_in_a_pale_group_is_not_joined(self):
+        """The second half is drawn in a form under CA 0.35. As a transparency group its own strokes still say opacity 1."""
+        for name, inner, group, expected in (("a group", "", "/Group<</S/Transparency>>", 0.35), ("no group", "", "", 0.35),
+                                             ("a pale line in a pale group", "/PALE gs ", "/Group<</S/Transparency>>", 0.122)):
+            with self.subTest(name), fitz.open() as doc:
+                page = doc.new_page(width=600, height=400)
+                form, content = doc.get_new_xref(), doc.get_new_xref()
+                states = "/ExtGState<</PALE<</CA 0.35/ca 0.35>>>>"
+                doc.update_object(form, f"<</Type/XObject/Subtype/Form/BBox[0 0 600 400]{group}/Resources<<{states}>>>>")
+                doc.update_stream(form, (inner + way((225, 200), (400, 200))).encode())
+                doc.update_object(content, "<<>>")
+                doc.update_stream(content, (way((50, 200), (225, 200)) + "q /PALE gs /F1 Do Q" + way((50, 300), (400, 300))).encode())
+                doc.xref_set_key(page.xref, "Resources", f"<<{states}/XObject<</F1 {form} 0 R>>>>")
+                page.set_contents(content)
+                path = Path(self.tmp.name) / f"{name}.pdf"
+                doc.save(path)
+                report = inspect_pdf(path)
+                self.assertEqual([style["opacity"] for style in report["drawing_styles"]], [1, expected, 1])
                 self.refused("0 fit", report, [(50, 200), (400, 200)])
 
     def test_a_gap_ends_the_line(self):
@@ -322,6 +380,33 @@ class NeighbourTests(PathCase):
                 self.refused(words, self.report(content), near, part="gaps" in name)
         found = choose_path(self.report(main + lateral + beside), [(50, 200.8), (400, 200.8)], tolerance_pt=0.5)
         self.assertEqual(found["style"]["color"], [0.6, 0.6, 0.6])
+
+    def test_wanted_line_in_pieces_between_the_same_two_ends(self):
+        """The main runs 400 pt straight on, in pieces. A grey line leads from one end to the other in one piece, around."""
+        a, m, n, b, lateral = (50, 200), (250, 200), (300, 200), (450, 200), way((250, 200), (250, 100))
+        main, grey = way(a, m) + way(m, b) + lateral, " q 0.6 G 0.6 w{} Q"
+        around = way(a, (150, 320), (350, 320), b)
+        beside = way((50, 200.5), (50, 320), (450, 320), (450, 200.5))
+        cases = {
+            "the same end points": (main + grey.format(around), [a, b]),
+            "a piece that ends on a corner of the lateral": (way(a, m, (250, 100)) + way(m, b) + grey.format(around), [a, b]),
+            "a detour that starts beside it, points between the two": (main + grey.format(beside), [(50, 200.3), (450, 200.3)]),
+            "a main that changes its width twice": (way(a, m) + " 1.5 w" + way(m, n) + " 2 w" + way(n, b) + " 1 w" + lateral
+                                                    + grey.format(around), [a, b]),
+        }
+        for name, (content, near) in cases.items():
+            with self.subTest(name):
+                error = self.refused("others that meet end to end come past all points", self.report(content), near)
+                self.assertGreaterEqual(len(error.nearby), 3)
+        found = choose_path(self.report(cases["the same end points"][0]), [a, (250, 320), b])
+        self.assertEqual(found["style"]["color"], [0.6, 0.6, 0.6])
+
+    def test_a_main_that_changes_its_width_beside_the_line(self):
+        """The main at y=200 is drawn with three widths, none of them for half of the way. The grey line is no main."""
+        main = " 1 w" + way((50, 200), (180, 200)) + " 1.5 w" + way((180.5, 200), (320, 200)) + " 2 w" + way((320.5, 200), (450, 200))
+        report = self.report(main + " q 0.6 G 0.6 w" + way((50, 200.8), (450, 200.8)) + " Q")
+        self.refused("others run along it, .* for (99|100)% of the way: .* 1.0 pt .* 1.5 pt .* 2.0 pt", report,
+                     [(50, 200.45), (450, 200.45)])
 
     def test_lines_that_only_cross_are_no_rivals(self):
         """A hatch over the line, steeper than 18 degrees, and a tick at its end."""
@@ -673,8 +758,19 @@ class ViewTests(PathCase):
             "as in a profile: 'H 1:500   V 1:100'": (self.drawing(plan="H 1:500   V 1:100"), [PLAN, DETAIL], RUN),
             "as in a profile: 'SCALE 1:500 VERT. EXAG. 5:1'": (self.drawing(plan="SCALE 1:500 VERT. EXAG. 5:1"), [PLAN, DETAIL], RUN),
             "as in a profile: 'VERTICAL EXAGGERATION 5X'": (self.drawing(text(200, 350, "VERTICAL EXAGGERATION 5X")), [PLAN], RUN),
+            "as in a profile: 'SCALE 1:500/1:100'": (self.drawing(plan="SCALE 1:500/1:100"), [PLAN, DETAIL], RUN),
+            "as in a profile: 'SCALE 1:500/100'": (self.drawing(plan="SCALE 1:500/100"), [PLAN, DETAIL], RUN),
+            "as in a profile: 'H:1:500 V:1:100'": (self.drawing(plan="H:1:500 V:1:100"), [PLAN, DETAIL], RUN),
+            "prints another scale: 'DETAIL A/1:20'": (self.drawing(text(200, 350, "DETAIL A/1:20")), [PLAN, DETAIL], RUN),
+            "prints another scale: 'DETAIL A:1:20'": (self.drawing(text(200, 350, "DETAIL A:1:20")), [PLAN, DETAIL], RUN),
+            "cannot read: 'DETAIL 1:1:20'": (self.drawing(text(200, 350, "DETAIL 1:1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'DETAIL A 1:20'": (self.drawing(text(200, 350, "DETAIL A 1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'SLOPE DETAIL 1:20'": (self.drawing(text(200, 350, "SLOPE DETAIL 1:20")), [PLAN, DETAIL], RUN),
+            "prints another scale: 'TAPERED INLET 1:20'":
+                (self.drawing(text(200, 350, "TAPERED INLET 1:20")), [PLAN, DETAIL], RUN),
+            "prints another scale: 'SLOPE PROTECTION 1:20'":
+                (self.drawing(text(200, 350, "SLOPE PROTECTION 1:20")), [PLAN, DETAIL], RUN),
+            "prints another scale: 'SLOPE 2 1:20'": (self.drawing(text(200, 350, "SLOPE 2 1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'SECTION A-A (1:10)'":
                 (self.drawing(text(200, 350, r"SECTION A-A \(1:10\)")), [PLAN, DETAIL], RUN),
             "prints another scale: '1/2\" = 1":
@@ -696,6 +792,8 @@ class ViewTests(PathCase):
     def test_notes_that_do_not_speak_against_a_scale(self):
         for name, extra, plan in (("slope", text(200, 350, "SLOPE 1:3"), "SCALE 1:500"),
                                   ("batter", text(200, 350, "BATTER 1:1.5 MAX"), "SCALE 1:500"),
+                                  ("other words of a slope", text(200, 350, r"SIDE SLOPES 1:3 \(33%\) OR FLATTER, TYP.")
+                                   + text(200, 330, "H:V = 1:2"), "SCALE 1:500"),
                                   ("two texts far apart", text(60, 350, "DO NOT") + text(200, 250, "SCALE BAR"), "SCALE 1:500"),
                                   ("title block", text(200, 350, "DO NOT SCALE DRAWING"), "SCALE 1:500"),
                                   ("title block for a view without a note", text(520, 390, "SCALE 1:500"), "PLAN"),
@@ -725,7 +823,11 @@ class ViewTests(PathCase):
         for words, expected in (("SCALE 1:500", [500]), ("H 1:500 V 1:100", [500, 100]), ("1:1,000", [1000]), ("1:1 000", [1000]),
                                 ("1 : 250 @ A1", [250]), ("1:1.5", [1.5]), ("1\"=20'", [240]), ("SCALE: 1/8\" = 1'-0\"", [96]),
                                 ("1 1/2\" = 1'-0\"", [8]), ("1 mm = 0.5 m", [500]), ("1 INCH = 40 FEET", [480]),
-                                ("STA 11:500", []), ("1:2:4 MIX", []), ("10:30", []), ("SCALE 1:0", [])):
+                                ("1:500/1:100", [500, 100]), ("SCALE 1:500/100", [500, 100]), ("1:1,000 / 200", [1000, 200]),
+                                ("H:1:500 V:1:100", [500, 100]), ("SCALE:1:20", [20]), ("DETAIL A/1:20", [20]),
+                                ("DETAIL A:1:20", [20]), ("DETAIL 3:1:20", [20]), ("DETAIL 3/1:20", [20]),
+                                ("1\"=40'/1\"=4'", [480, 48]), ("DETAIL A/1/2\"=1'-0\"", [24]), ("1:1:6 MORTAR", []),
+                                ("0.1:5", []), ("SCALE 1:500/A1", [500]), ("STA 11:500", []), ("1:2:4 MIX", []), ("10:30", []), ("SCALE 1:0", [])):
             with self.subTest(words):
                 self.assertEqual(printed_ratios(words), expected)
 

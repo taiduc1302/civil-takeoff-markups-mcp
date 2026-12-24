@@ -29,14 +29,16 @@ The segments of one drawing object follow each other as the file says, up to whe
 Refused, each with a list of the lines nearby, their style and the reason:
 
 - no line through the points, or more than one: a duplicate on top, a parallel existing service, a leader, the edge of a restoration area, a curve and its chord. A point between can decide it;
-- a line that fits while another one lies nearer to one of the points, or while other lines run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
+- a line that fits while another one lies nearer to one of the points, or while other lines, of one style or several, run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
+- a line that fits while others that meet end to end, of whatever style, come past all points as well, for example between the same two manholes. A point between can decide it;
 - a way that would have to turn at a branch or change its style;
+- a line that fits, but is not the only way: other lines of its style, in one piece or several, leave it at one place and come back to it at another. The drawing program may have written either way as one stroke, so that decides nothing. A point between the two places decides, if only the wanted way passes it. Lines touch where an end or a corner of one lies on the other; elsewhere they only cross;
 - a closed outline, a line that comes past one of the points twice, and one that runs back over itself;
 - a line that is transparent, cut off by a clip or by the page, only the edge of a filled area, blank near one of its ends, or blank for more than 72 pt. A shorter blank, such as a label, is allowed and listed under `covered`;
 - a page that is a scan or a flattened picture. There is no geometry to read in it. Measure by hand in the PDF tool;
 - a damaged file, or a page that could not be read completely. The missing part may hold the wanted line or a second one.
 
-A refusal also names the layers that are switched off and counts the saved markups, because neither is read. `other_ways` in the result lists lines that leave the chosen one and come back to it. They have another style, so they do not stop it, but one of them may be the way you meant.
+A refusal also names the layers that are switched off and counts the saved markups, because neither is read. `other_ways` in the result lists lines that leave the chosen one and come back to it, with both places. They have another style, or a point that was given lies between the two places, so they do not stop it. One of them may still be the way you meant. `lines` and `length_pt` count everything that hangs together there, side branches too.
 
 A curve becomes short lines that stay within 0.02 pt of it. `curves_shorten_by_at_most_pt` is a limit for the length that this loses.
 
@@ -48,10 +50,10 @@ A length is given only if the whole line lies in exactly one view, that view pas
 
 - views of another file, no view, two views, or a line that leaves its view;
 - a scale that is not resolved or not verified, or a known length that comes out wrong;
-- `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile, a note about exaggeration, or a scale note that the tool cannot read;
+- `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile (also in the short form `1:500/100`), a note about exaggeration, or a scale note that the tool cannot read;
 - no scale printed at this view, and only other scales elsewhere on the sheet.
 
-`1:3` can also be a slope. A ratio below 1:50 is listed as "maybe a slope" and blocks nothing only if its text has a word such as slope, batter or taper and none such as detail, section or scale. Every other ratio, and every `1/2" = 1'-0"`, counts as a scale.
+`1:3` can also be a slope. A ratio below 1:50 is listed as "maybe a slope" and blocks nothing only if its text is a word such as slope, batter or taper, alone or with words such as max, typ, side or a percentage. `TAPERED INLET 1:20` is the title of a detail. Every other ratio, and every `1/2" = 1'-0"`, counts as a scale.
 
 **The known length is typed in.** The tool checks that it fits the ratio. It does not check that a scale bar or a dimension is drawn between its two points; `basis` says what a person has to look at.
 
@@ -69,7 +71,7 @@ Not tested: any real drawing. How often real CAD exports hit one of the refusals
 - **A profile without a printed note.** If it is given as an ordinary view and its scale is tested along the stations only, a sloping line gets a wrong length. The same goes for text that was exported as outlines: the tool then finds no scale notes. `printed_scale_agrees` is `false` in both cases.
 - **An inset inside a plan.** The boxes of two views must not overlap under the line, so a detail in the middle of a plan can only be left out: its printed scale blocks the plan. Draw the box of the plan around it, or measure by hand.
 - **A page with more than 10,000 lines and shapes** is refused. `--max-items` allows up to 100,000; that takes longer.
-- **Dashes that the CAD program wrote as separate short lines** are not joined, nor is a line that is broken at a symbol. Give the ends of the pieces, or measure by hand.
+- **Dashes that the CAD program wrote as separate short lines** are not joined, nor is a line that is broken at a symbol. Give the ends of the pieces, or measure by hand. If another line leads from the same start to the same end by another way, it is taken, and the broken one stands only under `not_taken`.
 - **Lines only.** No areas, no closed outlines, no line that was exported as a thin filled shape.
 - A white line under or over another one counts as a second line. A covered line with new paint right on top of it, such as a hatch, is not noticed, as in the [reader](vector-readback.md).
 - A page with a `UserUnit` is refused. A line longer than 20,000 pt is refused even if a part of it shows.

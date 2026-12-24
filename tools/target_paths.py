@@ -123,10 +123,13 @@ class Near:
     """Finds the lines near a point without looking at every line of the sheet."""
 
     def __init__(self, lines):
-        self.cells = defaultdict(set)
+        self.cells, self.before = defaultdict(set), []
         for number, line in enumerate(lines):
+            self.before.append([0])  # how far along the line each of its points is
             for step, (a, b) in enumerate(_segments(line["points"])):
-                pieces = max(1, math.ceil(2 * math.dist(a, b) / CELL))
+                length = math.dist(a, b)
+                self.before[-1].append(self.before[-1][-1] + length)
+                pieces = max(1, math.ceil(2 * length / CELL))
                 for piece in range(pieces + 1):
                     x, y = (a[i] + piece / pieces * (b[i] - a[i]) for i in (0, 1))
                     self.cells[x // CELL, y // CELL].add((number, step))
@@ -420,14 +423,14 @@ def _covered(pieces, style):
 def _alongside(line, chosen, lines, near, tolerance, reach):
     """Other lines that lie within the tolerance of the chosen one for more than a crossing.
 
-    Refuses if lines of one style go the same way within the reach, for a good part of it: the wanted line may be
-    drawn in pieces, and then no single one of them comes past all points.
+    Refuses if lines go the same way within the reach, for a good part of it: the wanted line may be drawn in pieces,
+    also of several styles, and then no single one of them comes past all points.
     """
-    length, together, pieces, styles = path_length(chosen), defaultdict(float), defaultdict(float), {}
+    length, together, shared, styles = path_length(chosen), defaultdict(float), 0, {}
     steps = min(2000, math.ceil(length / 2))
     for step in range(steps):
         place, (x, y) = along(chosen, (step + 0.5) * length / steps)
-        close, same_way = set(), set()
+        close, same_way = set(), False
         for (number, segment), distance in near.at(place, max(tolerance, reach)).items():
             if lines[number] is line:
                 continue
@@ -435,18 +438,16 @@ def _alongside(line, chosen, lines, near, tolerance, reach):
                 close.add(number)
             (a, b), (c, d) = lines[number]["points"][segment:segment + 2]
             if distance <= reach and abs((c - a) * x + (d - b) * y) > 0.95 * math.dist((a, b), (c, d)):  # 18 degrees
-                styles[key := json.dumps(lines[number]["style"])] = lines[number]["style"]
-                same_way.add(key)
+                styles[json.dumps(lines[number]["style"])] = lines[number]["style"]
+                same_way = True
         for number in close:
             together[number] += length / steps
-        for key in same_way:
-            pieces[key] += length / steps
-    for key, shared in pieces.items():
-        if shared >= RIVAL * length:
-            raise TargetRefusal(
-                f"a line fits, but others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
-                f"{styles[key]['color']} {styles[key]['width']} pt {styles[key]['dashes']}. They may be the wanted line, drawn "
-                "in pieces. Give the points more exactly, or a smaller tolerance")
+        shared += same_way * length / steps
+    if shared >= RIVAL * length:
+        raise TargetRefusal(
+            f"a line fits, but others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
+            + "; ".join(f"{style['color']} {style['width']} pt {style['dashes']}" for style in styles.values())
+            + ". They may be the wanted line, drawn in pieces. Give the points more exactly, or a smaller tolerance")
     return [{"style": lines[number]["style"], "kind": lines[number]["kind"], "length_pt": round(shared, 1)}
             for number, shared in sorted(together.items()) if shared > max(BESIDE, 5 * tolerance)]
 
@@ -463,13 +464,105 @@ def _nearer(line, near, index, lines, tolerance):
     return found
 
 
-def _other_ways(line, chosen, lines):
-    """Lines that leave the chosen one and come back to it: another way between two of its points."""
-    on_it, found = Near([{"points": chosen}]), []
-    for other in lines:
-        ends = other["points"][0], other["points"][-1]
-        if other is not line and math.dist(*ends) > JOIN and all(on_it.at(end, JOIN) for end in ends):
-            found.append({"style": other["style"], "length_pt": round(path_length(other["points"]), 1)})
+def _straight(p, q, r):
+    """Does a line go on from p over q to r without a turn of more than one degree?"""
+    (x, y), (u, v) = (q[0] - p[0], q[1] - p[1]), (r[0] - q[0], r[1] - q[1])
+    return x * u + y * v > 0.9998 * math.hypot(x, y) * math.hypot(u, v)
+
+
+def _nodes(line):
+    """The ends and corners of a line. Where one of them touches another line is a branch; elsewhere two lines only cross."""
+    points = line["points"]
+    drawn = {tuple(p) for piece in line["pieces"] for p in (piece["points"][::len(piece["points"]) - 1] if piece["lost"]
+                                                            else piece["points"])}  # not the points put into a curve
+    return [points[0], points[-1]] + [q for p, q, r in zip(points, points[1:], points[2:])
+                                      if tuple(q) in drawn and not _straight(p, q, r)]
+
+
+def _groups(lines, index, without=None, any_style=False):
+    """For every line the number of its group: lines of one style that touch at an end or a corner, one after the other.
+
+    any_style: lines of two styles belong together as well where one ends at an end or a corner of the other, as in a
+    main that changes its width at a lateral.
+    """
+    group, nodes = list(range(len(lines))), [_nodes(line) for line in lines]
+
+    def first(number):
+        while group[number] != number:
+            group[number] = number = group[group[number]]
+        return number
+
+    for number, line in enumerate(lines):
+        for place, node in enumerate(nodes[number]):  # the two ends come first
+            for other, _ in index.at(node, JOIN):
+                there = lines[other]
+                if other != number and line is not without and there is not without and (
+                        there["style"] == line["style"] or any_style and place < 2
+                        and any(math.dist(end, node) <= JOIN for end in nodes[other])):
+                    group[first(other)] = first(number)
+    return [first(number) for number in range(len(lines))]
+
+
+def _in_pieces(line, near, index, tolerance):
+    """The lines at the points if others that meet end to end come past all of them, though no single one does."""
+    lines = index.lines
+    at_points = [{number for number, _ in index.at(point, tolerance) if lines[number] is not line} for point in near]
+    if not all(at_points):
+        return []
+    group = _groups(lines, index, without=line, any_style=True)
+    past_all = set.intersection(*({group[number] for number in there} for there in at_points))
+    return [lines[number] for number in sorted(set.union(*at_points)) if group[number] in past_all]
+
+
+def _places(index, point):
+    """How far along the one line of this index it comes to the point."""
+    points = index.lines[0]["points"]
+    return [index.before[0][step] + _nearest(point, *points[step:step + 2])[1] for _, step in index.at(point, JOIN)]
+
+
+def _without(line, on_chosen, nodes):
+    """What is left of a line without the stretches that lie on the chosen one."""
+    mine, left = Near([line]), []
+    cuts = sorted([*zip(mine.before[0], line["points"]), *((place, node) for node in nodes for place in _places(mine, node))])
+    for (low, p), (high, q) in zip(cuts, cuts[1:]):
+        middle = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]
+        if high > low and not all(on_chosen.at(point, JOIN) for point in (p, q, middle)):
+            if left and left[-1][1] == low:
+                left[-1][1] = high
+            else:
+                left.append([low, high])
+    return [_line(pieces, line["style"], "line", line["drawings"]) for low, high in left if (pieces := _cut(line, low, high))]
+
+
+def _other_ways(pieces, line, places, near, lines, index, tolerance):
+    """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
+
+    from and to: how far along the stretch. open: no given point between these two places tells which way is meant.
+    The rest of the chosen line itself, before and after the stretch, counts as another line.
+    """
+    stretch = _line(pieces, line["style"], "line", [])
+    on_it, nodes = Near([stretch]), _nodes(stretch)
+    by = {number for x, y in on_it.cells for i in (-1, 0, 1) for j in (-1, 0, 1)
+          for number, _ in index.cells.get((x + i, y + j), ())}
+    rest = [part for number, other in enumerate(lines)
+            for part in (_without(other, on_it, nodes) if number in by else [other])]
+    there = Near(rest)
+    group, touched = _groups(rest, there), defaultdict(set)
+    for number, other in enumerate(rest):
+        touched[group[number]].update(place for node in _nodes(other) for place in _places(on_it, node))
+    for node in nodes:
+        for number, _ in there.at(node, JOIN):
+            touched[group[number]].update(_places(on_it, node))
+    given = [place - places[0] for place in places]
+    beside = [{group[number] for number, _ in there.at(point, tolerance)} for point in near[1:-1]]
+    ways = [(sorted(at), [at_point for at_point, passed in zip(given[1:-1], beside) if key not in passed],
+             [other for number, other in enumerate(rest) if group[number] == key]) for key, at in touched.items()]
+    ways += [(sorted(at), given[1:-1], [stretch]) for node in nodes if len(at := _places(on_it, node)) > 1]  # it meets itself
+    found = []
+    for at, decided, way in ways:
+        if at and at[-1] - at[0] > 2 * JOIN:
+            undecided = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not any(p < point < q for point in decided)]
+            found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided), way))
     return found
 
 
@@ -525,6 +618,12 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
                        + ". It may be the wanted one, drawn in pieces. Give the points more exactly.",
                        [_describe(report, line, near, "fits all points")]
                        + [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer])
+    pieces = _in_pieces(line, near, index, tolerance_pt)
+    if pieces:
+        raise _refusal("a line fits, but others that meet end to end come past all points as well. They may be the wanted one, "
+                       "drawn in pieces. Give a point between that only the wanted one passes.",
+                       [_describe(report, line, near, "fits all points")]
+                       + [_describe(report, other, near, "is a part of another way past all points") for other in pieces])
     turned = places[0] > places[-1]
     if turned:
         whole, line = path_length(line["points"]), _turned(line)
@@ -547,6 +646,14 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
     saved = to_user_space(report, points)
     if any(math.dist(place["taken"], end) > 2 * JOIN for place, end in zip((at_points[0], at_points[-1]), (saved[0], saved[-1]))):
         raise TargetRefusal("the stretch that was cut out does not end at the points; this is an error of the tool")
+    ways = _other_ways(pieces, line, places, near, lines, index, tolerance_pt)
+    on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]
+    for (_, _, undecided, way), (leaves, back) in zip(ways, on_sheet):
+        if undecided and way[0]["style"] == line["style"]:
+            raise _refusal(f"a line fits, but it is not the only way: at {leaves[0]:.2f},{leaves[1]:.2f} other lines of its style "
+                           f"leave it, and at {back[0]:.2f},{back[1]:.2f} they come back to it. Give a point between these two "
+                           "places that only the wanted way passes.", [_describe(report, line, near, "fits all points")]
+                           + [_describe(report, other, near, "is a part of the other way") for other in way[:20]])
     alongside = _alongside(line, points, lines, index, tolerance_pt,
                            tolerance_pt + max(place["distance_pt"] for place in at_points))
     return {"source_sha256": report["source_sha256"], "page_index": report["page_index"],
@@ -556,7 +663,10 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
             "part_of_a_longer_line": places[0] > 0 or places[-1] < path_length(line["points"]),
             "at_the_points": at_points, "style": line["style"], "drawing_objects": line["drawings"],
             "covered": [[round(end, 1) for end in stretch] for stretch in covered],
-            "runs_along": alongside, "other_ways": _other_ways(line, points, lines),
+            "runs_along": alongside, "other_ways": [
+                {"style": way[0]["style"], "leaves_at": leaves, "comes_back_at": back, "lines": len(way),
+                 "length_pt": round(sum(path_length(other["points"]) for other in way), 1)}
+                for (_, _, _, way), (leaves, back) in zip(ways, on_sheet)],
             "nearby_text": nearby_text(report, points),
             "not_taken": [_describe(report, other, near, reason, texts=False) for other, reason in others],
             "request": {"near": [list(p) for p in asked], "tolerance_pt": tolerance_pt, "part": part, "frame": frame},
@@ -576,25 +686,30 @@ def _hint(report, asked, tolerance, part, frame, lines):
 
 # ---- scale and views ----
 
-RATIO = re.compile(r"(?<![\d:.,/])1\s*[:\u2236]\s*([1-9]\d{0,2}(?:[,. \u00a0]\d{3})+(?!\d)|\d+(?:\.\d+)?)(?![\d:])")
+NUMBER = r"(?:[1-9]\d{0,2}(?:[,. \u00a0]\d{3})+(?!\d)|\d+(?:\.\d+)?)(?![\d:])"
+RATIO = re.compile(r"(?<!\d)(?<!\d[.,])(?<!1:)1\s*[:\u2236]\s*(" + NUMBER  # 1:1:6 is a mix
+                   + r")((?:\s*/\s*(?!1\s*[:\u2236])" + NUMBER + ")*)")  # 1:500/100 is short for 1:500 and 1:100
 METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\s*m\b", re.I)
-FEET = re.compile(r"(?<![\d./])(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
+FEET = re.compile(r"(?<![\d.])(?<!\d/)(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
                   r"(\d+(?:\.\d+)?)\s*(?:['\u2019]|FT\b|FEET\b)", re.I)
 NO_SCALE = re.compile(r"\bN\.?[\s-]?T\.?[\s-]?S\b|\bNOT[\s-]+(?:DRAWN[\s-]+)?TO[\s-]+SCALE\b|\bNO[\s-]+SCALE\b|"
                       r"\bSCALE\s*[:=]?\s*(?:NONE|N/?A)\b", re.I)
 NUMBER_BY_SCALE = re.compile(r"\bSCALES?\b\D{0,12}[1-9]", re.I)  # a scale bar starts with 0
+LIKE_A_SCALE = re.compile(r"\d\s*:\s*1\s*:\s*\d|\d\s*(?:\"|\u201d|'')\s*=\s*\d")
 NO_SCALE_BEGINS = re.compile(r"\b(?:NO|NOT|NOT[\s-]+DRAWN|NOT[\s-]+(?:DRAWN[\s-]+)?TO)[\s-]*$", re.I)
 NO_SCALE_GOES_ON = re.compile(r"(?:DRAWN|TO|SCALE)\b", re.I)
 EXAGGERATED = re.compile(r"\bEXAG", re.I)  # the scale up is another one than the scale across
-SLOPE = re.compile(r"\b(?:SLOPE[SD]?|BATTER(?:ED)?|TAPER(?:ED)?|CROSSFALL|BEVEL|CHAMFER|SPLAY|H\s*:\s*V|V\s*:\s*H)\b", re.I)
+RISE = re.compile(r"\b(?:H\s*:\s*V|V\s*:\s*H)\b|\bSLOPE[SD]?\b|\bBATTER(?:S|ED)?\b|\bTAPER(?:S|ED)?\b|\bCROSSFALL\b|"
+                  r"\bBEVEL\b|\bCHAMFER\b|\bSPLAY\b", re.I)
+WITH_A_SLOPE = re.compile(r"\b(?:MAX|MIN|MAXIMUM|MINIMUM|TYP|APPROX|AT|OR|SIDE|CUT|FILL|EXISTING|FLATTER|STEEPER)\b|"
+                          r"\d+(?:\.\d+)?\s*%", re.I)
 DRAWING = re.compile(r"\b(?:SCALES?|DETAILS?|SECTIONS?|PLANS?|PROFILES?|ELEVATIONS?|VIEWS?|INSETS?)\b", re.I)
-AXIS = re.compile(r"\b(?:H|V|HOR|HORIZ|HORIZONTAL|VER|VERT|VERTICAL)\b", re.I)
 
 
 def printed_ratios(text):
     """Every scale in a line of text as the number behind "1:"."""
     found = [float(re.sub(r"[,. \u00a0](?=\d{3})", "", number) if re.match(r"[1-9]\d*\D\d{3}", number) else number)
-             for number in RATIO.findall(text)]
+             for first, more in RATIO.findall(text) for number in [first, *re.findall(NUMBER, more)]]
     found += [float(ground) * (1000 if unit.lower() == "mm" else 100) / float(paper)
               for paper, unit, ground in METRIC.findall(text) if float(paper)]
     for whole, number, under, feet in FEET.findall(text):
@@ -624,19 +739,19 @@ def _over_lines(lines):
 def scale_notes(report):
     """What the page prints about scales: text, box in PDF user space, ratios, and whether it says "not to scale".
 
-    1:3 can also be a slope. A ratio below 1:50 is taken for one only if the text has a word for a slope and none for
-    a drawing. It is then listed as "maybe a slope" and does not block anything. Every other ratio is a scale.
+    1:3 can also be a slope. A ratio below 1:50 is taken for one only if the text has a word for a slope and nothing
+    else but words such as MAX, because TAPERED INLET 1:20 is the title of a detail. It is then listed as "maybe a slope" and does not block anything. Every other ratio is a scale.
     """
     notes = []
     split = [{"text": text, "bbox": box} for text, box in _over_lines(report["text_lines"])]
     for line in report["text_lines"] + split:
         text, ratios = line["text"], printed_ratios(line["text"])
         never = bool(NO_SCALE.search(text))
-        rest = FEET.sub("", METRIC.sub("", RATIO.sub("", text)))
-        slope = ratios and max(ratios) < 50 and len(RATIO.findall(text)) == len(ratios) and SLOPE.search(rest) \
-            and not DRAWING.search(rest) and not AXIS.search(rest)
+        slope = ratios and max(ratios) < 50 and RISE.search(text) \
+            and not re.search(r"\w", WITH_A_SLOPE.sub(" ", RISE.sub(" ", RATIO.sub(" ", text))))
         exaggerated = bool(EXAGGERATED.search(text))
-        unread = not ratios and not never and bool(NUMBER_BY_SCALE.search(text))
+        unread = not ratios and not never and bool(NUMBER_BY_SCALE.search(text)
+                                                   or DRAWING.search(text) and LIKE_A_SCALE.search(text))
         if ratios or never or unread or exaggerated:
             a, b = to_user_space(report, [line["bbox"][:2], line["bbox"][2:]])
             notes.append({"text": text, "box": [a[0], b[1], b[0], a[1]], "ratios": ratios, "not_to_scale": never,

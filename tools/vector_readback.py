@@ -373,19 +373,22 @@ def _inspect(fitz, path, page_index, max_items):
             raise ValueError("the file is damaged and was repaired while it was read, so lines may be missing. " + SAVE_ANEW
                              if document.is_repaired else "the page could not be read completely, so lines may be missing: "
                              + (fitz.TOOLS.mupdf_warnings().splitlines() or ["no reason given"])[0] + f". {SAVE_ANEW}")
-        vectors, styles, clips, drawing_index, hidden_lines = [], [], [], -1, 0
+        vectors, styles, clips, faded, drawing_index, hidden_lines = [], [], [], [], -1, 0
         for drawing in drawings:
             level = drawing["level"]
             del clips[level:]
             clips += [None] * (level - len(clips))  # a clip by text or image has a level but is not listed
+            faded = [(depth, opacity) for depth, opacity in faded if depth < level]
             if drawing["type"] == "group" or drawing["type"].startswith("clip"):
                 clips.append(_clip_box(drawing))
+                faded.append((level, drawing.get("opacity", 1)))
                 continue
             drawing_index += 1
             styles.append({"color": drawing.get("color") and [round(part, 3) for part in drawing["color"]],
                            "width": drawing.get("width") and round(drawing["width"], 3),
                            "dashes": drawing.get("dashes"), "layer": drawing.get("layer") or None,
-                           "opacity": drawing.get("stroke_opacity") and round(drawing["stroke_opacity"], 3)})
+                           "opacity": drawing.get("stroke_opacity")
+                           and round(math.prod([opacity for _, opacity in faded], start=drawing["stroke_opacity"]), 3)})
             for item_index, item in enumerate(drawing["items"]):
                 if len(vectors) >= max_items:
                     raise ValueError(f"the page has more than {max_items} lines and shapes; allow more, up to 100000, "
