@@ -223,6 +223,14 @@ class JoinTests(PathCase):
         self.assertEqual([(line["leaves_at"], line["comes_back_at"], line["style"]["width"], line["other_widths"])
                           for line in found["other_ways"]], [([150, 200], [450, 200], 1.5, [2])])
 
+    def test_another_way_that_the_chosen_one_crosses(self):
+        """The detour goes up, down over the straight way and up again, 800 pt; the straight way has 400 pt."""
+        a, j, k, b = (50, 200), (150, 200), (350, 200), (450, 200)
+        for x in (250, 240, 200, 300):  # 250 is the middle of the straight way
+            with self.subTest(x=x):
+                content = way(a, j, (150, 300), (x, 300), (x, 100), (350, 100), k, b) + way(j, k)
+                self.refused("not the only way: at 150.00,200.00 .* at 350.00,200.00 ", self.report(content), [a, b])
+
     def test_what_leads_nowhere_else_is_no_other_way(self):
         """Laterals, a crossing, a line drawn over a part of the chosen one, and a second duct in the same trench."""
         a, b, j, k = (50, 200), (450, 200), (150, 200), (320, 200)

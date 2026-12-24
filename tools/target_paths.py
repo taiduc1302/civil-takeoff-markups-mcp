@@ -524,8 +524,8 @@ def _without(line, on_chosen, nodes):
     mine, left = Near([line]), []
     cuts = sorted([*zip(mine.before[0], line["points"]), *((place, node) for node in nodes for place in _places(mine, node))])
     for (low, p), (high, q) in zip(cuts, cuts[1:]):
-        middle = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]
-        if high > low and not all(on_chosen.at(point, JOIN) for point in (p, q, middle)):
+        steps = max(2, math.ceil(math.dist(p, q)))  # looked at every point: two lines that cross touch only here and there
+        if high > low and not all(on_chosen.at([p[i] + step / steps * (q[i] - p[i]) for i in (0, 1)], JOIN) for step in range(steps + 1)):
             if left and left[-1][1] == low:
                 left[-1][1] = high
             else:
