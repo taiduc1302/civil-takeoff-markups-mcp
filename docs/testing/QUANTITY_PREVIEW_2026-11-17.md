@@ -23,13 +23,33 @@ Acceptance rules:
     python -m unittest discover -s tests -p test_quantity_preview.py -v
     python tools/reconcile_quantity_preview.py synthetic_register.json synthetic_current_source.json
 
-Current source JSON has keys: sha256 (64 hex digits), revision (nonempty string). The register is schema_version=1 and uses docs/evidence-register-v1.md fields plus bid_item_id, do_not_sum, and a structured native_readback object (saved_pdf_sha256, source_pdf_sha256, native_markup_id, unit, quantity). All values in tests are synthetic; **do not copy proprietary drawings/codebooks into this repository**.
+Current source JSON has keys: sha256 (64 hex digits), revision (nonempty string). The register is schema_version=1 and uses docs/evidence-register-v1.md fields plus bid_item_id, do_not_sum, and a structured native_readback object (saved_pdf_sha256, source_pdf_sha256, native_markup_id, measurement_type, unit, quantity). measurement_type is the type the host reported for the saved markup; a drawn circle has none, so it cannot stand in for a Count. All values in tests are synthetic; **do not copy proprietary drawings/codebooks into this repository**.
 
 ## Test evidence
 
 Linux / Python 3.13, 11 local offline tests PASS, 0 FAIL. Covered positive preview aggregation, QA-only exclusion, stale hash/revision, duplicate ID, unmapped bid item, mixed units, insufficient location evidence, boolean-only receipt, forged APPROVED metadata, NaN/Inf/negative numbers, inconsistent numeric receipt and malformed identity/flags without crashing.
 
 This is not a full end-to-end test on the exact GitHub tree. The container cannot resolve GitHub to clone the repo, so the complete repository regression remains NOT RUN. No Windows/Revu/OPS/HeavyBid native tests, no cost data or actual approved human signatures.
+
+## Update 2026-12-23: full suite on the exact branch
+
+Windows 11, Python 3.14.6, `python -m unittest discover -s tests -v`:
+
+- `97a1738ed`, the head described above: 62 run, OK. This closes the gap stated in the previous paragraph.
+- after the fixes below: 74 run, OK.
+
+The preview is now a second gate behind the version 1 register validator: a register the validator rejects, or a contributing row with an evidence gap, is not totalled. The original test rows were not valid version 1 rows.
+
+Defects found by trying to get a wrong total released, each fixed with a regression test:
+
+- One native markup listed under two plan ids was counted twice. A markup id now contributes once.
+- An `APPROVED` or `ESTIMATOR_REVIEWED` row without any recorded human decision was totalled.
+- QA-only rows were counted when the label was written with a double space, an underscore, or only as `QA CHECK`.
+- A trailing space or another letter case split one bid item in two, which also hid mixed units; padded markup ids hid a duplicate.
+- A zero quantity, a count without a native count behind it, a "saved" file identical to the source, and receipts from different saved files were accepted.
+- An empty or QA-only register returned `PREVIEW_ONLY`, exit 0. It now blocks.
+
+Known gap: two different markups drawn over the same line are two contributions here, because a version 1 row carries no geometry.
 
 ## Follow-up
 
