@@ -1066,7 +1066,8 @@ class CommandTests(BridgeCase):
                                         self.file(f"r-{number}.json"), "--out", self.file(f"out-{number}.json"))
                 report = json.loads(text)
                 self.assertEqual((found, report["measured"], [item["markup_id"] for item in report["open"]],
-                                  [mark["native_id"] for mark in report["measurements_not_in_the_plan"]]), (code, ["HAND1"], still_open, extra))
+                                  [mark["native_id"] for mark in report["measurements_not_in_the_plan"]]),
+                                 (code, ["HAND1"], still_open, extra))
                 if marks[0] is stretched:
                     self.assertIn("50.0 m, the saved file now has 100.0 m", report["open"][0]["why"])
 

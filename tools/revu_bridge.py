@@ -482,8 +482,9 @@ def settle(transport, plan, journal, names, reason, seen, ids):
             journal.add(event, operations=group)
     if missing:
         journal.add("without its id" if what else "not there", operations=dict.fromkeys(missing), reason=what or reason)
-    return {name: other_id(answered[name], there[name]) if name in other else state("WRITTEN", there[name]) if name in there else twice(found[name]) if name not in missing
-            else nameless(what) if what else state("NOT_WRITTEN", None, reason) for name in names}
+    return {name: other_id(answered[name], there[name]) if name in other else state("WRITTEN", there[name]) if name in there
+            else twice(found[name]) if name not in missing else nameless(what) if what
+            else state("NOT_WRITTEN", None, reason) for name in names}
 
 
 def send(transport, plan, journal, batch, seen):
