@@ -40,9 +40,10 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `tools/validate_register.py` | Checks a register row against the traceability contract |
 | `tools/qa_state_transitions.py` | Checks a proposed status change against the lifecycle |
 | `tools/validate_municipal_checks.py` | Checks the municipal evidence register and flags unanswered questions |
-| `examples/` | Synthetic drawings and derived geometry (17 current candidates); the historical marked-PDF example is described as 21 placed markups but has not yet been independently reconciled with the current generator; fictional municipal-check register |
+| `examples/` | Synthetic drawings and derived geometry (17 candidates); the marked PDF with 21 markups, which are the same 17 plus 4 text labels; fictional municipal-check register |
 | `tests/test_municipal_checks.py` | Dependency-free municipal-review tests |
 | `tests/test_place_markups.py` | Offline regression tests for the 17 current candidate markups, geometry, and payload shapes |
+| `tests/test_marked_example.py` | Compares the saved marked PDF with the current candidates: same subjects, same coordinates |
 | `tests/test_qa_transitions.py` / `tests/test_register.py` | Tests of existing lifecycle and legacy traceability-string validators |
 | `tools/validate_candidates.py` | Fail-closed structural validation before creating a proposed MCP payload |
 
@@ -57,7 +58,7 @@ python tools/place_markups.py             # validates current candidates; prints
 python tools/qa_state_transitions.py AI_PROPOSED APPROVED --actor automation   # exits 1, as it should
 ```
 
-**Fixture distinction:** the current generator builds **17 candidates** (4 runs, 4 areas, 8 static point shapes and 1 QA-only path). Historical documentation describes **21 markups** in an existing marked PDF; that artifact is preserved, not treated as automatically reconciled with today's generator. A synthetic candidate is not a verified live native measurement.
+**Fixture distinction:** the current generator builds **17 candidates** (4 runs, 4 areas, 8 static point shapes and 1 QA-only path). The older marked PDF holds **21 markups**: the same 17, at the same coordinates, and 4 text labels that the generator does not make. A synthetic candidate is not a verified live native measurement.
 
 Then open `examples/synthetic_sheet.pdf` in a markup tool with an MCP connector, set the page scale to 1 mm = 0.5 m, and have your agent send the payloads. Read the markups back: the tool computes the lengths and areas, not the model.
 

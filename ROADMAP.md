@@ -16,7 +16,7 @@ No model can make an engineering, commercial, or estimator approval. Live MCP ca
 
 ## Integrated partial milestones (not closed)
 
-- 2026-11-04: [PR #9](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/9), [PR #10](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/10), and [PR #11](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/11) merged into `main`. The audit and verification limitations are in [docs/testing/OFFLINE_MERGE_AUDIT_2026-11-04.md](docs/testing/OFFLINE_MERGE_AUDIT_2026-11-04.md). **These are partial deliveries; #2, #3 and #4 remain open and their checkboxes below are intentionally not checked.**
+- 2026-11-04: [PR #9](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/9), [PR #10](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/10), and [PR #11](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/11) merged into `main`. The audit and verification limitations are in [docs/testing/OFFLINE_MERGE_AUDIT_2026-11-04.md](docs/testing/OFFLINE_MERGE_AUDIT_2026-11-04.md). **These are partial deliveries; #3 and #4 remain open and their checkboxes below are intentionally not checked.** #2 was closed on GitHub by the merge of PR #9 while one point was open, the 17 candidates against the 21 markups of the marked PDF. `tests/test_marked_example.py` answers it: the same 17 plus 4 text labels.
 
 ## Required sequence and ownership
 
@@ -24,7 +24,7 @@ No model can make an engineering, commercial, or estimator approval. Live MCP ca
 
 ### P0 — Foundations: finish before expanding features
 
-- [ ] [#2 — Reproducible synthetic baseline and regression tests](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/2). Freeze/check candidate counts, source artifacts, units, geometry, malformed records, deterministic fixtures; distinguish generated 17 candidates from historic claims of 21 markup objects. **Can run completely offline.**
+- [x] [#2 — Reproducible synthetic baseline and regression tests](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/2). Freeze/check candidate counts, source artifacts, units, geometry, malformed records, deterministic fixtures; distinguish generated 17 candidates from historic claims of 21 markup objects. **Can run completely offline.**
 - [ ] [#3 — Enforce traceability, scale, and QA gates](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/3). Versioned external register, independent scale verification, evidence requirements, no automated human approval; genuine reviewer identity cannot be established by `--actor human`. **Can start offline; live evidence remains separately gated.**
 
 ### P1 — Real geometry and trustworthy native markups
