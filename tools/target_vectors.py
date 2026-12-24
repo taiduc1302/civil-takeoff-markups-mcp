@@ -13,6 +13,9 @@ import math
 from pathlib import Path
 
 
+EDGE = 0.01  # points; a border drawn exactly on the page edge is still visible
+
+
 class TargetRefusal(ValueError):
     pass
 
@@ -23,6 +26,35 @@ def _point(p):
     if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in p):
         raise TargetRefusal("non-finite or nonnumeric endpoint")
     return (float(p[0]), float(p[1]))
+
+
+def _segments(item):
+    """End-point pairs of everything in one vector item that runs between two points.
+
+    A closed rectangle is stored as one rectangle or quad item, so without its
+    edges a shape lying on or beside the wanted line would go unnoticed.
+    """
+    kind = item.get("type")
+    if kind == "line":
+        return [(item.get("start"), item.get("end"))]
+    if kind not in {"rectangle", "quad", "bezier"}:
+        return []
+    points = item.get("rect" if kind == "rectangle" else "points")
+    if not isinstance(points, (list, tuple)) or len(points) != 4:
+        raise TargetRefusal("malformed vector item in the report")
+    if kind == "bezier":
+        return [(points[0], points[3])]
+    if kind == "rectangle":
+        x0, y0, x1, y1 = points
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    else:  # quad points are stored as upper left, upper right, lower left, lower right
+        corners = [points[0], points[1], points[3], points[2]]
+    return list(zip(corners, corners[1:] + corners[:1]))
+
+
+def _deviation(p, q, a, b):
+    """Largest distance between an end and its anchor, in the better direction."""
+    return min(max(math.dist(p, a), math.dist(q, b)), max(math.dist(p, b), math.dist(q, a)))
 
 
 def choose_line(report, start, end, tolerance_pt=1.0):
@@ -38,22 +70,39 @@ def choose_line(report, start, end, tolerance_pt=1.0):
         raise TargetRefusal("missing page label")
     if not isinstance(tolerance_pt, (int, float)) or isinstance(tolerance_pt, bool) or not math.isfinite(tolerance_pt) or not 0 < tolerance_pt <= 5:
         raise TargetRefusal("tolerance must be >0 and <=5 PDF points")
+    visible, vectors = report.get("visible_rect"), report.get("vectors")
+    if not isinstance(visible, list) or len(visible) != 4 or not isinstance(vectors, list):
+        raise TargetRefusal("report has no visible page area or vector list")
     a, b = _point(start), _point(end)
     if math.dist(a, b) < 1e-6:
         raise TargetRefusal("degenerate line anchor")
-    candidates = []
-    for item in report.get("vectors", []):
-        if not isinstance(item, dict) or item.get("type") != "line":
-            continue
-        p, q = _point(item.get("start")), _point(item.get("end"))
-        direct = max(math.dist(p, a), math.dist(q, b))
-        reverse = max(math.dist(p, b), math.dist(q, a))
-        if min(direct, reverse) <= tolerance_pt:
-            candidates.append((item, min(direct, reverse)))
+    # Each end may be off by the tolerance. A tenth of the anchor length keeps the
+    # direction within about 12 degrees; a larger share lets a short line drawn
+    # ACROSS the anchor pass as the line itself.
+    if tolerance_pt > math.dist(a, b) / 10:
+        raise TargetRefusal("tolerance exceeds a tenth of the anchor length; use a smaller one for a short line")
+    candidates, other_edges = [], 0
+    for item in vectors:
+        if not isinstance(item, dict):
+            raise TargetRefusal("malformed vector item in the report")
+        for p, q in _segments(item):
+            deviation = _deviation(_point(p), _point(q), a, b)
+            if deviation > tolerance_pt:
+                continue
+            if item["type"] == "line":
+                candidates.append((item, deviation))
+            else:
+                other_edges += 1
     if len(candidates) != 1:
-        raise TargetRefusal(f"expected one unambiguous line; found {len(candidates)} candidates")
+        raise TargetRefusal(f"expected one unambiguous line; found {len(candidates)} candidates"
+                            + (f" and {other_edges} edge(s) of a closed shape or curve" if other_edges else ""))
+    if other_edges:
+        raise TargetRefusal("ambiguous: a closed shape or curve has an edge between the same ends as the line")
     selected, deviation = candidates[0]
     p, q = _point(selected["start"]), _point(selected["end"])
+    low, high = _point(visible[:2]), _point(visible[2:])
+    if any(not (low[i] - EDGE <= end_point[i] <= high[i] + EDGE) for end_point in (p, q) for i in (0, 1)):
+        raise TargetRefusal("line runs outside the visible page; a person cannot see all of it on the sheet")
     canonical = sorted([list(p), list(q)])
     context = f'{sha}:{report["page_index"]}:{canonical}'
     geometry_hash = hashlib.sha256(context.encode("utf-8")).hexdigest()
