@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path
 
+from vector_readback import inspect_pdf
 
 EDGE = 0.01  # points; a border drawn exactly on the page edge is still visible
 
@@ -130,30 +131,32 @@ def preview_line(pdf_path, selection, output_png, dpi=120):
     sha = hashlib.sha256(pdf.read_bytes()).hexdigest()
     if sha != selection.get("source_sha256"):
         raise TargetRefusal("source SHA changed since geometry selection")
-    page_index = selection.get("page_index")
+    # A person approves what the picture shows. Draw only a line that is read from
+    # the PDF again and is the one that was hashed at selection.
+    try:
+        report = inspect_pdf(pdf, page_index=selection.get("page_index"))
+    except ValueError as exc:
+        raise TargetRefusal(f"source cannot be previewed: {exc}") from exc
+    line = choose_line(report, selection.get("start"), selection.get("end"), tolerance_pt=0.001)
+    if line["geometry_hash"] != selection.get("geometry_hash"):
+        raise TargetRefusal("selection does not match the line read from the PDF")
     with fitz.open(pdf) as doc:
-        if doc.needs_pass:
-            raise TargetRefusal("encrypted PDF not eligible for preview")
-        if not isinstance(page_index, int) or isinstance(page_index, bool) or not 0 <= page_index < len(doc):
-            raise TargetRefusal("selection page invalid for PDF")
-        page = doc[page_index]
+        page = doc[line["page_index"]]
         # Explicitly unsaved annotation: pixels are a preview, not native Revu/OPDS markup.
-        ink = page.add_line_annot(fitz.Point(*_point(selection["start"])),
-                                 fitz.Point(*_point(selection["end"])))
+        ink = page.add_line_annot(fitz.Point(*line["start"]), fitz.Point(*line["end"]))
         ink.set_colors(stroke=(1, 0, 0))
         ink.set_border(width=2)
         ink.update()
-        page.get_pixmap(matrix=fitz.Matrix(dpi / 72, dpi / 72), annots=True).save(png)
+        pixels = page.get_pixmap(matrix=fitz.Matrix(dpi / 72, dpi / 72), annots=True)
     if hashlib.sha256(pdf.read_bytes()).hexdigest() != sha:
         raise TargetRefusal("source PDF changed unexpectedly")
+    pixels.save(png)
     return {"png": str(png), "png_sha256": hashlib.sha256(png.read_bytes()).hexdigest(),
             "source_sha256": sha, "visual_location_checked": False,
             "status": "PREVIEW_ONLY_REVIEW_REQUIRED"}
 
 
 def main(argv=None):
-    from vector_readback import inspect_pdf
-
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf")
     parser.add_argument("page_index", type=int)

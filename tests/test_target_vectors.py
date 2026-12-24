@@ -163,6 +163,19 @@ class TargetVectorTests(unittest.TestCase):
         with self.assertRaisesRegex(TargetRefusal, "SHA changed"):
             preview_line(self.pdf, sel, self.png)
 
+    def test_preview_draws_only_the_line_that_was_selected(self):
+        """A person approves what the preview shows, so it must not follow edited coordinates."""
+        sel = choose_line(self.report, (20, 20), (120, 20))
+        edited = {
+            "moved to the decoy": dict(sel, start=[20.0, 40.0], end=[120.0, 40.0]),
+            "moved to empty paper": dict(sel, start=[20.0, 90.0], end=[120.0, 150.0]),
+            "hash dropped": {k: v for k, v in sel.items() if k != "geometry_hash"},
+        }
+        for name, selection in edited.items():
+            with self.subTest(name), self.assertRaises(TargetRefusal):
+                preview_line(self.pdf, selection, self.png)
+            self.assertFalse(self.png.exists())
+
     def test_overlay_covers_the_line_on_rotated_cropped_and_offset_pages(self):
         """Compare pixels: the red overlay must sit on the drawn line, not on the decoy."""
         def draw(page):
