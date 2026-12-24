@@ -208,6 +208,21 @@ class JoinTests(PathCase):
         with self.subTest("a part: straight on from (250, 320), or back and over the short way"):
             self.refused("not the only way", self.report(cases["around in one stroke"]), [(250, 320), b], part=True)
 
+    def test_another_way_that_changes_its_width_at_a_lateral(self):
+        """400 pt straight on with two widths, or 640 pt around in one stroke. The lateral ends where the width changes."""
+        a, j, m, k, b = (50, 200), (150, 200), (250, 200), (350, 200), (450, 200)
+        around = way(a, j, (150, 320), (450, 320), b)
+        for name, content, back in (("at the end", around + way(j, m) + " 1.5 w" + way(m, b), "450"),
+                                    ("only the second piece has its style", way(a, j, (150, 320), (350, 320), k, b)
+                                     + way(m, k) + " 1.5 w" + way(j, m), "350"),
+                                    ("a detour that comes back before the end", way(a, j, (150, 320), (350, 320), k, b)
+                                     + way(j, m) + " 1.5 w" + way(m, k) + way(m, (250, 100)), "350")):
+            with self.subTest(name):
+                self.refused(f"not the only way: at 150.00,200.00 .* at {back}.00,200.00 ", self.report(content), [a, b])
+        found = choose_path(self.report(around + " 1.5 w" + way(j, m) + " 2 w" + way(m, b)), [a, b])
+        self.assertEqual([(line["leaves_at"], line["comes_back_at"], line["style"]["width"], line["other_widths"])
+                          for line in found["other_ways"]], [([150, 200], [450, 200], 1.5, [2])])
+
     def test_what_leads_nowhere_else_is_no_other_way(self):
         """Laterals, a crossing, a line drawn over a part of the chosen one, and a second duct in the same trench."""
         a, b, j, k = (50, 200), (450, 200), (150, 200), (320, 200)

@@ -482,8 +482,7 @@ def _nodes(line):
 def _groups(lines, index, without=None, any_style=False):
     """For every line the number of its group: lines of one style that touch at an end or a corner, one after the other.
 
-    any_style: lines of two styles belong together as well where one ends at an end or a corner of the other, as in a
-    main that changes its width at a lateral.
+    any_style: lines of two styles belong together as well where one ends at an end or a corner of the other.
     """
     group, nodes = list(range(len(lines))), [_nodes(line) for line in lines]
 
@@ -537,7 +536,9 @@ def _without(line, on_chosen, nodes):
 def _other_ways(pieces, line, places, near, lines, index, tolerance):
     """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
 
-    from and to: how far along the stretch. open: no given point between these two places tells which way is meant.
+    The lines of one way may have several styles, as in a main that changes its width at a lateral. from and to: how
+    far along the stretch. open: a line of the chosen style leaves it or comes back to it, and no given point between
+    these two places tells which way is meant.
     The rest of the chosen line itself, before and after the stretch, counts as another line.
     """
     stretch = _line(pieces, line["style"], "line", [])
@@ -547,22 +548,23 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     rest = [part for number, other in enumerate(lines)
             for part in (_without(other, on_it, nodes) if number in by else [other])]
     there = Near(rest)
-    group, touched = _groups(rest, there), defaultdict(set)
-    for number, other in enumerate(rest):
-        touched[group[number]].update(place for node in _nodes(other) for place in _places(on_it, node))
-    for node in nodes:
-        for number, _ in there.at(node, JOIN):
-            touched[group[number]].update(_places(on_it, node))
+    group, touched, alike = _groups(rest, there, any_style=True), defaultdict(set), set()
+    meets = [(number, node) for number, other in enumerate(rest) for node in _nodes(other)]
+    meets += [(number, node) for node in nodes for number, _ in there.at(node, JOIN)]
+    for number, node in meets:
+        if at := _places(on_it, node):
+            touched[group[number]].update(at)
+            alike.update({group[number]} if rest[number]["style"] == line["style"] else ())
     given = [place - places[0] for place in places]
     beside = [{group[number] for number, _ in there.at(point, tolerance)} for point in near[1:-1]]
     ways = [(sorted(at), [at_point for at_point, passed in zip(given[1:-1], beside) if key not in passed],
-             [other for number, other in enumerate(rest) if group[number] == key]) for key, at in touched.items()]
-    ways += [(sorted(at), given[1:-1], [stretch]) for node in nodes if len(at := _places(on_it, node)) > 1]  # it meets itself
+             [other for number, other in enumerate(rest) if group[number] == key], key in alike) for key, at in touched.items()]
+    ways += [(sorted(at), given[1:-1], [stretch], True) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
     found = []
-    for at, decided, way in ways:
+    for at, decided, way, same_style in ways:
         if at and at[-1] - at[0] > 2 * JOIN:
             undecided = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not any(p < point < q for point in decided)]
-            found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided), way))
+            found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided) and same_style, way))
     return found
 
 
@@ -649,9 +651,9 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
     ways = _other_ways(pieces, line, places, near, lines, index, tolerance_pt)
     on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]
     for (_, _, undecided, way), (leaves, back) in zip(ways, on_sheet):
-        if undecided and way[0]["style"] == line["style"]:
-            raise _refusal(f"a line fits, but it is not the only way: at {leaves[0]:.2f},{leaves[1]:.2f} other lines of its style "
-                           f"leave it, and at {back[0]:.2f},{back[1]:.2f} they come back to it. Give a point between these two "
+        if undecided:
+            raise _refusal(f"a line fits, but it is not the only way: at {leaves[0]:.2f},{leaves[1]:.2f} other lines leave it, "
+                           f"and at {back[0]:.2f},{back[1]:.2f} they come back to it, some in its style. Give a point between these two "
                            "places that only the wanted way passes.", [_describe(report, line, near, "fits all points")]
                            + [_describe(report, other, near, "is a part of the other way") for other in way[:20]])
     alongside = _alongside(line, points, lines, index, tolerance_pt,
@@ -665,6 +667,7 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
             "covered": [[round(end, 1) for end in stretch] for stretch in covered],
             "runs_along": alongside, "other_ways": [
                 {"style": way[0]["style"], "leaves_at": leaves, "comes_back_at": back, "lines": len(way),
+                 "other_widths": sorted({other["style"]["width"] for other in way} - {way[0]["style"]["width"]}),
                  "length_pt": round(sum(path_length(other["points"]) for other in way), 1)}
                 for (_, _, _, way), (leaves, back) in zip(ways, on_sheet)],
             "nearby_text": nearby_text(report, points),
