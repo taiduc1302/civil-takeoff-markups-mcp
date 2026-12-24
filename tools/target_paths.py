@@ -863,6 +863,17 @@ def _agrees(ratio, printed):
     return good_quantity(ratio) and abs(ratio - printed) <= TOLERANCE * printed
 
 
+def _doubt(note):
+    """Why this note does not give one scale for every direction, or None."""
+    if note["not_to_scale"]:
+        return "NOT TO SCALE"
+    if note["one_direction"] and not note["exaggerated"]:
+        return "a scale for one direction only, as in a profile"
+    if note["exaggerated"] or note["ratios"] and max(note["ratios"]) > min(note["ratios"]) * (1 + TOLERANCE):
+        return "different scales, for example across and up as in a profile"
+    return None if note["ratios"] else "a scale note that this tool cannot read"
+
+
 def _printed_problems(view, notes, elsewhere):
     """What the sheet prints against the ratio of this view. elsewhere: notes that stand at no view."""
     ratio, problems = (view.get("resolved") or {}).get("ratio"), []
@@ -871,18 +882,14 @@ def _printed_problems(view, notes, elsewhere):
             and not any(_agrees(ratio, printed) for note in elsewhere for printed in note["ratios"]):
         problems.append(f"1:{ratio:g} was given, no scale is printed at this view, and elsewhere the sheet only has "
                         + ", ".join(repr(note["text"]) for note in elsewhere if note["ratios"]))
+    for note in elsewhere if not said and good_quantity(ratio) else ():  # it may be the note of this view
+        if _doubt(note) and (note["one_direction"] or note["exaggerated"] or any(_agrees(ratio, printed) for printed in note["ratios"])):
+            problems.append(f"no scale is printed at this view, and elsewhere the sheet has {_doubt(note)}: {note['text']!r}; "
+                            "if that belongs to another view, give that view as well")
     for note in said:
         about = f"{note['text']!r} {note['where']}" + (", a text that does not show" if "hidden" in note else "")
-        if note["not_to_scale"]:
-            problems.append(f"NOT TO SCALE: {about}")
-        elif note["exaggerated"]:
-            problems.append(f"different scales, for example across and up as in a profile: {about}")
-        elif note["one_direction"]:
-            problems.append(f"a scale for one direction only, as in a profile: {about}")
-        elif not note["ratios"]:
-            problems.append(f"a scale note that this tool cannot read: {about}")
-        elif max(note["ratios"]) > min(note["ratios"]) * (1 + TOLERANCE):
-            problems.append(f"different scales, for example across and up as in a profile: {about}")
+        if _doubt(note):
+            problems.append(f"{_doubt(note)}: {about}")
         elif good_quantity(ratio) and not all(_agrees(ratio, printed) for printed in note["ratios"]):
             problems.append(f"1:{ratio:g} was given, but the sheet prints another scale: {about}")
     return problems

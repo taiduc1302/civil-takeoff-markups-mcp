@@ -880,6 +880,19 @@ class ViewTests(PathCase):
                 found = self.length(self.drawing(plan="SCALE " + note), [view, DETAIL])["length_m"]
                 self.assertEqual(found and round(found, 3), expected)
 
+    def test_profile_scale_in_the_title_block_for_a_view_without_a_note(self):
+        """The profile has only its name, and its known length lies along the stations. The scales stand in the title block."""
+        views = [changed(PLAN, box=[20, 20, 290, 290])]
+        cases = {"SCALE H 1:500 V 1:100": None, "HORIZ. 1:500  VERT. 1:100": None, "SCALE 1:500/100": None, "HORIZONTAL SCALE 1:500": None,
+                 "SCALE 1:500 VERTICAL EXAGGERATION 5X": None, "SCALE 1:500 N.T.S.": None, "SCALE 1:500": 30, "SCALES 1:500": 30}
+        for note, expected in cases.items():
+            with self.subTest(note):
+                report = self.report(way(*RUN) + text(40, 60, "PROFILE") + text(40, 385, note) + text(400, 385, "DETAIL B 1:20, 1:10"))
+                found = self.length(report, views)
+                self.assertEqual((found["length_m"] and round(found["length_m"], 3), found["printed_scale_agrees"]), (expected, bool(expected)))
+                if not expected:
+                    self.assertIn("no scale is printed at this view, and elsewhere the sheet has", found["blocked"][0])
+
     def test_letters_beside_a_scale_that_name_no_direction(self):
         for note in ("H 1:500 V 1:500", "SECTION H-H 1:500", "DETAIL V 1:500", "1:500 V-DITCH", "HORIZONTAL CONTROL PLAN 1:500", "1:500 @ A1"):
             with self.subTest(note):
