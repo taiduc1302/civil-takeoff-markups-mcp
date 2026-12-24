@@ -276,6 +276,18 @@ class SharedStretchTests(unittest.TestCase):
         half_plane = [[50, 0], [200, 0], [200, 200], [50, 200]]
         self.assertAlmostEqual(area_on(circle, half_plane), 50 * 400 * math.sin(math.pi / 50) / 2, places=6)
 
+    def test_a_flat_crossing_is_still_a_crossing(self):
+        base = [[0, 0], [400, 0]]
+        for degrees in (45, 22.5, 15, 11.25):  # the usual bends and branches
+            x, y = (math.cos(math.radians(degrees)), math.sin(math.radians(degrees)))
+            across = [[200 - 150 * x, -150 * y], [200 + 150 * x, 150 * y]]
+            branch = [[200, 0], [200 + 150 * x, 150 * y]]
+            for other in (across, branch):
+                with self.subTest(degrees=degrees, other=other):
+                    self.assertEqual((length_on(other, base), length_on(base, other)), (0, 0))
+        beside = [[200, 0], [220, 0], [300, 30]]  # 20 points on the line, and then away from it
+        self.assertAlmostEqual(length_on(beside, base), 20 + 1 / math.sin(math.atan2(30, 80)), places=3)
+
     def test_a_short_line_on_a_long_one_is_no_crossing(self):
         stub = row("S-T", "Length", [[200, 200], [204, 200]], 0.71)  # 4 points, less than a crossing may have
         self.assertEqual(on_each_other(PIPES[0], stub), 1)
@@ -393,18 +405,95 @@ class ExportTests(unittest.TestCase):
         def approved(parts):
             parts["statement"]["result"] = "APPROVED"
 
+        def number_for_no(parts):  # 0 == False, but not in JSON
+            parts["statement"]["commercial_handoff_authorized"] = 0
+
+        def yes_for_one(parts):
+            parts["open"]["unconfirmed_decisions"] = False
+
+        def forget_decisions(parts):
+            parts["open"]["unconfirmed_decisions"] = 2
+
+        def forget_notes(parts):
+            del parts["open"]["notes"]
+
+        def say_approved(parts):
+            parts["open"]["approved_by"] = "somebody"
+
+        def source_remark(parts):
+            parts["source"]["note"] = "approved"
+
+        def entry_remark(parts):
+            parts["source"]["lineage"][0]["note"] = "approved"
+
+        def readback_remark(parts):
+            parts["readback"]["ID-S-M1"]["note"] = "approved"
+
+        def row_remark(parts):
+            parts["measurements"][0]["approved"] = True
+
+        def dropped(parts):
+            parts["excluded"]["dropped"] = ["S-M9"]
+
+        def dropped_from_nowhere(parts):
+            parts["excluded"]["dropped"] = [{"plan_id": "S-M9", "last_on_revision": "Z"}]
+
+        def no_first_step(parts):
+            parts["review"]["ID-S-M1"] = parts["review"]["ID-S-M1"][-1:]
+
+        def step_remark(parts):
+            parts["review"]["ID-S-M1"][0]["by"] = "somebody"
+
+        def skipped_step(parts):
+            del parts["review"]["ID-S-M1"][1]
+
+        def nobody_decided(parts):
+            parts["review"]["ID-S-M1"].append(dict(parts["review"]["ID-S-M1"][-1], to="ESTIMATOR_REVIEWED"))
+            parts["measurements"][0]["status"] = "ESTIMATOR_REVIEWED"
+            parts["open"]["unconfirmed_decisions"] = 1
+
+        def name_in_it(parts):
+            parts["location_check"]["ID-S-M1"]["checked_by"] = "Fictional Person"
+
         for change, words in ((quantity, "totals: do not follow"), (both, "does not follow from its own geometry"),
                               (approve, "claims more"), (drop_row, "totals: do not follow"), (exclude, "excluded"),
                               (opened, "although something is open"), (status, "status is not the last"),
                               (lose, "malformed"), (revision, "last revision"), (other_register, "last revision"),
                               (extra_geometry, "geometry: another set"), (row_twice, "there twice"),
                               (cut_out, "unknown field: geometry.cutouts"), (two_scales, "this viewport is 1:250"),
-                              (blocked, "blocked, but with totals"), (approved, "unknown result")):
+                              (blocked, "blocked, but with totals"), (approved, "unknown result"),
+                              (number_for_no, "claims more"), (yes_for_one, "open: "), (forget_decisions, "0 decisions"),
+                              (forget_notes, "open: "), (say_approved, "open: "), (source_remark, "source: "),
+                              (entry_remark, "source: "), (readback_remark, "readback: "), (row_remark, "measurements: "),
+                              (dropped, "excluded: "), (dropped_from_nowhere, "excluded: "),
+                              (no_first_step, "starts with AI_PROPOSED"), (step_remark, "malformed step"),
+                              (skipped_step, "AI_PROPOSED"), (nobody_decided, "ESTIMATOR_REVIEWED"),
+                              (name_in_it, "name of a person")):
             with self.subTest(change=change.__name__):
                 report = self.tampered(change)
                 self.assertEqual((report["result"], report["totals"]), ("CHANGED", []))
                 self.assertRegex("; ".join(report["problems"]), words)
                 self.assertRegex("; ".join(self.tampered(change, rehash=False)["problems"]), "changed part")
+
+    def test_a_note_that_was_taken_out_is_noticed(self):
+        rows = register(PIPES[0], row("T-1", "Length", line(100, 200, 50), 50, "31.02"))
+        self.export = build_export(rows, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, rows), {})
+        self.assertEqual(verify_export(self.export)["result"], "INTACT")
+        self.assertIn("open: a note is gone", self.tampered(lambda parts: parts["open"]["notes"].clear())["problems"][0])
+
+    def test_a_decision_travels_without_the_name(self):
+        rows = register(add_event(PIPES[0], "ESTIMATOR_REVIEWED", "agent", AT, review={
+            "reviewer": "Fictional Person", "decision_ref": "SYN-1", "decided_on": "2026-12-23"}))
+        self.export = build_export(rows, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, rows), {})
+        self.assertEqual(verify_export(self.export)["open"]["unconfirmed_decisions"], 1)
+
+        def none_left(parts):
+            parts["open"]["unconfirmed_decisions"] = 0
+        self.assertIn("1 decisions", self.tampered(none_left)["problems"][0])
+
+        def signed(parts):
+            parts["review"]["ID-S-M1"][-1]["review"]["reviewer"] = "Fictional Person"
+        self.assertIn("name of a person", self.tampered(signed)["problems"][0])
 
     def test_excluded_rows_travel_with_their_label(self):
         check_line = row("QA-1", "Length", line(100, 200, 50), 50, subject="QA CHECK - DO NOT SUM | QA-1 | trace",

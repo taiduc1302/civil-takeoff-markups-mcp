@@ -29,7 +29,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from markup_register import (SAME_POINT, changed_values, check, compare, fingerprint, part, points, status_of, validate)
+from markup_register import (SAME_POINT, WITH_QUANTITY, changed_values, check, compare, fingerprint, part, points, status_of,
+                             validate)
 from reconcile_quantity_preview import good_hash, good_id, good_quantity, good_text
 from register_proposals import add_proposals, as_text, json_name, now, plan_name, same_shape, write_new
 from validate_evidence_register import load_json, utf8_output
@@ -80,13 +81,17 @@ def read_sheet(document, index):
     unit = document.xref_get_key(page.xref, "UserUnit")
     document.xref_set_key(page.xref, "Annots", "null")  # in memory only
     page = document.reload_page(page)
+    fitz.TOOLS.reset_mupdf_warnings()
     media, crop = page.mediabox, page.cropbox
     zoom = min(2, math.sqrt(8e6 / max(page.rect.width * page.rect.height, 1)))
     picture = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=fitz.csRGB)
     scans = [simple([image["bbox"], image["digest"].hex()]) for image in page.get_image_info(hashes=True)]
+    drawn, words, trouble = drawn_items(page), page.get_text("words"), fitz.TOOLS.mupdf_warnings()
+    if trouble and picture.is_unicolor and not (drawn or words or scans):
+        raise ValueError(f"page {index} ({label or index + 1}) cannot be read: {trouble.splitlines()[0]}")
     parts = {"page": fingerprint(simple([media, crop, page.rotation, list(unit)])),
-             "linework": fingerprint(drawn_items(page)),
-             "text": fingerprint(simple([word[:5] for word in page.get_text("words")])),
+             "linework": fingerprint(drawn),
+             "text": fingerprint(simple([word[:5] for word in words])),
              "picture": hashlib.sha256(f"{picture.width}x{picture.height}:{scans}:".encode() + picture.samples).hexdigest()}
     return {"index": index, "label": label or str(index + 1), "label_from": "pdf" if label else "page number",
             "digest": fingerprint(parts), "parts": parts,
@@ -193,14 +198,23 @@ def current(lineage):
             "register_sha256": last["registers"][-1]["sha256"] if last["registers"] else None}
 
 
+def next_in_order(before, name):
+    """Does name count on from before? Only a letter or a short number at the end can tell; everything else passes."""
+    numbers = [re.fullmatch(r"(\D*)(\d{1,3})", text) for text in (before, name)]
+    if all(numbers):
+        same_kind = numbers[0][1].casefold() == numbers[1][1].casefold()
+        return not same_kind or int(numbers[1][2]) == int(numbers[0][2]) + 1
+    if len(before) == len(name) == 1:
+        return ord(name.lower() if name.isascii() else name) == ord(before.lower() if before.isascii() else before) + 1
+    return True
+
+
 def lineage_notes(lineage):
     """What a person should know about the order and about sheets that are gone; no error, because offices count their revisions differently."""
     notes, entries = [], lineage["revisions"]
     for number, entry in enumerate(entries):
         name, before = entry["revision"], entries[number - 1]["revision"] if number else None
-        count = [int(one) if name.isdecimal() and before.isdecimal() else ord(one) if len(one) == 1 else None
-                 for one in (before, name)] if before else [None]
-        if None not in count and count[1] != count[0] + 1:
+        if number and not next_in_order(before, name):
             notes.append(f"revision {before} is followed by {name}; is one missing, or are they out of order?")
         here = {sheet["label"] for sheet in entry["sheets"]}
         gone = [sheet["label"] for sheet in entries[number - 1]["sheets"] if sheet["label"] not in here] if number else []
@@ -370,7 +384,7 @@ def sheet_state(old_entry, new_entry, label, index):
     if old_entry["reader"] != new_entry["reader"]:
         return False, there["index"], reasons + [
             f"the two were read with {old_entry['reader']} and {new_entry['reader']}, so they cannot be compared; "
-            "add the revisions again with one version"]
+            "add all revisions again with one version, in a new folder"]
     changed = [text for name, text in PARTS.items() if here["parts"][name] != there["parts"][name]]
     if changed:
         reasons.append("the sheet changed: " + ", ".join(changed) + elsewhere
@@ -438,10 +452,11 @@ def apart(old, new):
 
 
 def complete_rows(register):
-    """The markup ids about which nothing is open in their own register."""
+    """The markup ids that are measured at least and have nothing open in their own register."""
     report = check(register)
     gaps = {int(text.split("]")[0].split("[")[1]) for text in report["open"] if text.startswith("markups[")}
-    return {row["markup_id"] for index, row in enumerate(register["markups"]) if index not in gaps}
+    return {row["markup_id"] for index, row in enumerate(register["markups"])
+            if index not in gaps and status_of(row) in WITH_QUANTITY}
 
 
 def compare_revisions(lineage, registers, old, new=None, pdfs=None):
@@ -513,7 +528,10 @@ def carry_over(lineage, registers, old, plan_ids, by, at, onto=None):
         raise ValueError(f"revision {new_entry['revision']} has a register already; add to that one, not to a second one")
     if onto is not None and (validate(onto)[0] or belongs(onto, new_entry)):
         raise ValueError(f"the register to add to is malformed or not one of revision {new_entry['revision']}")
-    proposals, problems = [], []
+    between = lineage["revisions"][lineage["revisions"].index(old_entry) + 1:-1]
+    problems = [f"the register of revision {entry['revision']} is missing, so it is not known what was sent back there"
+                for entry in between if entry["registers"] and entry["revision"] not in registers]
+    proposals = []
     for plan_id in dict.fromkeys(plan_ids):
         rows = [row for row in registers[old]["markups"] if row["plan_id"] == plan_id]
         if len(rows) != 1:
@@ -521,7 +539,12 @@ def carry_over(lineage, registers, old, plan_ids, by, at, onto=None):
             continue
         row = rows[0]
         same, index, reasons = sheet_state(old_entry, new_entry, row["page_label"], row["page_index"])
-        if not same:
+        sent_back = [f"{plan_id}: it was sent back on revision {entry['revision']}: {other['events'][-1]['reason']}"
+                     for entry in between for other in registers.get(entry["revision"], {}).get("markups", ())
+                     if plan_name(other) == plan_name(row) and status_of(other) == "REJECTED-REWORK"]
+        if sent_back:
+            problems += sent_back
+        elif not same:
             problems.append(f"{plan_id}: {'; '.join(reasons)}. Read the geometry from the new sheet")
         elif status_of(row) == "REJECTED-REWORK":
             problems.append(f"{plan_id}: it was sent back on revision {old}: {row['events'][-1]['reason']}")

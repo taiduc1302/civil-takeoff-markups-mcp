@@ -30,8 +30,9 @@ import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
-from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evidence_gaps, fingerprint, part,
-                             plain, points, proposal_key, row_errors, status_of, two_ratios)
+from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evidence_gaps, fingerprint, moment, part,
+                             plain, points, proposal_key, review_errors, row_errors, status_of, two_ratios)
+from qa_state_transitions import HUMAN_ONLY_STATES, check_transition
 from reconcile_quantity_preview import ELIGIBLE_FOR_PREVIEW, good_hash, good_text, not_summed
 from register_proposals import as_text, json_name, same_shape, write_new
 from revision_lineage import current, earlier, load_registers, newest, not_from, sha256
@@ -90,24 +91,31 @@ def path_length(pts):
     return sum(math.dist(p, q) for p, q in zip(pts, pts[1:]))
 
 
+def longest_crossing(p, q, c, d):
+    """How long two lines that cross can stay within ONE_SPOT of each other. Under 10 degrees they count as side by side."""
+    area = abs((q[0] - p[0]) * (d[1] - c[1]) - (q[1] - p[1]) * (d[0] - c[0]))
+    sine = area / (math.dist(p, q) * math.dist(c, d) or 1)
+    return max(CROSSING, 2 * ONE_SPOT / sine) if sine > math.sin(math.radians(10)) else CROSSING
+
+
 def length_on(a, b):
     """Length of the path a that runs along the path b, in points."""
-    stretches, done, whole = [], 0, path_length(a)
+    stretches, done, whole = [], 0, path_length(a)  # (from, to, the longest stretch that two crossing lines can share)
     for p, q in zip(a, a[1:]):
         for c, d in zip(b, b[1:]):
             if min(c[0], d[0]) <= max(p[0], q[0]) + ONE_SPOT and max(c[0], d[0]) >= min(p[0], q[0]) - ONE_SPOT \
                     and min(c[1], d[1]) <= max(p[1], q[1]) + ONE_SPOT and max(c[1], d[1]) >= min(p[1], q[1]) - ONE_SPOT:
                 found = stretch(p, q, c, d, ONE_SPOT)
                 if found:
-                    stretches.append((done + found[0], done + found[1]))
+                    stretches.append((done + found[0], done + found[1], longest_crossing(p, q, c, d)))
         done += math.dist(p, q)
     joined = []
-    for start, end in sorted(stretches):
+    for start, end, limit in sorted(stretches):
         if joined and start <= joined[-1][1] + 1e-6:
-            joined[-1][1] = max(joined[-1][1], end)
+            joined[-1][1:] = max(joined[-1][1], end), max(joined[-1][2], limit)
         else:
-            joined.append([start, end])
-    return sum(end - start for start, end in joined if end - start > min(CROSSING, whole * 0.9))
+            joined.append([start, end, limit])
+    return sum(end - start for start, end, limit in joined if end - start > min(limit + 1e-6, whole * 0.9))
 
 
 def crossings(ring, x):
@@ -387,8 +395,60 @@ def rebuilt(parts):
     return rows
 
 
+def alike_in_json(one, other):
+    """For Python 0 is False and 1 is True. In a file they are not."""
+    return fingerprint(one) == fingerprint(other)
+
+
+def step_problems(steps):
+    """What is wrong with the recorded steps of one row. Links, reasons and names of the register are not in the export."""
+    problems, last = [], None
+    for step in steps:
+        if set(step) != {"to", "at", "evidence", "review"} or not good_hash(step["evidence"]) or moment(step["at"]) is None:
+            return problems + ["malformed step"]
+        review = step["review"]
+        if last is None and step["to"] != "AI_PROPOSED":
+            problems.append("a history starts with AI_PROPOSED")
+        elif last:
+            problems += check_transition(last["to"], step["to"], "human" if review is not None else "automation")
+            if moment(step["at"]) < moment(last["at"]):
+                problems.append("a step is dated before the one it follows")
+        if review is not None:
+            problems += review_errors(review, moment(step["at"]), moment(last["at"]) if last else None)
+            if review["reviewer"] != "withheld":
+                problems.append("the name of a person does not belong in an export")
+        last = step
+    return problems
+
+
+def shape_problems(parts):
+    """Fields that this tool never writes, or that are missing. A remark such as "approved" could travel in them."""
+    source, opened, gone = parts["source"], parts["open"], parts["excluded"].get("dropped")
+    entries, before = source["lineage"], {entry["revision"] for entry in source["lineage"][:-1]}
+    wrong = {
+        "source": set(source) != {"revision", "pdf_sha256", "register_sha256", "lineage"} or any(
+            set(entry) != {"revision", "pdf_sha256", "register_sha256", "sheets"} or not good_hash(entry["pdf_sha256"])
+            or not all(map(good_hash, entry["register_sha256"]))
+            or any(set(sheet) != {"index", "label", "digest"} for sheet in entry["sheets"]) for entry in entries),
+        "measurements": any(set(item) != {*MEASUREMENT, "status"} for item in parts["measurements"]),
+        "readback": any(set(item) != {"computed_quantity", "native"} for item in parts["readback"].values()),
+        "excluded": set(parts["excluded"]) != {"rows", "dropped"} or not isinstance(gone, list) or any(
+            not isinstance(item, dict) or set(item) != {"plan_id", "last_on_revision"} or not good_text(item["plan_id"])
+            or item["last_on_revision"] not in before for item in gone),
+        "open": set(opened) != {"open", "open_in_excluded", "notes", "unconfirmed_decisions"}
+        or type(opened["unconfirmed_decisions"]) is not int or not all(
+            isinstance(opened[key], list) and all(map(good_text, opened[key])) for key in ("open", "open_in_excluded", "notes"))}
+    problems = [f"{name}: missing, unknown or malformed field" for name, is_wrong in wrong.items() if is_wrong]
+    problems += [f"{name}: {text}" for name, steps in parts["review"].items() for text in step_problems(steps)]
+    return problems + [f"{name}: the name of a person does not belong in an export"
+                       for name, look in parts["location_check"].items() if look and look.get("checked_by") not in (None, "withheld")]
+
+
 def content_problems(parts):
     """Does what the parts say fit together? Works everything out again that can be worked out without the drawing."""
+    problems = shape_problems(parts)
+    if problems:
+        return problems
     rows = rebuilt(parts)
     names = {row["markup_id"] for row in rows}
     problems = [f"{name}: another set of markups than in measurements" for name in
@@ -401,23 +461,28 @@ def content_problems(parts):
             or parts["source"]["register_sha256"] not in last["register_sha256"][-1:]:
         problems.append("source: not the last revision of its own lineage")
     result, opened = parts["statement"].get("result"), parts["open"].get("open")
-    if parts["statement"] != {"result": result, **STATEMENT}:
+    if not alike_in_json(parts["statement"], {"result": result, **STATEMENT}):
         problems.append("statement: claims more than this tool ever says")
     if problems:
         return problems
     for row, item in zip(rows, parts["measurements"]):
         row["events"] = [{"to": item["status"]}] if item["status"] else []  # enough for the rules below
-    gaps, _, excluded, counted = judge(rows, {"revision": last["revision"], "sha256": last["pdf_sha256"],
+    gaps, notes, excluded, counted = judge(rows, {"revision": last["revision"], "sha256": last["pdf_sha256"],
                                               "labels": [sheet["label"] for sheet in last["sheets"]]})
     clash = two_ratios(rows)
     for index, row in counted.items():
         gaps += [f"{row['markup_id']}: {text}" for text in evidence_gaps(row, status_of(row))]
         gaps += [f"{row['markup_id']}: {clash[index]}"] if index in clash else []
-    if set(parts["excluded"]) != {"rows", "dropped"} or excluded != parts["excluded"]["rows"]:
+    if not alike_in_json(excluded, parts["excluded"]["rows"]):
         problems.append("excluded: not the rows that are marked as no quantity")
+    if not set(notes) <= set(parts["open"]["notes"]):
+        problems.append("open: a note is gone: " + "; ".join(sorted(set(notes) - set(parts["open"]["notes"]))[:5]))
+    decided = sum(status_of(row) in HUMAN_ONLY_STATES for row in rows)
+    if decided != parts["open"]["unconfirmed_decisions"]:
+        problems.append(f"open: {decided} decisions of a person in the steps, {parts['open']['unconfirmed_decisions']} mentioned")
     if result == "TOTALS" and (gaps or opened):
         problems.append("there are totals although something is open: " + "; ".join([*gaps, *(opened or [])][:5]))
-    elif result == "TOTALS" and plain(add_up(counted.values())) != plain(parts["totals"]):
+    elif result == "TOTALS" and not alike_in_json(add_up(counted.values()), parts["totals"]):
         problems.append("totals: do not follow from the measurements")
     elif result == "BLOCKED" and (parts["totals"] or not opened):
         problems.append("blocked, but with totals or without a reason")
@@ -432,7 +497,7 @@ def verify_export(export):
     if not isinstance(export, dict) or set(export) != {"manifest", "parts"} or not isinstance(export["parts"], dict) \
             or not isinstance(export["manifest"], dict) or not isinstance(export["manifest"].get("sha256"), dict):
         problems.append("expected an object with a manifest and parts")
-    elif export["manifest"].get("contract") != CONTRACT or type(export["manifest"]["contract"]["version"]) is not int \
+    elif not alike_in_json(export["manifest"].get("contract"), CONTRACT) \
             or set(export["manifest"]) != {"contract", "sha256"}:
         problems.append(f"manifest: expected contract {CONTRACT['name']}, version {CONTRACT['version']}")
     else:

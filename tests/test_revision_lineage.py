@@ -17,7 +17,7 @@ import fitz
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from markup_register import add_event  # noqa: E402
-from revision_lineage import (add_revision, attach_register, compare_revisions, current, lineage_errors,  # noqa: E402
+from revision_lineage import (add_revision, attach_register, carry_over, compare_revisions, current, lineage_errors,  # noqa: E402
                               lineage_notes, main, read_sheets)
 
 AT = "2026-12-23T20:00:00Z"
@@ -329,6 +329,47 @@ class LineageTests(ThreeRevisions):
                 self.assertEqual([item["result"] for item in report["measurements"]], ["REVIEW_REQUIRED", "STALE"])
                 self.assertIn(words, " ".join(report["measurements"][1]["reasons"]))
 
+    def test_gaps_in_other_ways_of_counting(self):
+        found = read_sheets(self.pdf["A"])
+
+        def notes(before, name):
+            return lineage_notes(add_revision(add_revision(None, before, found), name, dict(found, pdf_sha256="b" * 64)))
+        for before, name in (("Rev 1", "Rev 3"), ("R9", "r11"), ("Addendum 2", "ADDENDUM 1"), ("A", "c"), ("1", "3")):
+            with self.subTest(before=before, name=name):
+                self.assertEqual(notes(before, name),
+                                 [f"revision {before} is followed by {name}; is one missing, or are they out of order?"])
+        for before, name in (("Rev 1", "Rev 2"), ("R09", "r10"), ("a", "B"), ("IFT", "IFC"), ("Rev 1", "Addendum 5"),
+                             ("IFT 2026-01-05", "IFT 2026-02-17")):
+            with self.subTest(before=before, name=name):
+                self.assertEqual(notes(before, name), [])
+
+    def test_a_mere_proposal_is_not_finished(self):
+        only_proposed = copy.deepcopy(self.registers["B"])
+        only_proposed["markups"][0]["events"] = only_proposed["markups"][0]["events"][:1]
+        for key in ("native_readback", "computed_quantity", "scale", "location_check", "independent_evidence"):
+            del only_proposed["markups"][0][key]
+        found = add_revision(add_revision(None, "A", read_sheets(self.pdf["A"])), "B", read_sheets(self.pdf["B"]))
+        for data, finished in ((only_proposed, False), (self.registers["B"], True)):
+            report = compare_revisions(found, {"A": self.registers["A"], "B": data}, "A")
+            self.assertEqual(report["measurements"][0]["now"][0]["nothing_open"], finished)
+            self.assertTrue(report["measurements"][0]["before"]["nothing_open"])
+
+    def test_page_that_cannot_be_read_is_not_taken_for_a_blank_one(self):
+        def damage(change):
+            with fitz.open(self.pdf["A"]) as doc:
+                change(doc, doc[0].get_contents()[0])
+                doc.save(self.dir / "damaged.pdf")
+            return self.dir / "damaged.pdf"
+        fitz.TOOLS.mupdf_display_errors(False)
+        self.addCleanup(fitz.TOOLS.mupdf_display_errors, True)
+        for name, change in (("not packed that way", lambda doc, xref: doc.xref_set_key(xref, "Filter", "/FlateDecode")),
+                             ("points to nothing", lambda doc, xref: doc.xref_set_key(doc[0].xref, "Contents", "9999 0 R")),
+                             ("no drawing commands", lambda doc, xref: doc.update_stream(xref, b"q (abc Tj BT ET Q Q /No Do 1 re f"))):
+            with self.subTest(name):
+                self.assertIn(r"page 0 (C-101) cannot be read", self.run_main("add", damage(change), "--revision", "X", code=2))
+        blank = build(self.dir / "blank.pdf", [("C-101", lambda page: None)])
+        self.assertEqual(len(read_sheets(blank)["sheets"]), 1)
+
     def test_digests_of_two_programs_are_not_compared(self):
         found = read_sheets(self.pdf["A"])
         lineage = add_revision(add_revision(None, "A", found), "B", dict(found, reader="PyMuPDF 9"))
@@ -458,6 +499,25 @@ class CarryTests(ThreeRevisions):
         (self.dir / "register-A.json").write_text(json.dumps(data), encoding="utf-8")
         said = self.run_main("carry", self.lineage("AB", "A"), "--from", "A", "--plan", "S-D1", "--by", "agent", code=2)
         self.assertIn("sent back on revision A: wrong pipe", said)
+
+    def test_a_row_sent_back_in_between_is_not_carried(self):
+        found, registers = None, {"A": self.registers["A"]}
+        for name in "ABC":  # the same drawing three times; only B says that the drain is wrong
+            found = add_revision(found, name, dict(read_sheets(self.pdf["A"]), pdf_sha256=name.lower() * 64))
+        registers["A"] = register(row("S-D1", DRAIN, 25, 1, "C-102", "A", "a" * 64))
+        sent_back = add_event(row("S-D1", DRAIN, 25, 1, "C-102", "B", "b" * 64), "REJECTED-REWORK", "agent", AT, reason="wrong pipe")
+        found["revisions"][0]["registers"] = [{"file": "a.json", "sha256": "1" * 64}]
+        carry = lambda: carry_over(found, registers, "A", ["S-D1"], "agent", AT)[1]["result"]  # noqa: E731
+        self.assertEqual(carry(), "ADDED")
+        registers["B"] = register(sent_back)
+        with self.assertRaisesRegex(ValueError, "S-D1: it was sent back on revision B: wrong pipe"):
+            carry()
+        registers["B"] = register(row("S-D1", DRAIN, 25, 1, "C-102", "B", "b" * 64))
+        self.assertEqual(carry(), "ADDED")
+        del registers["B"]
+        found["revisions"][1]["registers"] = [{"file": "b.json", "sha256": "2" * 64}]
+        with self.assertRaisesRegex(ValueError, "register of revision B is missing"):
+            carry()
 
     def test_dry_run_and_broken_run_write_nothing(self):
         path = self.lineage("AB", "A")
