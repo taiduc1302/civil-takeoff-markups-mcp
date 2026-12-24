@@ -52,6 +52,7 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `tools/vector_readback.py` | Reads vector geometry and text back from a saved PDF ([notes](docs/vector-readback.md)) |
 | `tools/verify_source_register.py` | Checks that the PDF named in a register is still the same file, revision and page ([evidence](docs/testing/SOURCE_REGISTER_OFFLINE_2026-11-17.md)) |
 | `tools/target_vectors.py` | Picks one drawn line near an anchor, or refuses when two are possible, and draws a preview for a person to check ([evidence](docs/testing/TARGET_VECTORS_2026-11-17.md)) |
+| `tools/target_paths.py` | The same for a whole line: several segments, curves, or a stretch between two stations. Gives a length only inside one view with a tested scale ([notes](docs/vector-paths.md)) |
 | `tools/reconcile_quantity_preview.py` | Preview of quantities by revision; one unresolved row blocks every total ([evidence](docs/testing/QUANTITY_PREVIEW_2026-11-17.md)). Version 1 registers only |
 | `tools/register_proposals.py` | Puts proposals into a register: each one once, all of them or none |
 | `tools/revision_lineage.py` | The revisions of a drawing set in order, and what a new one means for the old measurements ([notes](docs/revision-lineage.md)) |
@@ -120,6 +121,8 @@ No proprietary drawings, tool libraries or company data are included here, and n
 ## Limitations
 
 - **It does not see the drawing.** Geometry comes from the PDF's vector content. Scanned sheets have none, and the method falls back to a person drawing the measurement.
+- **It follows a line, it does not know what the line is.** A person gives the points. A leader or an existing pipe that shows and fits them is accepted, so somebody has to look at the preview.
+- **Some drawings are refused although a person can read them:** dashes written as separate short lines, lines exported as filled shapes, areas and closed outlines, pages with a `UserUnit`. It has been tested on synthetic sheets only.
 - **It will assert a negative from the folder it happened to search.** An agent once reported "no marking standard in the package" after reading 25 PDFs in one tree; the standard was among 253 in another. A negative is only as good as the tree searched, so the claim has to name the folders it rests on; then it can be checked rather than believed. The register has no field for that.
 - **It reads clauses wider than they are written.** The same agent read a clause about temporary raised markers as the permanent painted pattern. The check that caught it was a second session opening the clause itself before accepting the citation. Citations carry page and clause, and someone other than the author of the claim reads them.
 - **Withdrawals are logged, not deleted.** A blank cell with a reason beats a filled one with a guess.

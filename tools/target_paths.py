@@ -25,8 +25,8 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
-from markup_register import (SAME_POINT, TOLERANCE, drawn_quantity, inside_errors, metres_per_point, points as xy,
-                             proposal_key, row_errors, scale_problems)
+from markup_register import (SAME_POINT, TOLERANCE, drawn_quantity, drawn_twice, inside_errors, metres_per_point,
+                             points as xy, proposal_key, row_errors, scale_problems)
 from reconcile_quantity_preview import good_quantity
 from target_vectors import TargetRefusal, _point
 from validate_evidence_register import load_json, utf8_output
@@ -160,8 +160,11 @@ def _items(report):
             raise TargetRefusal(f"the page has a vector item that this tool does not know: {item.get('operator', kind)}")
         path = [list(_point(p)) for p in path]
         if path_length(path):  # a point is no line; it may stand between two pieces that belong together
-            yield number, styles[number], kind, {"points": path, "lost": lost, "hidden": item.get("hidden"),
-                                                 "shown_in": item.get("shown_in"), "bare": item.get("unpainted", [])}
+            hidden, bare, box = item.get("hidden"), item.get("unpainted", []), item.get("shown_in")
+            # Paint is judged later, for the line as a whole. What else hides an item hides all of it, or cuts it off
+            # outside of a box.
+            yield number, styles[number], kind, {"points": path, "lost": lost, "hidden": hidden, "bare": bare,
+                                                 "never": hidden if box or not bare else None, "shown_in": box}
 
 
 def _points(pieces):
@@ -466,12 +469,12 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
     points = _points([{"points": [[round(c, 5) for c in p] for p in piece["points"]]} for piece in pieces])
     if not all(_in_box(report["visible_rect"], p) for p in points):
         raise TargetRefusal("the line runs outside the visible page; a person cannot see all of it on the sheet")
-    # Paint is judged for the whole line below. What else hides an item hides it, or cuts it off outside of a box.
-    never = next((piece["hidden"] for piece in pieces if piece["hidden"] and not (
-        all(_in_box(piece["shown_in"], p) for p in piece["points"]) if piece["shown_in"] else piece["bare"])), None)
+    never = next((piece["never"] for piece in pieces if piece["never"] and not (
+        piece["shown_in"] and all(_in_box(piece["shown_in"], p) for p in piece["points"]))), None)
     covered, blank = _covered(pieces, line["style"])
-    if never or blank:
-        raise TargetRefusal(f"the line {never or blank}")
+    twice = drawn_twice("Length", points) and "runs twice over the same stretch, which would count twice"
+    if never or blank or twice:
+        raise TargetRefusal(f"the line {never or blank or twice}")
     at_points = [{"asked": list(given), "taken": to_user_space(report, [along(line["points"], place)[0]])[0],
                   "distance_pt": round(math.dist(point, along(line["points"], place)[0]), 3),
                   "is": "end of the line" if place in (0, path_length(line["points"])) else "on the line"}
