@@ -12,6 +12,18 @@ import sys
 from pathlib import Path
 
 
+def page_boxes(page):
+    """Return (mediabox, cropbox) as stored in the file: PDF user space, y up.
+
+    PyMuPDF gives the MediaBox in PDF user space but the CropBox with y counted
+    down from the top of the MediaBox, so taking both as they come would record
+    the two boxes of one page in two different frames.
+    """
+    media, crop = page.mediabox, page.cropbox
+    stored_crop = (crop.x0, media.y1 - crop.y1, crop.x1, media.y1 - crop.y0)
+    return [round(v, 5) for v in media], [round(v, 5) for v in stored_crop]
+
+
 def verify_pdf_source(register, pdf_path, current_revision):
     """Return source integrity evidence and stale reasons without modifying data."""
     import fitz
@@ -28,12 +40,14 @@ def verify_pdf_source(register, pdf_path, current_revision):
         raise ValueError("source must be an existing PDF")
     digest = hashlib.sha256(source.read_bytes()).hexdigest()
     with fitz.open(source) as doc:
+        if not doc.is_pdf:
+            raise ValueError("source content is not a PDF")
         if doc.needs_pass:
             raise ValueError("encrypted PDF cannot prove page evidence")
-        labels = [p.get_label() or str(i + 1) for i, p in enumerate(doc)]
+        stored_labels = [p.get_label() for p in doc]
+        labels = [label or str(i + 1) for i, label in enumerate(stored_labels)]
         rotations = [p.rotation for p in doc]
-        crop_boxes = [[round(v, 5) for v in p.cropbox] for p in doc]
-        media_boxes = [[round(v, 5) for v in p.mediabox] for p in doc]
+        boxes = [page_boxes(p) for p in doc]
     if hashlib.sha256(source.read_bytes()).hexdigest() != digest:
         raise ValueError("PDF changed during source verification")
     errors = []
@@ -57,9 +71,10 @@ def verify_pdf_source(register, pdf_path, current_revision):
         if reasons:
             errors.append(f"markups[{i}]: " + "; ".join(reasons))
         else:
+            media_box, crop_box = boxes[page]
             matched.append({"row": i, "page_index": page, "page_label": labels[page],
-                            "rotation": rotations[page], "cropbox": crop_boxes[page],
-                            "mediabox": media_boxes[page]})
+                            "page_label_source": "pdf" if stored_labels[page] else "page_number_fallback",
+                            "rotation": rotations[page], "cropbox": crop_box, "mediabox": media_box})
     return {"source_sha256_actual": digest, "current_revision_declared": current_revision,
             "document_pages": len(labels), "matched": matched, "unresolved": errors,
             "source_match": not errors, "scale_verified": False,
