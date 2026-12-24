@@ -208,6 +208,8 @@ class TargetVectorTests(unittest.TestCase):
                 ("transparent", "/CLEAR gs" + line, "transparent"),
                 ("transparent, on a longer line that shows", "20 160 m 280 160 l S q /CLEAR gs" + line + "Q", "transparent"),
                 ("painted over", line + "1 g 10 150 120 20 re f", blank),
+                ("painted over, drawn again 1.5 pt beside it",
+                 line + "1 g 10 150 120 20 re f 20 158.5 m 120 158.5 l S", blank),
                 ("last 70 of 100 pt painted over", line + "1 g 50 150 75 20 re f", end),
                 ("first 10 pt painted over", line + "1 g 15 150 15 20 re f", end),
                 ("another line crosses the covered end", line + "1 g 50 150 75 20 re f 115 150 m 115 170 l S", end)):
