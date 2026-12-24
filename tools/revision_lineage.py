@@ -386,6 +386,25 @@ def files_read_before(lineage, folder):
     return {str(digest).lower() for digest in found if digest}, gaps
 
 
+def not_attached(lineage, registers, folder):
+    """Notes on registers in the folder that know something the attached ones do not. The steps on the way to them do not."""
+    attached = {item["sha256"].lower() for entry in lineage["revisions"] for item in entry["registers"]}
+    notes = []
+    for path in sorted(Path(folder).glob("*.json")):
+        data = load_json(path)
+        if not isinstance(data, dict) or data.get("schema_version") != 2 or "markups" not in data or sha256(path) in attached:
+            continue
+        what = "is damaged" if validate(data)[0] else None
+        if not what and data["markups"]:
+            known = registers.get(data["markups"][0]["source_revision"])
+            if known is None or compare(with_real_ids(data, known), known)[0]:
+                what = "holds rows or steps that the lineage does not know"
+        if what:
+            notes.append(f"{path.name} is a register that is not attached, and it {what}; "
+                         "attach it, or move it out of the folder")
+    return notes
+
+
 # ---- one revision against another ----
 
 def sheet_state(old_entry, new_entry, label, index):
@@ -670,7 +689,7 @@ def run(args):
         gaps += [f"out of date: it does not contain {name}" for name in not_contained(args.lineage, lineage)]
         report = {"schema_version": VERSION, "result": "CHANGED" if errors else "REVIEW_REQUIRED" if gaps else "INTACT",
                   "current": current(lineage), "revisions": [entry["revision"] for entry in lineage["revisions"]],
-                  "errors": errors, "open": gaps, "notes": lineage_notes(lineage)}
+                  "errors": errors, "open": gaps, "notes": lineage_notes(lineage) + not_attached(lineage, registers, folder)}
         return report, None, 2 if errors else 1 if gaps else 0
     if errors:
         raise ValueError("; ".join(errors))

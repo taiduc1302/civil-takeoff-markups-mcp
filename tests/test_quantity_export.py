@@ -18,6 +18,7 @@ from markup_register import add_event, fingerprint  # noqa: E402
 from quantity_export import (area_on, build_export, length_on, main, on_each_other, total_quantities,  # noqa: E402
                              verify_export)
 from revision_lineage import add_revision, attach_register, current  # noqa: E402
+from revision_lineage import main as lineage_main  # noqa: E402
 
 AT = "2026-12-23T20:00:00Z"
 SHA = {"A": "a" * 64, "B": "b" * 64}
@@ -649,6 +650,30 @@ class CommandTests(unittest.TestCase):
                 self.assertIn("REFUSED: lineage-2.json", self.run_main("total", self.register, "--lineage", self.lineage, code=2))
         other.write_text(json.dumps({"some": "list"}), encoding="utf-8")  # readable, and no lineage
         self.run_main("total", self.register, "--lineage", self.lineage)
+
+    def test_register_in_the_folder_that_the_lineage_does_not_know_is_a_note(self):
+        def notes(*argv):
+            return json.loads(self.run_main(*argv, "--lineage", self.lineage))["notes"]
+        total_of = ("total", self.register)
+        first_step = dict(PIPES[0], markup_id="PROPOSAL-1", events=PIPES[0]["events"][:1])
+        for name in ("native_readback", "computed_quantity"):
+            first_step.pop(name)
+        (self.dir / "step.json").write_text(json.dumps(register(first_step)), encoding="utf-8")
+        self.assertEqual(notes(*total_of), [])  # a step on the way to the attached register
+        later = register(add_event(MIXED[0], "REJECTED-REWORK", "agent", AT, reason="wrong"), *MIXED[1:])
+        (self.dir / "a2.json").write_text(json.dumps(later), encoding="utf-8")
+        (self.dir / "b1.json").write_text(json.dumps(register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B"))),
+                                          encoding="utf-8")
+        (self.dir / "c1.json").write_text(json.dumps(dict(later, markups=[{}])), encoding="utf-8")
+        words = [f"{name} is a register that is not attached, and it {what}; attach it, or move it out of the folder" for name, what in
+                 (("a2.json", "holds rows or steps that the lineage does not know"),
+                  ("b1.json", "holds rows or steps that the lineage does not know"), ("c1.json", "is damaged"))]
+        self.assertEqual(notes(*total_of), words)
+        self.assertEqual(notes("export", self.register, "--out", self.out), words)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(lineage_main(["check", str(self.lineage)]), 0)
+        self.assertEqual(json.loads(said.getvalue())["notes"], words)
 
     def test_readback_from_a_file_that_only_an_older_register_names(self):
         def attach(known, name, *rows):

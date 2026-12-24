@@ -36,7 +36,7 @@ from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evid
 from qa_state_transitions import HUMAN_ONLY_STATES, check_transition
 from reconcile_quantity_preview import ELIGIBLE_FOR_PREVIEW, good_hash, good_text, not_summed
 from register_proposals import as_text, json_name, same_shape, write_new
-from revision_lineage import current, earlier, files_read_before, load_registers, newest, not_from, sha256
+from revision_lineage import current, earlier, files_read_before, load_registers, newest, not_attached, not_from, sha256
 from validate_evidence_register import load_json, utf8_output
 
 CONTRACT = {"name": "civil-takeoff-quantity-export", "version": 1}
@@ -573,7 +573,8 @@ def main(argv=None):
                 raise ValueError("the export does not pass its own check: " + "; ".join(check_again["problems"]))
             write_new(args.out, as_text(export))
             report = {**export["parts"]["statement"], "totals": export["parts"]["totals"], "open": export["parts"]["open"],
-                      "written_to": Path(args.out).name, "file_sha256": sha256(args.out)}
+                      "notes": [], "written_to": Path(args.out).name, "file_sha256": sha256(args.out)}
+        report["notes"] += not_attached(lineage, registers, folder)
         print(as_text(report), end="")
         return {"TOTALS": 0, "BLOCKED": 1}.get(report["result"], 2)
     except (OSError, UnicodeError, ValueError, RuntimeError, ImportError) as exc:

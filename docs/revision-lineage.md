@@ -32,6 +32,7 @@ One entry per revision: its name, the SHA-256 of its PDF, a digest of the entry 
 - The rows and events of an older register cannot disappear, but a value can still become another one, for example the bid item after `QA_CHECKED`. `attach` lists such values under `notes`.
 - A register that was changed after it was attached is an error. A missing one is an open point.
 - One folder, one drawing set. If another lineage file in the folder knows something that this one does not, this one is out of date, or there are two branches. Only `check` still reads it, and says so. A `.json` file in the folder that cannot be read, or a damaged lineage, stops every step: it may be the newest one. New files therefore have to end in `.json`.
+- A register in the folder that is not attached and holds rows or steps that the attached ones do not have, or is damaged, is a note of `check`, `total` and `export`. It does not stop them. The export file does not hold this note, because it is about the folder.
 - Two revisions that are the same file, and a gap such as A followed by C, are pointed out. Whether a revision is missing is for a person to say.
 
 ## What `compare` says
