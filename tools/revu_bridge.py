@@ -838,6 +838,11 @@ def connected(stand_in, target):
         yield host
 
 
+def not_here(register, *ids):
+    """The measured rows whose markup is in none of these lists. It was deleted, or measured in another copy: nobody can tell from the file."""
+    return [row["markup_id"] for row in register["markups"] if status_of(row) in WITH_QUANTITY and not any(row["markup_id"] in some for some in ids)]
+
+
 def parser():
     top = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = top.add_subparsers(dest="command", required=True)
@@ -890,6 +895,7 @@ def run(args):
         if args.checklist:
             save_new(args.checklist, checklist(made))
         return {"result": "PLANNED", "status": "AI_PROPOSED", "digest": made["digest"], "left_out": made["left_out"],
+                "measured_but_not_in_this_copy": not_here(load_json(args.register), made["target_markups"]),
                 "markups": [op["payload"] for op in made["operations"]]}, 0
     plan = checked_plan(load_json(args.plan))
     if args.command == "approve":
@@ -911,11 +917,14 @@ def run(args):
     register, recorded, still_open = record(before, receipt, args.by)
     save_new(args.receipt, receipt)
     save_new(args.out, register)
-    extra, changed = beside_the_plan(before, receipt, plan, read_saved(args.saved))
+    saved = read_saved(args.saved)
+    extra, changed = beside_the_plan(before, receipt, plan, saved)
     still_open += changed + [{"markup_id": row["markup_id"], "why": f"recorded, and still open: {text.split(': ', 1)[1]}"}
                              for index, row in enumerate(register["markups"]) if row["markup_id"] in recorded
                              for text in validate(register)[1] if text.startswith(f"markups[{index}]: ")]
     return {"result": receipt["result"], "stand_in": receipt["stand_in"], "measured": recorded, "open": still_open,
+            "measured_but_not_in_this_copy": not_here(before, plan["target_markups"], {
+                mark["native_id"] for mark in saved["markups"] + saved["grouped_or_replies"]}),
             "measurements_not_in_the_plan": extra, "warning": receipt["warning"]}, 1 if still_open or extra else 0
 
 

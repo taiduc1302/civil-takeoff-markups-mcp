@@ -1055,6 +1055,17 @@ class CommandTests(BridgeCase):
         self.assertEqual(self.call("readback", plan, register, "--saved", saved, *read, self.file("r.json"), "--out", after)[0], 0)
         shutil.copy(saved, self.copy)
         plan = self.file("plan-2.json")
+        without = self.file("without.pdf")
+        shutil.copy(self.source, without)
+        for file, gone in ((self.copy, []), (without, ["HAND0"])):  # deleted before this plan was made, or measured elsewhere
+            with self.subTest("not in this copy", gone=gone):
+                other = self.file(f"plan-{len(gone)}-gone.json")
+                code, text = self.call("payload", after, *common[:-2], file, "--out", other)
+                self.assertEqual((code, json.loads(text)["measured_but_not_in_this_copy"]), (0, gone))
+                marks = [second.replace("<<", "<< /NM (HAND1)", 1)] if gone else [first, second]
+                code, text = self.call("readback", other, after, "--saved", self.draw(*marks, start=self.source), *read,
+                                       self.file(f"r-{len(gone)}-gone.json"), "--out", self.file(f"out-{len(gone)}-gone.json"))
+                self.assertEqual((code, json.loads(text)["measured_but_not_in_this_copy"]), (0, gone))
         self.assertEqual(self.call("payload", after, *common, plan)[0], 0)
         stretched = by_hand("DUCT | S-M1 | synthetic run", [[100, 200], [666.9291, 200]], "100.00 m")
         nobody = by_hand("DUCT | S-M9 | extra", [[100, 450], [300, 450]], "35.28 m")
