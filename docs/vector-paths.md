@@ -63,5 +63,5 @@ Not tested: any real drawing. How often real CAD exports hit one of the refusals
 - **A profile without a printed note.** If it is given as an ordinary view and its scale is tested along the stations only, a sloping line gets a wrong length. The same goes for text that was exported as outlines: the tool then finds no scale notes. `printed_scale_agrees` is `false` in both cases.
 - **Dashes that the CAD program wrote as separate short lines** are not joined, nor is a line that is broken at a symbol. Give the ends of the pieces, or measure by hand.
 - **Lines only.** No areas, no closed outlines, no line that was exported as a thin filled shape.
-- A white line under or over another one counts as a second line. A covered line on a hatch is not noticed, as in the [reader](vector-readback.md).
+- A white line under or over another one counts as a second line. A covered line with new paint right on top of it, such as a hatch, is not noticed, as in the [reader](vector-readback.md).
 - A page with a `UserUnit` is refused. A line longer than 20,000 pt is refused even if a part of it shows.

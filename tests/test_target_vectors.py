@@ -210,6 +210,8 @@ class TargetVectorTests(unittest.TestCase):
                 ("painted over", line + "1 g 10 150 120 20 re f", blank),
                 ("painted over, drawn again 1.5 pt beside it",
                  line + "1 g 10 150 120 20 re f 20 158.5 m 120 158.5 l S", blank),
+                ("painted over, drawn again 1.5 pt to either side",
+                 line + "1 g 10 150 120 20 re f 20 158.5 m 120 158.5 l S 20 161.5 m 120 161.5 l S", blank),
                 ("last 70 of 100 pt painted over", line + "1 g 50 150 75 20 re f", end),
                 ("first 10 pt painted over", line + "1 g 15 150 15 20 re f", end),
                 ("another line crosses the covered end", line + "1 g 50 150 75 20 re f 115 150 m 115 170 l S", end)):

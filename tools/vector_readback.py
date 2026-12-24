@@ -162,19 +162,25 @@ def dash_ink(dashes):
     return (sum(lengths[::2]) / sum(lengths), max(lengths[1::2])) if any(lengths) else (1, 0)
 
 
-def _paint_seen(painted, path, distance, width, pixel):
+def _beside(drawing):
+    """How far beside a white line to look for paint; None for any other line, which has to show by its own ink."""
+    white = drawing["color"] is None or min(drawing["color"]) > 0.99
+    return drawing["width"] / 2 + 1 if white else None
+
+
+def _paint_seen(painted, path, distance, beside, pixel):
     """Is there paint on the rendered sheet at this distance along a line?
 
-    Looks half a pixel to either side of the line, because its ink can fall on one side only, and beside
-    the line: a white line shows when it has paint on both sides.
+    Looks half a pixel to either side of the line, because its ink can fall on one side only. A white line
+    shows when it has paint on both sides: see _beside.
     """
     (x, y), (dx, dy) = along(path, distance)
-    near, beside = pixel / 2, width / 2 + 1
+    near = pixel / 2
     return (painted(x - near * dy, y + near * dx) or painted(x + near * dy, y - near * dx)
-            or (painted(x - beside * dy, y + beside * dx) and painted(x + beside * dy, y - beside * dx)))
+            or beside is not None and (painted(x - beside * dy, y + beside * dx) and painted(x + beside * dy, y - beside * dx)))
 
 
-def _shows(painted, path, start, end, width, pixel, ink):
+def _shows(painted, path, start, end, beside, pixel, ink):
     """Is enough of the path between these two distances on the rendered sheet? ink: the part that its dashes paint."""
     length = end - start
     if length <= 0:
@@ -182,13 +188,13 @@ def _shows(painted, path, start, end, width, pixel, ink):
     steps = math.ceil(2 * length) if ink < 1 else min(200, math.ceil(2 * length))  # wider steps can miss every dash
     missing = max(1, SHOWN * ink * steps)
     for step in range(steps):
-        missing -= _paint_seen(painted, path, start + (step + 0.5) * length / steps, width, pixel)
+        missing -= _paint_seen(painted, path, start + (step + 0.5) * length / steps, beside, pixel)
         if missing <= 0:
             return True
     return False
 
 
-def unpainted(painted, path, width, pixel, gap):
+def unpainted(painted, path, beside, pixel, gap):
     """[from, to] along the path for every stretch without paint, to half a point.
 
     A gap between two dashes is left out. At an end of the path nobody can tell yet whether it is one:
@@ -199,7 +205,7 @@ def unpainted(painted, path, width, pixel, gap):
         return [[0, length]]
     steps = math.ceil(2 * length)
     for step in range(steps):
-        if not _paint_seen(painted, path, (step + 0.5) * length / steps, width, pixel):
+        if not _paint_seen(painted, path, (step + 0.5) * length / steps, beside, pixel):
             if bare and bare[-1][1] == step:
                 bare[-1][1] = step + 1
             else:
@@ -230,11 +236,11 @@ def _never_whole(drawing, clips, path):
 
 def _why_blank(drawing, painted, pixel, path):
     """Reason why too little of a line is seen on the rendered sheet, or None."""
-    width, length, (ink, gap) = drawing["width"], path_length(path), dash_ink(drawing["dashes"])
-    if not _shows(painted, path, 0, length, width, pixel, ink):
+    beside, length, (ink, gap) = _beside(drawing), path_length(path), dash_ink(drawing["dashes"])
+    if not _shows(painted, path, 0, length, beside, pixel, ink):
         return "does not show on the rendered sheet: blank, or painted over"
     reach = min(length, END + gap)
-    if not all(_shows(painted, path, *stretch, width, pixel, ink) for stretch in ((0, reach), (length - reach, length))):
+    if not all(_shows(painted, path, *stretch, beside, pixel, ink) for stretch in ((0, reach), (length - reach, length))):
         return "does not show near both of its ends on the rendered sheet: blank there, or painted over"
     return None
 
@@ -315,7 +321,7 @@ def inspect_pdf(path, page_index=0, max_items=10000):
                     path = [shape["start"], shape["end"]] if kind == "l" else flat_curve(shape["points"])[0]
                     hidden = _never_whole(drawing, clips if known else [None], path)
                     if hidden in (None, CUT_OFF):
-                        bare = unpainted(painted, path, drawing["width"], 1 / zoom, dash_ink(drawing["dashes"])[1])
+                        bare = unpainted(painted, path, _beside(drawing), 1 / zoom, dash_ink(drawing["dashes"])[1])
                         if bare:
                             shape["unpainted"] = bare
                     if hidden == CUT_OFF:

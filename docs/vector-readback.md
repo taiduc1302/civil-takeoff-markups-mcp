@@ -25,7 +25,7 @@ A line or a curve that is in the file but does not show in full on the sheet car
 
 A text block or line with nothing painted in its box carries a `hidden` reason too.
 
-The reader sees paint, not whose paint it is. A covered line on a hatch or a filled area, or a covered text with a new one in the same place, is not noticed.
+The reader sees paint, not whose paint it is. A covered line with new paint right on top of it, such as a hatch or a filled area, or a covered text with a new one in the same place, is not noticed.
 
 The report is local and read-only; no network, no Bluebeam modification, no automatic quantity. Preserve user PDFs in private local storage only; report JSON containing drawing geometry is also **not suitable for this public repository** unless synthetically generated. Limits protect against unbounded vector/text arrays.
 
