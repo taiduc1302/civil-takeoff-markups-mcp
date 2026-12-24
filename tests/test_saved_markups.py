@@ -63,6 +63,26 @@ class LayerTests(SavedCase):
                 doc.save(other)
             self.assertEqual(read_saved(other)["markups"][0]["problems"], [] if on else ["it is on a layer that is switched off"])
 
+    def test_markup_that_belongs_to_several_layers(self):
+        """A membership dictionary (/OCMD). What each policy shows is written in ISO 32000-1, 8.11.2.2."""
+        path = self.file(f"{LINE} {MEASURE} /Contents (50.00 m)")
+        cases = (("/OCGs OFF", False), ("/OCGs ON", True), ("/OCGs [ OFF ]", False), ("/OCGs [ ON OFF ]", True), ("", True),
+                 ("/OCGs [ ON OFF ] /P /AllOn", False), ("/OCGs [ ON OFF ] /P /AnyOff", True), ("/OCGs ON /P /AnyOff", False),
+                 ("/OCGs [ ON OFF ] /P /AllOff", False), ("/OCGs OFF /P /AllOff", True), ("/OCGs [ ] /P /AllOff", True),
+                 ("/OCGs ON /VE [ /Not ON ]", None))
+        for number, (keys, shown) in enumerate(cases):
+            with self.subTest(keys=keys), fitz.open(path) as doc:
+                for word, on in (("ON", True), ("OFF", False)):
+                    keys = keys.replace(word + " ", f"{doc.add_ocg(word, on=on)} 0 R ") if word + " " in keys else \
+                        keys.replace(word, f"{doc.add_ocg(word, on=on)} 0 R") if keys.endswith(word) else keys
+                doc.update_object(group := doc.get_new_xref(), f"<< /Type /OCMD {keys} >>")
+                doc.xref_set_key(doc[0].annot_xrefs()[0][0], "OC", f"{group} 0 R")
+                other = path.with_name(f"group-{number}.pdf")
+                doc.save(other)
+                self.assertEqual(read_saved(other)["markups"][0]["problems"], [] if shown else [
+                    "it is on a layer that is switched off" if shown is False else "whether its layers show it is a rule (/VE) "
+                    "that this reader does not know"])
+
 
 class ExampleTests(unittest.TestCase):
     def test_every_markup_of_the_marked_example_with_its_number(self):
