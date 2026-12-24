@@ -142,9 +142,11 @@ class PreviewTests(unittest.TestCase):
     def test_qa_only_label_is_recognised_however_it_is_written(self):
         for subject in ("QA CHECK - DO NOT SUM | A", "qa check - do  not sum", "QA_DO_NOT_SUM", "QA CHECK: DO-NOT-SUM"):
             with self.subTest(subject):
+                r = preview_quantities(doc(line("L-1"), line("QA", 99, subject=subject, do_not_sum=True)), SOURCE)
+                self.assertEqual((r["preview_totals"][0]["quantity"], len(r["excluded"])), (10, 1))
                 r = preview_quantities(doc(line("L-1"), line("QA", 99, subject=subject)), SOURCE)
-                self.assertEqual(r["preview_totals"][0]["quantity"], 10)
-                self.assertEqual(len(r["excluded"]), 1)
+                self.assertEqual((r["result"], r["preview_totals"], r["excluded"]), ("BLOCKED", [], []))
+                self.assertIn("subject says DO NOT SUM but do_not_sum is false", " ".join(r["unresolved"]))
 
     def test_qa_check_subject_that_claims_to_be_quantity_blocks(self):
         r = preview_quantities(doc(line("L-1", subject="QA CHECK - sample trace")), SOURCE)
@@ -227,12 +229,20 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
         self.assertIn("mismatched source", " ".join(r["unresolved"]))
 
-    def test_markup_taken_out_of_the_count_by_its_subject_is_excluded(self):
-        """docs/field-lessons.md keeps such a markup in the file and relabels it instead of deleting it."""
-        for subject in ("NOT COUNTED - drawn twice | was DUCT | S-M9", "not_counted", "SUPERSEDED by L-1"):
+    def test_markup_taken_out_of_the_count_needs_the_label_and_the_flag(self):
+        """docs/field-lessons.md keeps such a markup in the file and relabels it instead of deleting it.
+
+        The label alone used to be enough. That dropped a pipe of 40 m whose subject only mentioned the words.
+        """
+        for subject, label in (("NOT COUNTED - drawn twice | was DUCT | S-M9", "NOT COUNTED"), ("not_counted", "NOT COUNTED"),
+                               ("SUPERSEDED by L-1", "SUPERSEDED"), ("PIPE 300 PVC, fittings not counted", "NOT COUNTED"),
+                               ("PIPE 300, replaces superseded run 4", "SUPERSEDED")):
             with self.subTest(subject):
-                r = preview_quantities(doc(line("L-1"), line("L-2", 5, subject=subject)), SOURCE)
+                r = preview_quantities(doc(line("L-1"), line("L-2", 40, subject=subject, do_not_sum=True)), SOURCE)
                 self.assertEqual((r["preview_totals"][0]["quantity"], len(r["excluded"])), (10, 1))
+                r = preview_quantities(doc(line("L-1"), line("L-2", 40, subject=subject)), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"], r["excluded"]), ("BLOCKED", [], []))
+                self.assertIn(f"subject says {label} but do_not_sum is false", " ".join(r["unresolved"]))
 
     def test_subject_that_is_not_text_blocks_instead_of_hiding_its_label(self):
         for subject in (["QA CHECK - DO NOT SUM"], {"text": "QA CHECK - DO NOT SUM"}, 7):
