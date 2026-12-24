@@ -2,7 +2,7 @@
 
 A method for letting an AI agent place **native takeoff measurements** on civil drawings in a PDF markup tool — and, more importantly, the rules that make those measurements checkable afterwards.
 
-This repository is the method, not a product. It contains the written procedures, a synthetic drawing you can run it against, and small dependency-free scripts that enforce the two rules that matter: every markup is traceable, and no machine can mark a quantity approved.
+This repository is the method, not a product. It contains the written procedures, a synthetic drawing you can run it against, and small scripts that check the two rules that matter: every markup is traceable, and no machine approves a quantity. They are there to catch the mistakes of an honest person or agent in a hurry. They cannot stop somebody who types false values into a file.
 
 ![Agent-placed markups on the synthetic sheet](examples/marked_sheet.png)
 
@@ -91,7 +91,7 @@ A versioned external markup register can now be checked offline with [the eviden
 
 **2. Some geometry is not quantity.** Markups that exist only to check other markups carry `QA CHECK - DO NOT SUM` in the subject, and the roll-up excludes them by rule, not by memory.
 
-**3. Approval is not a machine state.** An agent may set `AI_PROPOSED`, `MEASURED`, `QA_CHECKED`. It may never set `ESTIMATOR_REVIEWED` or `APPROVED`. `tools/qa_state_transitions.py` enforces this so a prompt can't talk its way past it.
+**3. Approval is not a machine state.** An agent may set `AI_PROPOSED`, `MEASURED`, `QA_CHECKED`. It may never set `ESTIMATOR_REVIEWED` or `APPROVED`. `tools/qa_state_transitions.py` refuses the step to automation, but takes the caller's word for who is asking.
 
 ## What this is not
 

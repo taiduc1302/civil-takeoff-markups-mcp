@@ -18,13 +18,13 @@ AI_PROPOSED -> MEASURED -> QA_CHECKED -> ESTIMATOR_REVIEWED -> APPROVED
 
 ## Why the last two are closed to automation
 
-Not a technical limit — a rule, and the only one in this repository enforced by code rather than by prose.
+Not a technical limit — a rule. The tools here refuse the step to an agent, but they cannot see who is typing.
 
 Research on automation bias is the reason. A systematic review of 74 studies found that people over-rely on automated advice, that inexperience and time pressure make it worse, and that the mitigations which help are showing confidence alongside the output and keeping accountability with the user ([Goddard, Roudsari & Wyatt, JAMIA 2012](https://academic.oup.com/jamia/article/19/1/121/732254)).
 
-An estimating department on bid day has time pressure by design. So the mitigations go into the file: a `CHECK` flag that shows both numbers instead of choosing, a `DO NOT SUM` layer, and an approval an agent cannot reach no matter how the prompt is worded.
+An estimating department on bid day has time pressure by design. So the mitigations go into the file: a `CHECK` flag that shows both numbers instead of choosing, a `DO NOT SUM` layer, and tools that refuse an approval by an agent.
 
-## Enforcing it
+## Checking a step
 
 ```bash
 python tools/qa_state_transitions.py MEASURED QA_CHECKED --actor automation      # ok
