@@ -77,8 +77,8 @@ class StandIn(Transport):
     """One working copy, open in a program that does not exist.
 
     fail: {method: [what happens at the next calls]}, for tests. An exception is raised instead of the call. For
-    add_markups also "timeout after" (done, but no answer), "timeout late" and "timeout later" (done after the next
-    look, or the one after it), "partial" (half of it, then an error) and "answer" (done, but the answer is useless);
+    add_markups also "timeout after" (done, but no answer), "timeout late" (done after the next look), "timeout
+    later" (done at the moment of the next write), "partial" (half of it, then an error) and "answer" (done, but the answer is useless);
     for save "lie" (says yes, saves nothing). None is a normal call. distort: a function that may change a markup
     before it is written.
     """
@@ -91,7 +91,7 @@ class StandIn(Transport):
         self.description = {**DESCRIPTION, **{key: about[key] for key in DESCRIPTION if key in about}}
         self.front = {"path": str(self.path), "read_only": False, "unsaved": False, "shared_session": False,
                       **about.get("front", {})}
-        self.count = self.looks_to_wait = 0
+        self.count, self.late_after_look = 0, True
 
     def __enter__(self):
         return self
@@ -124,18 +124,22 @@ class StandIn(Transport):
         page = self.doc[page_index]
         listed = [{"id": self.doc.xref_get_key(xref, "NM")[1], "subject": self.doc.xref_get_key(xref, "Subj")[1]}
                   for xref, _, _ in page.annot_xrefs()]
-        self.looks_to_wait -= 1
-        while self.late and self.looks_to_wait <= 0:
-            self._draw(self.late.pop(0))
+        if self.late_after_look:
+            self._draw_late()
         return listed
+
+    def _draw_late(self):
+        while self.late:
+            self._draw(self.late.pop(0))
 
     def add_markups(self, payload):
         what = self._call("add_markups")
+        self._draw_late()
         if not isinstance(payload, list) or not payload:
             raise HostError(BARE)
         marks = [self._read(entry) for entry in payload]  # all or nothing: every entry is read before one is drawn
         if what in ("timeout late", "timeout later"):
-            self.late, self.looks_to_wait = marks, 1 if what == "timeout late" else 2
+            self.late, self.late_after_look = marks, what == "timeout late"
             raise HostTimeout("no answer in time")
         ids = [self._draw(mark) for mark in (marks[:len(marks) // 2] if what == "partial" else marks)]
         if what == "partial":
