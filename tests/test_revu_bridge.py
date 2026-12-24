@@ -624,7 +624,9 @@ class WriteTests(BridgeCase):
         host = self.host()
         real, host.add_markups = host.add_markups, lambda payload: [f"ID{i}" for i, _ in enumerate(real(payload))]
         plan = self.plan(self.reg, self.host())
-        self.assertEqual(self.states(write(plan, approve(plan, "F", "1"), host)), ["WRONG_ID"] * 3)
+        for _ in range(3):  # it does not settle itself by running again
+            self.assertEqual(self.states(write(plan, approve(plan, "F", "1"), host)), ["WRONG_ID"] * 3)
+        self.assertEqual(host.calls.count("add_markups"), 1)
         for name, what, person, kinds in (("lie", "lie", True, ["NOT_SAVED"]), ("person", "no", True, [])):
             with self.subTest(name=name):
                 self.copy = self.dir / f"{name}.pdf"

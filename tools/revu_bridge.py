@@ -456,6 +456,11 @@ def nameless(what):
     return state("WRONG_ID", None, f"no markup carries this operation id, but {what}; a person looks, it is not sent again")
 
 
+def other_id(answered, native_id):
+    return state("WRONG_ID", None, f"the host answered {answered}, the document has {native_id}; a person looks, and a fresh "
+                 "working copy starts again")
+
+
 def settle(transport, plan, journal, names, reason, seen, ids):
     """After a call, ask the document what is there. If it cannot be asked, the operations stay UNKNOWN.
 
@@ -469,11 +474,14 @@ def settle(transport, plan, journal, names, reason, seen, ids):
     missing = [name for name in names if not found[name]]
     strangers = sorted(set(now) - set(seen) - {native_id for listed in found.values() for native_id in listed})
     what = f"the host answered {', '.join(ids)}" if ids else f"{', '.join(strangers)} appeared without one" if strangers else None
-    if there:
-        journal.add("found", operations=there)
+    answered = dict(zip(names, ids or []))
+    other = {name: native_id for name, native_id in there.items() if answered.get(name, native_id) != native_id}
+    for event, group in (("found", {name: there[name] for name in there if name not in other}), ("other id", other)):
+        if group:
+            journal.add(event, operations=group)
     if missing:
         journal.add("without its id" if what else "not there", operations=dict.fromkeys(missing), reason=what or reason)
-    return {name: state("WRITTEN", there[name]) if name in there else twice(found[name]) if name not in missing
+    return {name: other_id(answered[name], there[name]) if name in other else state("WRITTEN", there[name]) if name in there else twice(found[name]) if name not in missing
             else nameless(what) if what else state("NOT_WRITTEN", None, reason) for name in names}
 
 
@@ -488,11 +496,7 @@ def send(transport, plan, journal, batch, seen):
     except Exception as exc:  # also a broken connection: the call may have taken effect
         fault = classify(exc)
         reason = f"{fault['about']}/{fault['kind']}: {fault['text']}"
-    states = settle(transport, plan, journal, names, reason, seen, ids)
-    for name, answered in zip(names, ids or []):
-        if states[name]["state"] == "WRITTEN" and states[name]["native_id"] != answered:
-            states[name] = state("WRONG_ID", None, f"the host answered {answered}, the document has {states[name]['native_id']}")
-    return states
+    return settle(transport, plan, journal, names, reason, seen, ids)
 
 
 def still_ours(plan, journal, target):
@@ -568,11 +572,13 @@ def write(plan, approval, transport, batch_size=BATCH):
                 states[name] = twice(there[name])
             elif there[name] and event == "found" and native_id != there[name][0]:
                 states[name] = state("WRONG_ID", None, f"it was {native_id} before, now it is {there[name][0]}")
+            elif there[name] and event == "other id":
+                states[name] = other_id("another id when it was drawn", there[name][0])
             elif there[name]:
                 states[name] = state("ALREADY_THERE", there[name][0])
                 if event != "found":
                     journal.add("found", operations={name: there[name][0]})
-            elif event == "found":
+            elif event in ("found", "other id"):
                 states[name] = state("LOST", None, "it was in the document before and is gone; a person decides, and a fresh "
                                      "working copy starts again")
             elif event == "without its id":

@@ -31,7 +31,7 @@ Before anything is sent, the bridge looks for the id in the document and in its 
 | `UNKNOWN` | sent, and the document could not be read. Nothing is sent until it can be |
 | `LOST` | it was there and is gone. A person decides; a fresh copy starts again |
 | `DUPLICATE` | two markups with one id. A person removes one |
-| `WRONG_ID` | another markup than the host named, or one that may be there without its operation id, also after a run that broke off. It is not sent again; a person looks |
+| `WRONG_ID` | another markup than the host named, or one that may be there without its operation id, also after a run that broke off. It is not sent again, and another run does not settle it; a person looks, and a fresh copy starts again |
 | `NOT_SENT` | an earlier one has to be settled first |
 
 A row that was measured, sent back and corrected is a new proposal with a new id. Its old markup has to go first: a person removes it from the copy, or the row is drawn into a fresh copy.
