@@ -12,9 +12,7 @@ import json
 import math
 from pathlib import Path
 
-from vector_readback import inspect_pdf
-
-EDGE = 0.01  # points; a border drawn exactly on the page edge is still visible
+from vector_readback import EDGE, inspect_pdf
 
 
 class TargetRefusal(ValueError):
@@ -72,8 +70,9 @@ def choose_line(report, start, end, tolerance_pt=1.0):
     if not isinstance(tolerance_pt, (int, float)) or isinstance(tolerance_pt, bool) or not math.isfinite(tolerance_pt) or not 0 < tolerance_pt <= 5:
         raise TargetRefusal("tolerance must be >0 and <=5 PDF points")
     visible, vectors = report.get("visible_rect"), report.get("vectors")
-    if not isinstance(visible, list) or len(visible) != 4 or not isinstance(vectors, list):
-        raise TargetRefusal("report has no visible page area or vector list")
+    if (not isinstance(visible, list) or len(visible) != 4 or not isinstance(vectors, list)
+            or not isinstance(report.get("hidden_lines"), int)):
+        raise TargetRefusal("report has no visible page area, no vector list or no word on hidden lines")
     a, b = _point(start), _point(end)
     if math.dist(a, b) < 1e-6:
         raise TargetRefusal("degenerate line anchor")
@@ -104,6 +103,8 @@ def choose_line(report, start, end, tolerance_pt=1.0):
     low, high = _point(visible[:2]), _point(visible[2:])
     if any(not (low[i] - EDGE <= end_point[i] <= high[i] + EDGE) for end_point in (p, q) for i in (0, 1)):
         raise TargetRefusal("line runs outside the visible page; a person cannot see all of it on the sheet")
+    if selected.get("hidden"):
+        raise TargetRefusal(f"the line {selected['hidden']}")
     canonical = sorted([list(p), list(q)])
     context = f'{sha}:{report["page_index"]}:{canonical}'
     geometry_hash = hashlib.sha256(context.encode("utf-8")).hexdigest()

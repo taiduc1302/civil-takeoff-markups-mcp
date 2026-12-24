@@ -92,7 +92,7 @@ class TargetVectorTests(unittest.TestCase):
             choose_line(wrong, (20, 20), (120, 20))
 
     def test_report_without_vectors_or_visible_area_is_refused(self):
-        for key in ("vectors", "visible_rect"):
+        for key in ("vectors", "visible_rect", "hidden_lines"):
             for value in (None, "missing"):
                 broken = dict(self.report)
                 broken.pop(key)
@@ -149,6 +149,82 @@ class TargetVectorTests(unittest.TestCase):
         with self.assertRaisesRegex(TargetRefusal, "outside the visible page"):
             choose_line(report, (140, -40), (140, 40))
         self.assertEqual(choose_line(report, (10, 40), (110, 40))["start"], [10., 40.])
+
+    def raw_sheet(self, content, keys=()):
+        """One page of 300 x 180 pt whose content is given as PDF operators; there y counts up."""
+        path = Path(self.tmp.name) / "raw.pdf"
+        doc = fitz.open()
+        page = doc.new_page(width=300, height=180)
+        mask = doc.get_new_xref()  # a form that paints the whole page black: as a soft mask it hides everything
+        doc.update_object(mask, "<</Type/XObject/Subtype/Form/BBox[0 0 300 180]/Group<</S/Transparency/CS/DeviceGray>>>>")
+        doc.update_stream(mask, b"0 g 0 0 300 180 re f")
+        stream = doc.get_new_xref()
+        doc.update_object(stream, "<<>>")
+        doc.update_stream(stream, content.encode())
+        page.set_contents(stream)
+        doc.xref_set_key(page.xref, "Resources",
+                         "<</Font<</F0<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/ExtGState<<"
+                         "/CLEAR<</CA 0>>/HALF<</CA 0.5>>/MASK<</SMask<</Type/Mask/S/Luminosity/G %d 0 R>>>>>>>>" % mask)
+        for key, value in keys:
+            doc.xref_set_key(page.xref, key, value)
+        doc.save(path)
+        doc.close()
+        return path
+
+    def test_line_that_does_not_show_in_full_is_refused(self):
+        """The same line in the file each time; only what a person sees of it differs."""
+        line = " 20 160 m 120 160 l S "
+        clipped, unknown, filled, blank = "is cut off", "cannot judge", "filled area", "does not show"
+        for name, content, reason in (
+                ("60 of 100 pt clipped away", "q 0 0 60 180 re W n" + line + "Q", clipped),
+                ("clipped away as a whole", "q 0 0 10 10 re W n" + line + "Q", clipped),
+                ("inner of two clips", "q 0 0 200 180 re W n q 60 0 200 180 re W n" + line + "Q Q", clipped),
+                ("outer of two clips", "q 0 0 60 180 re W n q 0 0 200 180 re W n" + line + "Q Q", clipped),
+                ("clip given as four lines", "q 0 0 m 60 0 l 60 180 l 0 180 l h W n" + line + "Q", clipped),
+                ("triangular clip", "q 0 0 m 130 0 l 0 360 l h W n" + line + "Q", unknown),
+                ("two rectangles as one clip", "q 0 0 60 180 re 70 0 90 180 re W n" + line + "Q", unknown),
+                ("clipped by letters", "q BT /F0 40 Tf 7 Tr 20 150 Td (HH) Tj ET" + line + "Q", unknown),
+                ("empty clip", "q 10 10 m W n" + line + "Q", unknown),
+                ("soft mask", "q /MASK gs" + line + "Q", unknown),
+                # PyMuPDF loses count of the clips after these two and lists the line as not clipped.
+                ("cut off, after an empty clip", "q 0 0 60 180 re W n q 10 10 m W n Q" + line + "Q", unknown),
+                ("cut off, after a soft mask", "q 0 0 60 180 re W n q /MASK gs 5 5 m 9 5 l S Q" + line + "Q", unknown),
+                ("never stroked", "20 160 m 120 160 l f", filled),
+                ("edge of a filled triangle", "20 160 m 120 160 l 120 100 l h f", filled),
+                ("white on white", "1 G" + line, blank),
+                ("transparent", "/CLEAR gs" + line, blank),
+                ("painted over", line + "1 g 10 150 120 20 re f", blank)):
+            with self.subTest(name):
+                report = inspect_pdf(self.raw_sheet(content))
+                self.assertIn("line", [v["type"] for v in report["vectors"]])
+                with self.assertRaisesRegex(TargetRefusal, reason):
+                    choose_line(report, (20, 20), (120, 20))
+
+    def test_line_that_shows_is_still_selected(self):
+        line = " 20 160 m 120 160 l S "
+        for name, content, keys in (
+                ("clip around all of it", "q 0 0 200 180 re W n" + line + "Q", ()),
+                ("clip given as four lines", "q 0 0 m 200 0 l 200 180 l 0 180 l h W n" + line + "Q", ()),
+                ("on the edge of the clip", "q 20 160 100 20 re W n" + line + "Q", ()),
+                ("after a clip that has ended", "q 0 0 60 180 re W n Q" + line, ()),
+                ("light grey hairline", "0.8 G 0 w" + line, ()),
+                ("dashed", "[6 3] 0 d" + line, ()),
+                ("dotted", "[1 3] 0 d" + line, ()),
+                ("half transparent", "/HALF gs" + line, ()),
+                ("filled and stroked", "20 160 m 120 160 l B", ()),
+                ("label on part of it", line + "1 g 55 150 30 20 re f", ()),
+                ("white on a dark area", "0.3 g 0 100 300 80 re f 1 G 2 w" + line, ()),
+                ("user unit of 2", " 10 170 m 60 170 l S ", [("UserUnit", "2"), ("MediaBox", "[0 0 150 180]")])):
+            with self.subTest(name):
+                selection = choose_line(inspect_pdf(self.raw_sheet(content, keys)), (20, 20), (120, 20))
+                self.assertEqual((selection["start"], selection["end"]), ([20., 20.], [120., 20.]))
+
+    def test_markup_saved_in_the_file_is_not_offered_as_a_line_of_the_sheet(self):
+        """S-M1 of the marked example; its own outline must not come back as evidence for it."""
+        marked = inspect_pdf(ROOT / "examples" / "synthetic_sheet_marked.pdf")
+        with self.assertRaisesRegex(TargetRefusal, "found 0"):
+            choose_line(marked, (238.35, 560), (654.47, 560))
+        self.assertEqual(choose_line(marked, (210, 560), (748.6, 560))["start"][1], 560)
 
     def test_preview_renders_png_and_never_saves_pdf(self):
         before = self.pdf.read_bytes()
