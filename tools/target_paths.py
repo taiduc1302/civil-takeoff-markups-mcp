@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -515,6 +516,19 @@ def _along(side, other):
     return abs(x * u + y * v) > 0.95 * math.hypot(x, y) * math.hypot(u, v)
 
 
+def _runs_past(index, place, within, belongs):
+    """Do lines come to the place and go on beyond it, within 18 degrees? belongs(number): does this line count?"""
+    arms, reach = [], max(1, 2 * within)
+    for number, step in index.at(place, within):
+        if belongs(number):
+            points, before = index.lines[number]["points"], index.before[number]
+            at = before[step] + _nearest(place, *points[step:step + 2])[1]
+            foot = along(points, at)[0]
+            arms += [(foot, along(points, end)[0]) for end in (at - reach, at + reach) if 0 <= end <= before[-1]]
+    return any(_along(p, q) and sum((p[1][i] - p[0][i]) * (q[1][i] - q[0][i]) for i in (0, 1)) < 0
+               for p, q in itertools.combinations(arms, 2))
+
+
 def _in_pieces(line, near, index, tolerance):
     """The lines at the points if others that touch each other come past all of them, though no single one does."""
     lines = index.lines
@@ -523,7 +537,9 @@ def _in_pieces(line, near, index, tolerance):
         return []
     group, sides = _groups(lines, index, without=line)
     groups = [{group[number] for number in there} for there in at_points]
-    past_all = set.intersection(*groups).union(*(pair for pair in sides if all(there & set(pair) for there in groups)))
+    past_all = set.intersection(*groups).union(*(
+        pair for pair in sides if all(there & set(pair) for there in groups)
+        and not any(_runs_past(index, point, tolerance, lambda number: group[number] in pair) for point in (near[0], near[-1]))))
     return [lines[number] for number in sorted(set.union(*at_points)) if group[number] in past_all]
 
 
@@ -560,6 +576,8 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     The lines of one way may have several styles, as in a main that changes its width at a lateral, and at one place it
     may go on from the side of a line of another style; see _groups. from and to: how far along the stretch. open: a line
     of the chosen style leaves it or comes back to it, and no given point between these two places tells which way is meant.
+    Two groups that only touch at the side are listed and leave nothing open where one of them runs past the chosen line:
+    a main and the property line pass both ends of a lateral, and the next lateral joins them.
     The rest of the chosen line itself, before and after the stretch, counts as another line. Where the stretch does not
     leave the box of a small symbol, there is no way of its own: a main that runs on behind a manhole touches its circle.
     """
@@ -597,15 +615,20 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     pairs = [pair for pair in sides if set(pair) <= set(touched) and (alone.isdisjoint(pair) or not alike.isdisjoint(pair))]
     ways = [(sorted(set().union(*(touched[key] for key in keys))),
              [at_point for at_point, passed in zip(given[1:-1], beside) if passed.isdisjoint(keys)],
-             [other for number, other in enumerate(rest) if group[number] in keys], not alike.isdisjoint(keys))
+             [other for number, other in enumerate(rest) if group[number] in keys], not alike.isdisjoint(keys), keys)
             for keys in [*((key,) for key in touched), *pairs]
             if not all(symbol for number, symbol in enumerate(small) if group[number] in keys)]
-    ways += [(sorted(at), given[1:-1], [stretch], True) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
+    ways += [(sorted(at), given[1:-1], [stretch], True, ()) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
     found = []
-    for at, decided, way, same_style in ways:
+
+    def runs_past(place, keys):
+        within = tolerance if place in (0, given[-1]) else JOIN
+        return _runs_past(there, along(stretch["points"], place)[0], within, lambda number: group[number] in keys)
+    for at, decided, way, same_style, keys in ways:
         apart = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not at_a_symbol(p, q)]
         if apart:
-            undecided = [(p, q) for p, q in apart if not any(p < point < q for point in decided)]
+            undecided = [(p, q) for p, q in apart if not any(p < point < q for point in decided)
+                         and not (len(keys) > 1 and (runs_past(p, keys) or runs_past(q, keys)))]
             found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided) and same_style, way))
     return found
 

@@ -310,6 +310,20 @@ class JoinTests(PathCase):
             loop = way(a, b, (200, 300), (150, 300), b, d)
             self.refused("not the only way", self.report("1.2 w" + loop + " 0.5 w" + circle(200)), [a, d])
 
+    def test_a_lateral_beside_others_that_end_on_the_same_line(self):
+        """From the main to the property line, 120 pt; back over the main, the next lateral and the property line it is 320 pt."""
+        a, b, laterals = (50, 200), (550, 200), [way((x, 200), (x, 320)) for x in (100, 200, 300)]
+        line = " 0.35 w" + way((20, 320), (580, 320))
+        for name, content in (("the main in one piece", way(a, b)), ("in pieces", "".join(way((x, 200), (y, 200)) for x, y in
+                                                                                        ((50, 100), (100, 200), (200, 300), (300, 550)))),
+                              ("the main ends there, with a second lead", way((200, 200), b) + way((200, 200), (180, 140))), ("a bend at the lateral", way((50, 150), (200, 200), b))):
+            for end in (320, 320.4):  # a little too long
+                with self.subTest(name, end=end):
+                    content_ = content + "".join([laterals[0], way((200, 200), (200, end)), laterals[2]]) + line
+                    found = choose_path(self.report("1.2 w" + content_), [(200, 200), (200, end)])
+                    self.assertAlmostEqual(found["length_pt"], end - 200, places=3)
+                    self.assertLessEqual(len(found["other_ways"]), 1)
+
     def test_what_leads_nowhere_else_is_no_other_way(self):
         """Laterals, a crossing, a line drawn over a part of the chosen one, and a second duct in the same trench."""
         a, b, j, k = (50, 200), (450, 200), (150, 200), (320, 200)
