@@ -731,6 +731,12 @@ class ViewTests(PathCase):
             "as in a profile: 'H 1:500   V 1:100'": (self.drawing(plan="H 1:500   V 1:100"), [PLAN, DETAIL], RUN),
             "as in a profile: 'SCALE 1:500 VERT. EXAG. 5:1'": (self.drawing(plan="SCALE 1:500 VERT. EXAG. 5:1"), [PLAN, DETAIL], RUN),
             "as in a profile: 'VERTICAL EXAGGERATION 5X'": (self.drawing(text(200, 350, "VERTICAL EXAGGERATION 5X")), [PLAN], RUN),
+            "as in a profile: 'SCALE 1:500/1:100'": (self.drawing(plan="SCALE 1:500/1:100"), [PLAN, DETAIL], RUN),
+            "as in a profile: 'SCALE 1:500/100'": (self.drawing(plan="SCALE 1:500/100"), [PLAN, DETAIL], RUN),
+            "as in a profile: 'H:1:500 V:1:100'": (self.drawing(plan="H:1:500 V:1:100"), [PLAN, DETAIL], RUN),
+            "prints another scale: 'DETAIL A/1:20'": (self.drawing(text(200, 350, "DETAIL A/1:20")), [PLAN, DETAIL], RUN),
+            "prints another scale: 'DETAIL A:1:20'": (self.drawing(text(200, 350, "DETAIL A:1:20")), [PLAN, DETAIL], RUN),
+            "cannot read: 'DETAIL 1:1:20'": (self.drawing(text(200, 350, "DETAIL 1:1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'DETAIL A 1:20'": (self.drawing(text(200, 350, "DETAIL A 1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'SLOPE DETAIL 1:20'": (self.drawing(text(200, 350, "SLOPE DETAIL 1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'SECTION A-A (1:10)'":
@@ -783,7 +789,11 @@ class ViewTests(PathCase):
         for words, expected in (("SCALE 1:500", [500]), ("H 1:500 V 1:100", [500, 100]), ("1:1,000", [1000]), ("1:1 000", [1000]),
                                 ("1 : 250 @ A1", [250]), ("1:1.5", [1.5]), ("1\"=20'", [240]), ("SCALE: 1/8\" = 1'-0\"", [96]),
                                 ("1 1/2\" = 1'-0\"", [8]), ("1 mm = 0.5 m", [500]), ("1 INCH = 40 FEET", [480]),
-                                ("STA 11:500", []), ("1:2:4 MIX", []), ("10:30", []), ("SCALE 1:0", [])):
+                                ("1:500/1:100", [500, 100]), ("SCALE 1:500/100", [500, 100]), ("1:1,000 / 200", [1000, 200]),
+                                ("H:1:500 V:1:100", [500, 100]), ("SCALE:1:20", [20]), ("DETAIL A/1:20", [20]),
+                                ("DETAIL A:1:20", [20]), ("DETAIL 3:1:20", [20]), ("DETAIL 3/1:20", [20]),
+                                ("1\"=40'/1\"=4'", [480, 48]), ("DETAIL A/1/2\"=1'-0\"", [24]), ("1:1:6 MORTAR", []),
+                                ("0.1:5", []), ("SCALE 1:500/A1", [500]), ("STA 11:500", []), ("1:2:4 MIX", []), ("10:30", []), ("SCALE 1:0", [])):
             with self.subTest(words):
                 self.assertEqual(printed_ratios(words), expected)
 

@@ -50,7 +50,7 @@ A length is given only if the whole line lies in exactly one view, that view pas
 
 - views of another file, no view, two views, or a line that leaves its view;
 - a scale that is not resolved or not verified, or a known length that comes out wrong;
-- `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile, a note about exaggeration, or a scale note that the tool cannot read;
+- `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile (also in the short form `1:500/100`), a note about exaggeration, or a scale note that the tool cannot read;
 - no scale printed at this view, and only other scales elsewhere on the sheet.
 
 `1:3` can also be a slope. A ratio below 1:50 is listed as "maybe a slope" and blocks nothing only if its text has a word such as slope, batter or taper and none such as detail, section or scale. Every other ratio, and every `1/2" = 1'-0"`, counts as a scale.

@@ -688,13 +688,16 @@ def _hint(report, asked, tolerance, part, frame, lines):
 
 # ---- scale and views ----
 
-RATIO = re.compile(r"(?<![\d:.,/])1\s*[:\u2236]\s*([1-9]\d{0,2}(?:[,. \u00a0]\d{3})+(?!\d)|\d+(?:\.\d+)?)(?![\d:])")
+NUMBER = r"(?:[1-9]\d{0,2}(?:[,. \u00a0]\d{3})+(?!\d)|\d+(?:\.\d+)?)(?![\d:])"
+RATIO = re.compile(r"(?<!\d)(?<!\d[.,])(?<!1:)1\s*[:\u2236]\s*(" + NUMBER  # 1:1:6 is a mix
+                   + r")((?:\s*/\s*(?!1\s*[:\u2236])" + NUMBER + ")*)")  # 1:500/100 is short for 1:500 and 1:100
 METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\s*m\b", re.I)
-FEET = re.compile(r"(?<![\d./])(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
+FEET = re.compile(r"(?<![\d.])(?<!\d/)(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
                   r"(\d+(?:\.\d+)?)\s*(?:['\u2019]|FT\b|FEET\b)", re.I)
 NO_SCALE = re.compile(r"\bN\.?[\s-]?T\.?[\s-]?S\b|\bNOT[\s-]+(?:DRAWN[\s-]+)?TO[\s-]+SCALE\b|\bNO[\s-]+SCALE\b|"
                       r"\bSCALE\s*[:=]?\s*(?:NONE|N/?A)\b", re.I)
 NUMBER_BY_SCALE = re.compile(r"\bSCALES?\b\D{0,12}[1-9]", re.I)  # a scale bar starts with 0
+LIKE_A_SCALE = re.compile(r"\d\s*:\s*1\s*:\s*\d|\d\s*(?:\"|\u201d|'')\s*=\s*\d")
 NO_SCALE_BEGINS = re.compile(r"\b(?:NO|NOT|NOT[\s-]+DRAWN|NOT[\s-]+(?:DRAWN[\s-]+)?TO)[\s-]*$", re.I)
 NO_SCALE_GOES_ON = re.compile(r"(?:DRAWN|TO|SCALE)\b", re.I)
 EXAGGERATED = re.compile(r"\bEXAG", re.I)  # the scale up is another one than the scale across
@@ -706,7 +709,7 @@ AXIS = re.compile(r"\b(?:H|V|HOR|HORIZ|HORIZONTAL|VER|VERT|VERTICAL)\b", re.I)
 def printed_ratios(text):
     """Every scale in a line of text as the number behind "1:"."""
     found = [float(re.sub(r"[,. \u00a0](?=\d{3})", "", number) if re.match(r"[1-9]\d*\D\d{3}", number) else number)
-             for number in RATIO.findall(text)]
+             for first, more in RATIO.findall(text) for number in [first, *re.findall(NUMBER, more)]]
     found += [float(ground) * (1000 if unit.lower() == "mm" else 100) / float(paper)
               for paper, unit, ground in METRIC.findall(text) if float(paper)]
     for whole, number, under, feet in FEET.findall(text):
@@ -748,7 +751,8 @@ def scale_notes(report):
         slope = ratios and max(ratios) < 50 and len(RATIO.findall(text)) == len(ratios) and SLOPE.search(rest) \
             and not DRAWING.search(rest) and not AXIS.search(rest)
         exaggerated = bool(EXAGGERATED.search(text))
-        unread = not ratios and not never and bool(NUMBER_BY_SCALE.search(text))
+        unread = not ratios and not never and bool(NUMBER_BY_SCALE.search(text)
+                                                   or DRAWING.search(text) and LIKE_A_SCALE.search(text))
         if ratios or never or unread or exaggerated:
             a, b = to_user_space(report, [line["bbox"][:2], line["bbox"][2:]])
             notes.append({"text": text, "box": [a[0], b[1], b[0], a[1]], "ratios": ratios, "not_to_scale": never,
