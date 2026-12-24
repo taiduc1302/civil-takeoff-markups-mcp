@@ -742,6 +742,45 @@ class SentBackTests(JobCase):
                     "--host-version", VERSION)
         self.assertEqual(self.statuses(), {"S-1": "MEASURED"})
 
+    def test_a_loop_that_was_sent_back_is_the_same_from_another_corner(self):
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("candidates", "--plan", self.plan(asked("F-1", near=None, printed={"kind": "schedule", "ref": "row 1", "value": 100})), code=1)
+        for start in (0, 1):
+            loop = [*SQUARE[start:], *SQUARE[:start], SQUARE[start]]
+            file = self.saved(("DUCT | F-1 | synthetic", loop, "100.00 m"))
+            text = self.run_it("adopt", "--saved", file, "--by", "agent", code=start)
+            self.assertEqual("still open  F-1: this is what was sent back, drawn another way" in text, bool(start), text)
+            self.run_it("dry-run")
+            self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=start)
+            self.run_it("look", "--plan-id", "F-1", "--by", "agent")
+            if not start:
+                self.run_it("send-back", "--plan-id", "F-1", "--by", "agent", "--reason", "that is the old fence", code=1)
+        text = self.run_it("report", code=1)
+        self.assertNotIn("| 33.01 | 100 m | F-1 |", text)
+        self.assertIn("sent back: that is the old fence; the geometry is still the one that was sent back", text)
+
+    def test_a_decision_on_another_line_does_not_settle_what_was_sent_back(self):
+        """The gas main was sent back on A, a person decided on the right line. The uncorrected plan leads to the main again on B."""
+        self.measured()
+        self.run_it("send-back", "--plan-id", "S-1", "--by", "agent", "--reason", "that is the gas main", code=1)
+        sheet = self.draw_sheet("b.pdf", title="REVISION B")
+        for near, source, code in ((OTHER, self.sheet, 1), (RUN, sheet, 1)):
+            if source is sheet:
+                self.run_it("revise", "--pdf", sheet, "--revision", "B", code=1)
+            self.run_it("candidates", "--plan", self.plan(asked(near=near)))
+            self.run_it("propose", "--by", "agent")
+            self.run_it("dry-run")
+            self.run_it("readback", "--saved", self.saved(("DUCT | S-1 | synthetic", near, "50.00 m"), source=source), "--by", "agent",
+                        "--host-version", VERSION)
+            self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+            if source is self.sheet:
+                review = {"reviewer": "Fictional Estimator", "decision_ref": "SYN-1", "decided_on": takeoff.now()[:10]}
+                job, register = takeoff.Job(self.job), self.register()
+                register["markups"][0] = add_event(register["markups"][0], "ESTIMATOR_REVIEWED", "agent", takeoff.now(), review=review)
+                job.keep(register)
+        text = self.run_it("report", code=code)
+        self.assertIn("- S-1: on revision A it was sent back: that is the gas main; this is still that line", text)
+
     def test_what_was_sent_back_is_not_forgotten_on_the_next_revision(self):
         """The same wrong line is proposed again from the uncorrected plan. Another line only gets a note."""
         self.measured()

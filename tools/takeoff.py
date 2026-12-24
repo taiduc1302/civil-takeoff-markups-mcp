@@ -32,7 +32,7 @@ import re
 import sys
 from pathlib import Path
 
-from markup_register import (WITH_QUANTITY, add_event, check, contradiction, drawn_quantity, fingerprint, part, points,
+from markup_register import (WITH_QUANTITY, add_event, check, contradiction, drawn_quantity, fingerprint, not_moved, part, points,
                              proposal_key, scale_problems, status_of, validate)
 from quantity_export import build_export, total_quantities, verify_export
 from reconcile_quantity_preview import TYPES, good_text
@@ -481,7 +481,9 @@ def take_in(job, wanted, by, after, plan):
             index, row = twins[0]
             register["markups"][index] = add_event(dict(copy.deepcopy(proposal), events=copy.deepcopy(row["events"])),
                                                    "AI_PROPOSED", by, at)
-            lines.append(f"proposed    {proposal['plan_id']}: another row than the one that was sent back")
+            lines.append(f"still open  {proposal['plan_id']}: this is what was sent back, drawn another way; a person has to confirm it"
+                         if not_moved(register["markups"][index]) else
+                         f"proposed    {proposal['plan_id']}: another row than the one that was sent back")
     if new:
         register, report = add_proposals(register, new, by, at)
         if report["conflicts"]:
