@@ -26,7 +26,7 @@ What you should see:
 To see the later steps, type in an invented version. Nothing in such a job is evidence:
 
 ```bash
-python tools/takeoff.py readback my-job --saved examples/synthetic_sheet_marked.pdf --by "Your Name" --host-version 0.0
+python tools/takeoff.py readback my-job --saved examples/synthetic_sheet_marked.pdf --by "Your Name" --host-version 0.0 # exits 1: five lines in no plan
 python tools/takeoff.py look my-job --plan-id S-M2 --by "Your Name"    # QA_CHECKED
 python tools/takeoff.py look my-job --plan-id S-M1 --by "Your Name"    # exits 1: 75.0 against 73.4, a person decides
 python tools/takeoff.py report my-job                                  # exits 1, still no total
