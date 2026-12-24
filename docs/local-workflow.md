@@ -39,7 +39,7 @@ A person decides what is measured. The plan is a JSON file; [examples/takeoff_pl
 | Field | Content |
 |---|---|
 | `scope` | Optional: `decided_by` and `reference`. Taken as typed |
-| `views` | Every view with its scale: `viewport`, `source_sha256`, `page_index`, `box`, `resolved`, `verified`, as in the [register](markup-register-v2.md). `source_sha256` is the PDF on which the scale was read and tested; `start` and `revise` print it. Without a tested scale nothing is proposed |
+| `views` | Every view with its scale: `viewport`, `source_sha256`, `page_index`, `box`, `resolved`, `verified`, as in the [register](markup-register-v2.md). `source_sha256` is the PDF on which the scale was read and tested; `start` and `revise` print it. After `revise`, renew every view or take it out: one that still names the old file stops every length and area |
 | `rows` | One for each measurement: `plan_id`, `subject` (`SCOPE \| plan_id \| description`), `measurement_type`, `page_index` from zero, `do_not_sum`; optional `bid_item_id`, `station`, `note` |
 | `near` | For a length: points on the drawn line, at least its start and its end. The tool finds the line or refuses. `part: true` takes a stretch of a longer line; `tolerance_pt` is 1 if it is not given |
 | `points` | Instead of `near`, the shape itself, for an area or a line that is not on the drawing. Nothing compares it with the drawing |

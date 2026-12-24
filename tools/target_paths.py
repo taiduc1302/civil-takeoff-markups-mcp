@@ -854,11 +854,17 @@ def preview_length(report, selection, views):
     """
     _unchanged(selection, report)
     mine = [view for view in check_views(views) if view["source_sha256"] == report["source_sha256"]]
+    named = [(view["page_index"], view["viewport"].strip().casefold()) for view in mine]
+    old = [view["viewport"] for view in views if view not in mine
+           and (view["page_index"], view["viewport"].strip().casefold()) not in named]
     page_views = [view for view in mine if view["page_index"] == report["page_index"]]
     path, blocked, notes = selection["points"], [], []
     if not mine:
         blocked.append("the views belong to another file; read the scale on this one, test it on a known length, and give "
                        f"views with source_sha256 {report['source_sha256']}")
+    elif old:  # one of them may still lie under this line, or inside this area
+        blocked.append(f"the views {', '.join(old)} belong to another file, so it is not known what lies there now; read and test "
+                       "their scale on this one too, or take them out if it has no such view")
 
     def under(points):
         return [view for view in page_views if any(_crosses(view["box"], a, b) for a, b in _segments(points))]

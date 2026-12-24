@@ -527,6 +527,16 @@ class NotQuietlyTests(JobCase):
         self.assertIn("R-1: the plan does not lead to it now: " + words, text)
         self.assertNotIn("| 02.01 |", text)
 
+    def test_detail_that_was_not_renewed_after_a_revision(self):
+        """The area goes around the detail. Its view still has the hash of revision A."""
+        detail = {"viewport": "detail", "page_index": 0, "box": [540, 140, 600, 200], "source_sha256": takeoff.sha256(self.sheet),
+                  "resolved": {"ratio": 50, "read_from": "under the detail"},
+                  "verified": {"basis": "printed size", "known_m": 0.882, "points": [[545, 150], [595, 150]]}}
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("revise", "--pdf", self.draw_sheet("b.pdf", title="REVISION B"), "--revision", "B", code=1)
+        text = self.run_it("candidates", "--plan", self.plan(area(), views=[VIEW, detail]), code=1)
+        self.assertRegex(text, "NO_SCALE +R-1: no number\n +the views detail belong to another file")
+
     def test_plan_that_is_ambiguous_now(self):
         self.measured()
         self.run_it("look", "--plan-id", "S-1", "--by", "agent")

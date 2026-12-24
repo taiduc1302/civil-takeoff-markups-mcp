@@ -888,6 +888,15 @@ class ViewTests(PathCase):
         both = preview_length(new, choose_path(new, RUN), views + of(new, [PLAN]))
         self.assertAlmostEqual(both["length_m"], 30, places=3)
 
+    def test_view_that_was_not_renewed_with_the_others_blocks(self):
+        """The plan has the hash of this file, the detail that of the one before. Nobody knows what lies under its box now."""
+        report, old = self.drawing(detail="DETAIL"), [dict(DETAIL, source_sha256="a" * 64)]
+        found = preview_length(report, choose_path(report, RUN), of(report, [PLAN]) + old)
+        self.assertIsNone(found["length_m"])
+        self.assertIn("the views detail A belong to another file", found["blocked"][0])
+        both = preview_length(report, choose_path(report, RUN), of(report, [PLAN, changed(DETAIL, viewport="DETAIL A")]) + old)
+        self.assertAlmostEqual(both["length_m"], 30, places=3)
+
     def test_unusable_views_are_refused(self):
         report = self.drawing()
         chosen = choose_path(report, RUN)

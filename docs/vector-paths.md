@@ -48,7 +48,7 @@ One sheet can carry a plan at 1:500, a detail at 1:50 and a profile with two sca
 
 A length is given only if the whole line lies in exactly one view, that view passes the scale test of the register, and nothing printed speaks against it. Otherwise `length_m` is `null` and `blocked` has every reason:
 
-- views of another file, no view, two views, or a line that leaves its view;
+- views of another file, also only one of them, unless the list has a view of that name and page for this file too: a detail that nobody renewed may still lie there. Then no view, two views, or a line that leaves its view;
 - a scale that is not resolved or not verified, or a known length that comes out wrong;
 - `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile (also in a short form such as `1:500/100`, `1:500 & 100` or `1"=40'/4'`), a ratio that is said to be the one across or the one up (`1:500H/100V`, `HORIZ. 1:500`), a note about exaggeration, or a scale note that the tool cannot read;
 - no scale printed at this view, and only other scales elsewhere on the sheet.
