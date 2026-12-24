@@ -72,7 +72,7 @@ python tools/revu_bridge.py readback plan.json register.json --saved copy.pdf --
 
 If an agent sends the payload over its own connection, that is a write as well: run `approve` first, and give the approval to `readback` with `--created-by MCP --approval approval.json`. The file that is read has to be the approved copy. Somebody has to say who drew the markups, `GUI` or `MCP`; nothing is assumed, and nothing checks the answer.
 
-A markup is found by the operation id in its subject. Without one it is found by the plan id, if exactly one measurement in the file carries it and its subject is the planned one. A line drawn by hand may be up to 1 pt off the proposal, with any number of extra clicks, as long as it goes the same way from end to end; the register then holds the points that were drawn. Measurements in the file that nobody planned are listed, and the command ends with exit code 1.
+A markup is found by the operation id in its subject. Without one it is found by the plan id, if exactly one measurement in the file carries it and its subject is the planned one. A line drawn by hand may be up to 1 pt off the proposal, with any number of extra clicks, as long as it goes the same way from end to end; the register then holds the points that were drawn. Measurements in the file that nobody planned are listed, and the command ends with exit code 1. What an earlier batch measured in the same copy is not listed again. If it is another one now, its row is named as open; the row itself keeps its old number until somebody sends it back.
 
 ## What may be claimed
 

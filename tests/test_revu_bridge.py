@@ -1044,6 +1044,32 @@ class CommandTests(BridgeCase):
         code, text = self.call(*common, "--created-by", "GUI", "--receipt", receipt, "--out", out)
         self.assertEqual((code, json.loads(text)["measured"]), (0, ["HAND0"]))
 
+    def test_second_batch_in_the_same_copy(self):
+        first, line = by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"), [[100, 400], [383.4646, 400]]
+        second = by_hand("DUCT | S-M2 | synthetic run", line, "50.00 m")
+        register, plan = self.file("register.json", self.register(self.row(), self.row("S-M2", pts=line))), self.file("plan.json")
+        common = ["--pdf", self.source, "--revision", "A", "--target", self.copy, "--out"]
+        read = ["--by", "agent", "--host-version", "21.10", "--created-by", "GUI", "--receipt"]
+        self.assertEqual(self.call("payload", register, *common, plan, "--markup", "NEW-S-M1")[0], 0)
+        saved, after = self.draw(first, start=self.copy), self.file("register-2.json")
+        self.assertEqual(self.call("readback", plan, register, "--saved", saved, *read, self.file("r.json"), "--out", after)[0], 0)
+        shutil.copy(saved, self.copy)
+        plan = self.file("plan-2.json")
+        self.assertEqual(self.call("payload", after, *common, plan)[0], 0)
+        stretched = by_hand("DUCT | S-M1 | synthetic run", [[100, 200], [666.9291, 200]], "100.00 m")
+        nobody = by_hand("DUCT | S-M9 | extra", [[100, 450], [300, 450]], "35.28 m")
+        for number, (marks, code, still_open, extra) in enumerate((
+                ([first, second], 0, [], []), ([stretched, second], 1, ["HAND0"], []), ([first, second, nobody], 1, [], ["HAND2"]),
+                ([first.replace("<<", "<< /NM (HAND0) /F 2", 1), second], 1, ["HAND0"], []))):
+            with self.subTest(number=number):
+                found, text = self.call("readback", plan, after, "--saved", self.draw(*marks, start=self.source), *read,
+                                        self.file(f"r-{number}.json"), "--out", self.file(f"out-{number}.json"))
+                report = json.loads(text)
+                self.assertEqual((found, report["measured"], [item["markup_id"] for item in report["open"]],
+                                  [mark["native_id"] for mark in report["measurements_not_in_the_plan"]]), (code, ["HAND1"], still_open, extra))
+                if marks[0] is stretched:
+                    self.assertIn("50.0 m, the saved file now has 100.0 m", report["open"][0]["why"])
+
     def test_refusals_end_with_exit_2_and_leave_nothing(self):
         register = self.file("register.json", self.register(self.row()))
         args = [register, "--pdf", self.source, "--revision", "B", "--target", self.copy]

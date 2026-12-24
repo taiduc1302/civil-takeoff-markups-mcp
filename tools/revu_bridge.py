@@ -34,10 +34,10 @@ from pathlib import Path
 from bridge_host import (AUTHOR, SHAPES, VERSION, Refused, asked, capability_refusals, classify, count_route, describe,
                          document_refusals, file_hash, problem, scale_refusals)
 from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, WITH_QUANTITY, add_event, differs, digest, drawn_quantity, drawn_twice,
-                             fingerprint, moment, part, points, proposal_key, scale_problems, status_of, two_ratios,
+                             fingerprint, moment, part, points, proposal_key, same_path, scale_problems, status_of, two_ratios,
                              typed_again, validate)
 from reconcile_quantity_preview import good_text, not_summed
-from saved_markups import path_length, read_saved, ring_area
+from saved_markups import UNSEEN, path_length, read_saved, ring_area
 from validate_candidates import parse_path
 from validate_evidence_register import load_json, utf8_output
 
@@ -45,6 +45,7 @@ OPERATION = re.compile(r"\s*\|\s*(OP-[0-9A-F]{12})\s*\Z")
 NO_ID = "no id: "
 BATCH = 50  # markups in one call; batches of about a hundred were safe with the real connector
 DONE = ("WRITTEN", "ALREADY_THERE")
+LISTED = ("native_id", "subject", "page_index", "measurement_type", "unit", "quantity", "points", "problems")
 SAME_PLACE = ("plan_id", "page_index", "measurement_type", "do_not_sum")
 
 
@@ -799,7 +800,7 @@ def read_back(plan, saved_pdf, written=None, host=None, approval=None):
             "route": "bridge" if written else "by hand", "stand_in": stand_in, "host": plan["host"] if written else host,
             "host_authenticated": False, "approval": written["approval"] if written else approval,
             "source_sha256": plan["source_sha256"], "source_revision": plan["source_revision"], "saved_pdf_sha256": report["file_sha256"], "operations": results,
-            "measurements_not_in_the_plan": [{"native_id": mark["native_id"], "subject": mark["subject"]} for mark in marks
+            "measurements_not_in_the_plan": [{key: mark[key] for key in LISTED} for mark in marks
                                              if mark["looks_measured"] and id(mark) not in used],
             "warning": "SIMULATED: no program measured this" if stand_in else "NOT APPROVED / NOT FOR BID"}
 
@@ -851,6 +852,23 @@ def record(register, receipt, by, at=None):
     if errors:
         raise Refused([problem("register", "MALFORMED", text) for text in dict.fromkeys(errors)])
     return register, list(recorded.values()), still_open
+
+
+def beside_the_plan(register, receipt):
+    """(measurements that no row knows, [{markup_id, why}] of the rows measured before that the file shows differently now)."""
+    before, unknown, changed = {row["markup_id"]: row for row in register["markups"] if status_of(row) in WITH_QUANTITY}, [], []
+    for mark in receipt["measurements_not_in_the_plan"]:
+        row = before.get(mark["native_id"])
+        if row is None:
+            unknown.append(mark)
+        elif len(mark["problems"]) > (mark["measurement_type"] in UNSEEN) or any(  # the reader objects to each of these once
+                mark[key] != value for key, value in (("quantity", row.get("computed_quantity")), *((key, row[key]) for key in (
+                    "subject", "page_index", "measurement_type", "unit")))) \
+                or not same_path(mark["points"], points(part(row, "geometry")), SAME_POINT):
+            changed.append({"markup_id": row["markup_id"], "why": "; ".join([
+                f"changed since it was measured: the register has {row.get('computed_quantity')} {row['unit']}, the saved file now has "
+                f"{mark['quantity']} {mark['unit']}, or it is another path, page or subject", *mark["problems"]])})
+    return unknown, changed
 
 
 # --- command line -----------------------------------------------------------------------------------------------
@@ -942,10 +960,12 @@ def run(args):
     receipt = read_back(plan, args.saved, load_json(args.written) if args.written else None,
                         {"host": f"as typed in by {args.by}", "host_version": args.host_version, "created_by": args.created_by},
                         load_json(args.approval) if args.approval else None)
-    register, recorded, still_open = record(load_json(args.register), receipt, args.by)
+    before = load_json(args.register)
+    register, recorded, still_open = record(before, receipt, args.by)
     save_new(args.receipt, receipt)
     save_new(args.out, register)
-    extra = receipt["measurements_not_in_the_plan"]
+    extra, changed = beside_the_plan(before, receipt)
+    still_open += changed
     return {"result": receipt["result"], "stand_in": receipt["stand_in"], "measured": recorded, "open": still_open,
             "measurements_not_in_the_plan": extra, "warning": receipt["warning"]}, 1 if still_open or extra else 0
 
