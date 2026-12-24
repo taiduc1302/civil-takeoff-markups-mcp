@@ -723,13 +723,16 @@ def _hint(report, asked, tolerance, part, frame, lines):
 # ---- scale and views ----
 
 NUMBER = r"(?:[1-9]\d{0,2}(?:[,. \u00a0]\d{3})+(?!\d)|\d+(?:\.\d+)?)(?![\d:])"
-AND = r"\s*(?:[/\\&+|]|\bAND\b)\s*"  # 1:500/100 is short for 1:500 and 1:100, and 1"=40'/4' for 1"=40' and 1"=4'
+AND = r"\s*(?:[/\\&+|]|\bAND\b)\s*"  # 1:500/100 is short for 1:500 and 1:100, and 1"=40'/4 for 1"=40' and 1"=4'
+MONTH = r"(?:JAN(?:UARY)?|FEB(?:RUARY)?|MAR(?:CH)?|APR(?:IL)?|MAY|JUNE?|JULY?|AUG(?:UST)?|SEPT?(?:EMBER)?|OCT(?:OBER)?|NOV(?:EMBER)?|DEC(?:EMBER)?)"
+# What ends such a bare number: no date, no 3 OF 5, and not the beginning of a scale of its own, 1/2" = 1' or 1 cm = 1 m.
+BARE = r"(?![\d:]|[.-]\d|/\d+/\d|\s*OF\b|[\s.-]*" + MONTH + r"(?![A-Z])|(?:\s+\d+)?(?:\s*/\s*\d+)?\s*(?:\"|\u201d|''|IN\b|INCH\b|[MC]M\b|=))"
 RATIO = re.compile(r"(?<!\d)(?<!\d[.,])(?<!1:)1\s*[:\u2236]\s*(" + NUMBER  # 1:1:6 is a mix
-                   + ")((?:" + AND + r"(?!1\s*[:\u2236])" + NUMBER + r"(?![.-]\d|/\d+/\d|\s*OF\b))*)", re.I)  # no date, no 3 OF 5
-METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\s*m\b((?:" + AND + r"\d+(?:\.\d+)?\s*m\b)*)", re.I)
+                   + ")((?:" + AND + r"(?!1\s*[:\u2236])" + NUMBER + BARE + ")*)", re.I)
+METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\s*m\b((?:" + AND + r"\d+(?:\.\d+)?(?:\s*m\b|" + BARE + "))*)", re.I)
 FOOT = r"\s*(?:['\u2019](?!')|FT\b|FEET\b)(?:\s*-?\s*\d+\s*(?:\"|\u201d|''))?"  # 4' and 4'-0"
 FEET = re.compile(r"(?<![\d.])(?<!\d/)(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
-                  r"(\d+(?:\.\d+)?)" + FOOT + "((?:" + AND + r"\d+(?:\.\d+)?" + FOOT + ")*)", re.I)
+                  r"(\d+(?:\.\d+)?)" + FOOT + "((?:" + AND + r"\d+(?:\.\d+)?(?:" + FOOT + "|" + BARE + "))*)", re.I)
 AXIS = r"HZ|HOR|HORZ|HORIZ|HORIZONTAL(?:LY)?|VER|VERT|VERTICAL(?:LY)?"
 # Between a scale and the word for its direction: a paper size, another number, the word SCALE.
 BETWEEN = r"(?:\W|\d|(?<=\d)X(?=\W*\d)|\b(?:SCALES?|ON|AT|IN|FOR|WHEN|PLOT(?:TED)?|PRINT(?:ED)?|PAPER|SHEET|SIZE|FULL|HALF|ISO|ANSI|ARCH|[A-E]\d?)\b)*"
@@ -759,19 +762,32 @@ BESIDE_A_SLOPE = re.compile(r"\b(?:SLOPES?|BATTERS?|TAPERS?)\W*1\s*[:\u2236]|1\s
 DRAWING = re.compile(r"\b(?:SCALES?|DETAILS?|SECTIONS?|PLANS?|PROFILES?|ELEVATIONS?|VIEWS?|INSETS?)\b", re.I)
 
 
+def _second(first, number):
+    """Can a bare number behind a scale be a second one? A year, a sheet number 101 or a version cannot.
+
+    Nobody draws a hundred times higher than wide, and scales are round: 100, 25, 125, or in feet 48, 96, 192.
+    """
+    digits = f"{number:.6f}".replace(".", "").strip("0")
+    return first <= 100 * number <= 10000 * first and (len(digits) <= 2 or digits == "125" or number < 1000 and number % 12 == 0)
+
+
 def printed_ratios(text):
     """Every scale in a line of text as the number behind "1:"."""
     def plain(number):
         return float(re.sub(r"[,. \u00a0](?=\d{3})", "", number) if re.match(r"[1-9]\d*\D\d{3}", number) else number)
     found = []
-    for first, more in RATIO.findall(text):  # nobody draws a hundred times higher than wide: the 2 in 1:500/2 is no scale
-        found += [plain(first), *(second for second in map(plain, re.findall(NUMBER, more))
-                                  if plain(first) <= 100 * second <= 10000 * plain(first))]
+
+
+    def with_unit(first, more, unit):
+        return [first, *(number for number, has_unit in re.findall(rf"(\d+(?:\.\d+)?)({unit})?", more, re.I)
+                         if has_unit or _second(float(first), float(number)))]
+    for first, more in RATIO.findall(text):
+        found += [plain(first), *(second for second in map(plain, re.findall(NUMBER, more)) if _second(plain(first), second))]
     found += [float(ground) * (1000 if unit.lower() == "mm" else 100) / float(paper)
-              for paper, unit, first, more in METRIC.findall(text) if float(paper) for ground in (first, *re.findall(r"[\d.]+", more))]
+              for paper, unit, first, more in METRIC.findall(text) if float(paper) for ground in with_unit(first, more, r"\s*m\b")]
     for whole, number, under, first, more in FEET.findall(text):
         inches = float(whole or 0) + float(number) / float(under or 1) if float(under or 1) else 0
-        found += [float(feet) * 12 / inches for feet in (first, *re.findall(rf"(\d+(?:\.\d+)?){FOOT}", more, re.I))] if inches else []
+        found += [float(feet) * 12 / inches for feet in with_unit(first, more, FOOT)] if inches else []
     return [ratio for ratio in found if ratio > 0]
 
 
@@ -780,8 +796,8 @@ def _one_direction(text):
     ratios, text = printed_ratios(text), BOTH_AXES.sub("  ", text)
     if not ratios:
         return bool(AXIS_LABEL.search(text))
-    if RATIO.search(text):  # nobody draws a hundred times higher than wide, so the 2 in 1:500 VER 2 is a version
-        text = VERSION.sub(lambda match: match[0] if ratios[0] <= 100 * float(match[1]) else "  ", text)
+    if RATIO.search(text):
+        text = VERSION.sub(lambda match: match[0] if _second(ratios[0], float(match[1])) else "  ", text)
     found = [match for pattern in (RATIO, METRIC, FEET) for match in pattern.finditer(text)]
     return len(ratios) == 1 and (bool(AXIS_NAMED.search(text)) or any(
         AXIS_BEHIND.match(text, match.end()) or AXIS_BEFORE.search(text[:match.start()]) for match in found))

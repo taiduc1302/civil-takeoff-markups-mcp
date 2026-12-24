@@ -867,7 +867,7 @@ class ViewTests(PathCase):
         """Sloping line in a view that was tested along the stations only. Each note has one scale across and one up."""
         for note in ("1:500H/100V", "1:500 (H) / 100 (V)", "1:500 / V 100", "1:500 & 100", "1:500 AND 100", "1:500 HORIZ. 100 VERT.",
                      "1:500 HORIZONTAL", "H 1:500, V AS NOTED", "HORIZONTAL SCALE 1:500", "HOR. 1:500", "1 cm = 5 m H",
-                     "1 cm = 5 m / 1 m", "1:500 @ A1 HORIZONTAL", "1:500 @ A1 (H)", "1:500 @A1 HORIZ., VERT. AS NOTED", "1:500 HORIZONTALLY",
+                     "1 cm = 5 m / 1 m", "1 cm = 5 m / 1", "1:500 @ A1 HORIZONTAL", "1:500 @ A1 (H)", "1:500 @A1 HORIZ., VERT. AS NOTED", "1:500 HORIZONTALLY",
                      "HORIZONTAL SCALE (A1) 1:500", "HORIZONTAL SCALE A1 1:500", "H @ A1 1:500", "1:500, 100 VERT", "1:500 - 100 (V)",
                      "1:500; 100 V", "1:500 24x36 HORIZ", "1:500 STATIONS (HORIZ.)", "1:500 HORIZ. & VERT. AS NOTED", "1:500 H & V 100",
                      "HORIZ. & VERT. 100, 1:500"):
@@ -879,6 +879,7 @@ class ViewTests(PathCase):
         view = changed(PLAN, resolved={"ratio": 480, "read_from": "title under the view"}, verified=dict(PLAN["verified"], known_m=19.2))
         for note, expected in (("1\"=40'", 28.8), ("1\"=40'/4'", None), ("1\"=40'H/4'V", None), ("1\"=40'-0\" & 4'-0\"", None),
                                ("1 INCH = 40 FEET HORIZ", None), ("1\"=40' (A1) HORIZ", None), ("1\"=40' HORIZ & VERT 4'", None),
+                               ("1\"=40'/4", None), ("1\"=40' / 4 VERT", None), ("1\"=40'/5.0", None), ("1\"=40' | 101", 28.8),
                                ("HORIZ & VERT 1\"=40'", 28.8), ("1\"=40' H&V", 28.8)):
             with self.subTest(note):
                 found = self.length(self.drawing(plan="SCALE " + note), [view, DETAIL])["length_m"]
@@ -953,7 +954,12 @@ class ViewTests(PathCase):
                                 ("DETAIL A:1:20", [20]), ("DETAIL 3:1:20", [20]), ("DETAIL 3/1:20", [20]),
                                 ("1\"=40'/1\"=4'", [480, 48]), ("DETAIL A/1/2\"=1'-0\"", [24]), ("1:1:6 MORTAR", []),
                                 ("SCALE 1:500/24.12.2026", [500]), ("SCALE 1:500 / 2026-12-24", [500]), ("1:500/24/12/2026", [500]),
-                                ("SCALE 1:500 / 3 OF 5", [500]), ("SCALE 1:500/2", [500]), ("1:100/2", [100, 2]), ("1:1000/50", [1000, 50]),
+                                ("SCALE 1:500 / 3 OF 5", [500]),
+                                ("SCALE 1:500 | 2026", [500]), ("1:500 | 24 DEC 2026", [500]), ("1:500/24-DEC-26", [500]),
+                                ("SCALE 1:500 | 101", [500]), ("1:500 | 100", [500, 100]), ("1:200/2000", [200, 2000]),
+                                ("1:500/125", [500, 125]), ("1:960/192", [960, 192]), ("1\"=40'/4/24/2026", [480]),
+                                ("1\"=40' / 24.12.2026", [480]), ("1\"=40' / 3 OF 5", [480]), ("1\"=40'/1/2\"=1'", [480, 24]),
+                                ("1\"=40' / 1 1/2\"=1'", [480, 8]), ("1 cm = 5 m / 1 cm = 1 m", [500, 100]), ("1 cm = 5 m/1", [500, 100]), ("SCALE 1:500/2", [500]), ("1:100/2", [100, 2]), ("1:1000/50", [1000, 50]),
                                 ("0.1:5", []), ("SCALE 1:500/A1", [500]), ("STA 11:500", []), ("1:2:4 MIX", []), ("10:30", []), ("SCALE 1:0", [])):
             with self.subTest(words):
                 self.assertEqual(printed_ratios(words), expected)
