@@ -111,3 +111,4 @@ Limits that this tool adds to those of the others:
 - An area with another view inside its outline is refused; draw the outline around that view. A detail that is not listed under `views` is not noticed.
 - A text in the plan that looks like a path of a computer stops only the last step, `report`. Write file names alone.
 - If `start` is broken off, remove the folder and begin again. If the newest register is deleted, put it back before the next step.
+- A `readback-N.json` that was removed is noticed by the gap in the numbers or by its pictures, and then no total appears until it is back. If it was the last one and its pictures are gone too, or another file was read since and took its number, what it said is forgotten.

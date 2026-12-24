@@ -149,6 +149,13 @@ class Job:
         return [(name, data) for name, data in found
                 if (data["source_sha256"], data["source_revision"]) == (self.source["sha256"], self.source["revision"])]
 
+    def lost_readings(self):
+        """Names of readback files that were there for this revision, or were never finished. Nobody knows what they said."""
+        files, own = numbered(self.folder, "readback"), {name for name, _ in self.readings()}
+        last, before = files[-1][0] if files else 0, max((number for number, path in files if path.name not in own), default=0)
+        last += any(self.folder.glob(f"saved-{last + 1}-*.png"))
+        return [f"readback-{number}.json" for number in range(before + 1, last + 1) if number not in dict(files)]
+
     def record_of(self, kind):
         """The newest file of this kind if it belongs to the revision in force, or None."""
         path = latest(self.folder, kind)
@@ -568,6 +575,8 @@ def open_readings(job):
         for name, row in rows.items():
             if status_of(row) in WITH_QUANTITY and name not in against and row["markup_id"] not in read[-1][1]["ids"]:
                 notes.append((row["plan_id"], f"{NOTE}it is not in the file that was read last. If somebody deleted it, send it back"))
+    notes += [(None, f"{name} is not in the folder, so nobody knows what it said. Put it back; if it was the last one, reading "
+               "that saved file again does it too") for name in job.lost_readings()]
     known = {data["receipt"]["saved_pdf_sha256"] for _, data in read}
     for row in rows.values():
         digest = part(row, "native_readback").get("saved_pdf_sha256")

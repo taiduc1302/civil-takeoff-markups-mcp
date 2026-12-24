@@ -459,6 +459,27 @@ class NotQuietlyTests(JobCase):
         (self.job / "readback-1.json").unlink()
         self.assertIn("the readback file that its number comes from is gone", self.run_it("report", code=1))
 
+    def test_readback_that_is_missing_in_the_row_of_numbers(self):
+        """No number comes from it, but it said something that was open."""
+        one, more = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-9 | synthetic", OTHER, "50.00 m")
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        self.read(one, more, name="second.pdf", code=1)
+        path = self.job / "readback-2.json"
+        content = path.read_bytes()
+        path.unlink()  # the last one: only its pictures are left
+        text = self.run_it("report", code=1)
+        self.assertIn("readback-2.json is not in the folder", text)
+        self.assertNotIn("| 33.01 |", text)
+        path.write_bytes(content)
+        self.read(one, name="third.pdf")
+        path.unlink()  # a gap
+        text = self.run_it("report", code=1)
+        self.assertIn("readback-2.json is not in the folder", text)
+        self.assertNotIn("| 33.01 |", text)
+        self.run_it("revise", "--pdf", self.draw_sheet("b.pdf", lines=(OTHER,)), "--revision", "B", code=1)
+        self.assertNotIn("readback-2.json", self.run_it("report", code=1))  # it was about the old revision
+
     def test_plan_that_was_changed_in_the_folder(self):
         self.proposed(asked(), asked("V-1", "VAULT", measurement_type="Count", near=None), code=1)
         path = self.job / "plan-1.json"
