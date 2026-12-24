@@ -572,6 +572,16 @@ class NotQuietlyTests(JobCase):
         self.assertIn("the plan does not lead to it now: the plan gives no points", text)
         self.assertNotIn("| 33.01 |", text)
 
+    def test_printed_number_that_was_taken_out_of_the_plan_is_a_note(self):
+        """The row still rests on it. A row that never had one, and got its evidence with look, is no news."""
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        words = "S-1: note: the plan gives no printed number any more, and the row still rests on 50"
+        self.assertNotIn(words, self.run_it("exceptions"))
+        self.run_it("candidates", "--plan", self.plan(asked(printed=None)))
+        self.assertIn(words, self.run_it("exceptions"))
+        self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
+
     def test_small_quantity_does_not_look_like_zero(self):
         self.assertEqual([takeoff.amount(value, "m") for value in (0.004, 0.5, 1, 73.398, None)],
                          ["0.004 m", "0.5 m", "1.00 m", "73.40 m", "no number"])

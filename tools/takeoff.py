@@ -821,7 +821,9 @@ def overview(job, dropped=()):
             rows.append({"plan_id": asked["plan_id"], "what": asked["subject"], "status": None, "number": "none", "verified": False})
             problems += [(asked["plan_id"], text) for text in reasons]
     wanted = {plan_name(asked): asked for asked in plan["rows"]}
-    before = {plan_name(asked): asked["plan_id"] for _, older in numbered(job.folder, "plan") for asked in load_plan(older)["rows"]}
+    earlier_rows = [asked for _, older in numbered(job.folder, "plan") for asked in load_plan(older)["rows"]]
+    before = {plan_name(asked): asked["plan_id"] for asked in earlier_rows}
+    had_number = {plan_name(asked) for asked in earlier_rows if asked.get("printed") is not None}
     for _, older in numbered(job.folder, "candidates"):  # they also know the rows of a plan that was changed in the folder
         read = load_json(older)
         before.update({plan_name(row): row["plan_id"] for row in read["rows"]})
@@ -849,6 +851,9 @@ def overview(job, dropped=()):
         differences = ["it is in the register but not in the takeoff plan"] if name not in wanted else \
             plan_differs(wanted[name], row, looked.get(name)) if status != "REJECTED-REWORK" else []
         problems += [(row["plan_id"], text) for text in differences]
+        if name in had_number and name in wanted and wanted[name].get("printed") is None and part(row, "independent_evidence"):
+            problems.append((row["plan_id"], f"{NOTE}the plan gives no printed number any more, and the row still rests on "
+                             f"{part(row, 'independent_evidence').get('value')}. If that number is another one's, send the row back"))
         rows.append({"plan_id": row["plan_id"], "what": row["subject"], "status": status, "number": number,
                      "verified": status in WITH_QUANTITY[1:] and seen["measured_quantity"] is not None and not contradicted
                      and not differences})
