@@ -1070,6 +1070,16 @@ class CommandTests(BridgeCase):
                                  (code, ["HAND1"], still_open, extra))
                 if marks[0] is stretched:
                     self.assertIn("50.0 m, the saved file now has 100.0 m", report["open"][0]["why"])
+        path = " ".join(f"{x} {y}" for x, y in RUN)
+        plain = f"<< /Type /Annot /Subtype /PolyLine /Rect [ 1 2 3 4 ] /Subj (NOT A DUCT - ignore) /Vertices [ {path} ] >>"
+        renumbered = second.replace("<<", "<< /NM (HAND1)", 1)
+        for number, (marks, words) in enumerate((([plain, second], "a plain PolyLine"), ([renumbered], "it is gone from the copy"))):
+            with self.subTest("no measurement any more", number=number):
+                found, text = self.call("readback", plan, after, "--saved", self.draw(*marks, start=self.source), *read,
+                                        self.file(f"r-gone-{number}.json"), "--out", self.file(f"out-gone-{number}.json"))
+                report = json.loads(text)
+                self.assertEqual((found, report["measured"], [item["markup_id"] for item in report["open"]]), (1, ["HAND1"], ["HAND0"]))
+                self.assertIn(words, report["open"][0]["why"])
 
     def test_measured_row_that_contradicts_its_evidence_is_open(self):
         for value, code in ((50, 0), (80, 1)):

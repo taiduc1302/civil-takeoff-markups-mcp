@@ -790,20 +790,31 @@ def record(register, receipt, by, at=None):
     return register, list(recorded.values()), still_open
 
 
-def beside_the_plan(register, receipt):
-    """(measurements that no row knows, [{markup_id, why}] of the rows measured before that the file shows differently now)."""
-    before, unknown, changed = {row["markup_id"]: row for row in register["markups"] if status_of(row) in WITH_QUANTITY}, [], []
-    for mark in receipt["measurements_not_in_the_plan"]:
+def beside_the_plan(register, receipt, plan, saved):
+    """(measurements that no row knows, [{markup_id, why}] of the rows measured before that the file shows differently now).
+
+    saved: from read_saved(). All its markups are compared, because one that does not look measured any more is not in
+    the receipt. A row whose markup was in the copy when the plan was made, and is not in the file, is named as well.
+    """
+    used = {(result["native_readback"] or {}).get("native_markup_id") for result in receipt["operations"]}
+    before = {row["markup_id"]: row for row in register["markups"] if status_of(row) in WITH_QUANTITY and row["markup_id"] not in used}
+    unknown = [mark for mark in receipt["measurements_not_in_the_plan"] if mark["native_id"] not in before]
+    marks = saved["markups"] + saved["grouped_or_replies"]
+    changed = [{"markup_id": name, "why": f"it was measured with {row.get('computed_quantity')} {row['unit']}, and it is gone from the "
+                "copy since the plan was made"} for name, row in before.items()
+               if name in plan["target_markups"] and all(mark["native_id"] != name for mark in marks)]
+    for mark in marks:
         row = before.get(mark["native_id"])
         if row is None:
-            unknown.append(mark)
-        elif len(mark["problems"]) > (mark["measurement_type"] in UNSEEN) or any(  # the reader objects to each of these once
+            continue
+        if len(mark["problems"]) > (mark["measurement_type"] in UNSEEN) or any(  # the reader objects to each of these once
                 mark[key] != value for key, value in (("quantity", row.get("computed_quantity")), *((key, row[key]) for key in (
                     "subject", "page_index", "measurement_type", "unit")))) \
                 or not same_path(mark["points"], points(part(row, "geometry")), SAME_POINT):
             changed.append({"markup_id": row["markup_id"], "why": "; ".join([
                 f"changed since it was measured: the register has {row.get('computed_quantity')} {row['unit']}, the saved file now has "
-                f"{mark['quantity']} {mark['unit']}, or it is another path, page or subject", *mark["problems"]])})
+                + (mark["not_measured"] or f"{mark['quantity']} {mark['unit']}") + ", or it is another path, page or subject",
+                *mark["problems"]])})
     return unknown, changed
 
 
@@ -900,7 +911,7 @@ def run(args):
     register, recorded, still_open = record(before, receipt, args.by)
     save_new(args.receipt, receipt)
     save_new(args.out, register)
-    extra, changed = beside_the_plan(before, receipt)
+    extra, changed = beside_the_plan(before, receipt, plan, read_saved(args.saved))
     still_open += changed + [{"markup_id": row["markup_id"], "why": f"recorded, and still open: {text.split(': ', 1)[1]}"}
                              for index, row in enumerate(register["markups"]) if row["markup_id"] in recorded
                              for text in validate(register)[1] if text.startswith(f"markups[{index}]: ")]
