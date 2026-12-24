@@ -1,0 +1,418 @@
+"""Totals of a version 2 register and the export: every way found to get a wrong sum. Offline and synthetic."""
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import math
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from markup_register import add_event, fingerprint  # noqa: E402
+from quantity_export import (area_on, build_export, length_on, main, on_each_other, total_quantities,  # noqa: E402
+                             verify_export)
+from revision_lineage import add_revision, attach_register, current  # noqa: E402
+
+AT = "2026-12-23T20:00:00Z"
+SHA = {"A": "a" * 64, "B": "b" * 64}
+# At 1:500 one metre is 2 mm on paper, 5.669291 points. All quantities below are worked out from that by hand.
+M = 72 / 12.7
+UNITS = {"Length": "m", "Area": "m2", "Volume": "m3", "Count": "ea"}
+
+
+def line(x, y, metres):
+    return [[x, y], [round(x + metres * M, 4), y]]
+
+
+def box(x, y, wide, high):
+    right, top = round(x + wide * M, 4), round(y + high * M, 4)
+    return [[x, y], [right, y], [right, top], [x, top]]
+
+
+def row(plan_id, kind, pts, quantity, bid_item="33.01", revision="A", states=("AI_PROPOSED", "MEASURED", "QA_CHECKED"), **changes):
+    ident = changes.pop("markup_id", f"ID-{plan_id}")
+    unit = UNITS[kind]
+    item = {"markup_id": ident, "plan_id": plan_id, "subject": f"SCOPE | {plan_id} | synthetic", "page_label": "C-101",
+            "source_revision": revision, "source_sha256": SHA[revision], "page_index": 0, "measurement_type": kind,
+            "unit": unit, "do_not_sum": False, "bid_item_id": bid_item, "geometry": {"points": pts},
+            "computed_quantity": quantity,
+            "native_readback": {"saved_pdf_sha256": "e" * 64, "source_pdf_sha256": SHA[revision], "native_markup_id": ident,
+                                "measurement_type": kind, "unit": unit, "quantity": quantity, "points": pts},
+            "location_check": {"image_sha256": "c" * 64, "on_intended_feature": True, "checked_by": "Fictional Person"},
+            "independent_evidence": {"kind": "schedule", "ref": "synthetic list", "value": quantity}, "events": []}
+    if kind != "Count":
+        item["scale"] = {"viewport": "plan", "box": [0, 0, 2000, 2000], "resolved": {"ratio": 500, "read_from": "title"},
+                         "verified": {"basis": "printed 100 m bar", "known_m": 100, "points": [[10, 10], [576.9291, 10]]}}
+    item.update(changes)
+    for state in states:
+        item = add_event(copy.deepcopy(item), state, "agent", AT)
+    return item
+
+
+def register(*rows):
+    return {"schema_version": 2, "markups": list(rows)}
+
+
+def sheets(digest):
+    parts = {name: digest * 64 for name in ("page", "linework", "text", "picture")}
+    return [{"index": 0, "label": "C-101", "label_from": "pdf", "digest": fingerprint(parts), "parts": parts,
+             "scale_notes": [], "markups": {"count": 0, "digest": "0" * 64}}]
+
+
+def lineage(*names):
+    result = None
+    for name in names:
+        result = add_revision(result, name, {"pdf_sha256": SHA[name], "reader": "synthetic", "sheets": sheets(name.lower())})
+    return result
+
+
+NOW = current(lineage("A"))
+PIPES = (row("S-M1", "Length", line(100, 200, 50), 50), row("S-M2", "Length", line(100, 300, 25.5), 25.5))
+MIXED = (*PIPES, row("R-1", "Area", box(100, 400, 20, 10), 200, "32.01"),
+         row("E-1", "Volume", box(100, 600, 10, 10), 150, "31.01", depth_m=1.5),
+         row("V-1", "Count", [[700, 700], [800, 700], [900, 700]], 3, "33.05"))
+
+
+def total(*rows, source=NOW):
+    return total_quantities(register(*rows), source)
+
+
+class TotalTests(unittest.TestCase):
+    def blocked(self, words, *rows, **more):
+        report = total(*rows, **more)
+        self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []), report)
+        self.assertRegex("; ".join(report["open"]), words)
+        return report
+
+    def test_every_kind_adds_up_by_bid_item(self):
+        report = total(*MIXED)
+        self.assertEqual((report["result"], report["open"]), ("TOTALS", []))
+        self.assertEqual([(item["bid_item_id"], item["quantity"], item["unit"]) for item in report["totals"]],
+                         [("31.01", 150, "m3"), ("32.01", 200, "m2"), ("33.01", 75.5, "m"), ("33.05", 3, "ea")])
+        self.assertEqual(report["totals"][2]["plan_ids"], ["S-M1", "S-M2"])
+        self.assertFalse(report["commercial_handoff_authorized"] or report["bax_reconciled"])
+
+    def test_one_open_row_blocks_every_total(self):
+        self.blocked("CHECK: independent evidence says 60", *MIXED[1:], row(
+            "S-M1", "Length", line(100, 200, 50), 50, states=("AI_PROPOSED", "MEASURED"),
+            independent_evidence={"kind": "schedule", "ref": "list", "value": 60}))
+        self.blocked("MEASURED is not QA_CHECKED", PIPES[0], row(
+            "S-M3", "Length", line(100, 500, 10), 10, states=("AI_PROPOSED", "MEASURED")))
+        self.blocked("AI_PROPOSED is not QA_CHECKED", PIPES[0], row("S-M3", "Length", line(100, 500, 10), 10,
+                                                                   states=("AI_PROPOSED",)))
+        stale = copy.deepcopy(PIPES[0])
+        stale["scale"]["viewport"] = "profile"
+        self.blocked("evidence changed", stale, PIPES[1])
+        self.blocked("sent back", PIPES[0], add_event(PIPES[1], "REJECTED-REWORK", "agent", AT, reason="wrong line"))
+
+    def test_missing_native_measurement_blocks(self):
+        for change in (None, dict(PIPES[1]["native_readback"], measurement_type="PolyLine")):
+            broken = dict(copy.deepcopy(PIPES[1]), native_readback=change)
+            self.blocked("native", PIPES[0], broken)
+
+    def test_bid_item(self):
+        self.blocked("no bid item", PIPES[0], row("S-M3", "Length", line(100, 500, 10), 10, None))
+        self.blocked("no bid item, or one with padding", PIPES[0], row("S-M3", "Length", line(100, 500, 10), 10, "33.01 "))
+        self.blocked("is spelled 'PIPE A' elsewhere", row("S-M1", "Length", line(100, 200, 50), 50, "PIPE A"),
+                     row("S-M3", "Length", line(100, 500, 10), 10, "Pipe  a"))
+        self.blocked("mixed units in bid item 33.01: m and m2", PIPES[0], row("R-1", "Area", box(100, 400, 20, 10), 200))
+
+    def test_stale_revision_never_counts(self):
+        self.blocked("stale: measured on revision A, the current one is B", *PIPES, source=current(lineage("A", "B")))
+        self.assertEqual(total(PIPES[0], row("S-M9", "Length", line(100, 700, 5), 5, revision="B"))["result"], "MALFORMED")
+
+    def test_qa_only_rows_are_left_out_by_name_and_do_not_block(self):
+        check_line = row("QA-1", "Length", line(100, 200, 50), 50, subject="QA CHECK - DO NOT SUM | QA-1 | trace",
+                         do_not_sum=True, states=("AI_PROPOSED", "MEASURED"))
+        retired = dict(copy.deepcopy(PIPES[1]), markup_id="OLD", subject="SUPERSEDED | S-M2 | old", do_not_sum=True)
+        report = total(*PIPES, check_line, retired)
+        self.assertEqual((report["result"], report["totals"][0]["quantity"]), ("TOTALS", 75.5))
+        self.assertEqual([item["label"] for item in report["excluded"]], ["DO NOT SUM", "SUPERSEDED"])
+        self.assertTrue(report["open_in_excluded"])
+        hidden = dict(copy.deepcopy(check_line), do_not_sum=False)
+        self.assertEqual(total(*PIPES, hidden)["result"], "MALFORMED")
+
+    def test_nothing_to_total_is_not_zero(self):
+        self.blocked("nothing to total")
+        self.blocked("nothing to total", row("QA-1", "Length", line(1, 1, 50), 50, subject="NOT COUNTED | QA-1",
+                                             do_not_sum=True, states=("AI_PROPOSED", "MEASURED")))
+
+    def test_ids_that_differ_only_in_form(self):
+        self.blocked("duplicate markup id: ID-S-M1 and id-s-m1", PIPES[0],
+                     row("S-M3", "Length", line(100, 500, 10), 10, markup_id="id-s-m1"))
+        self.blocked("plan row measured twice: S-M1 and s-m1", PIPES[0],
+                     row("s-m1", "Length", line(100, 500, 10), 10, markup_id="OTHER"))
+        self.assertEqual(total(PIPES[0], dict(PIPES[1], markup_id=" X"))["result"], "MALFORMED")
+
+    def test_same_proposal_twice(self):
+        self.blocked("the same proposal as ID-S-M1", PIPES[0],
+                     row("S-M1", "Length", line(100, 200, 50)[::-1], 50, markup_id="SECOND"))
+
+    def test_markups_on_each_other_in_one_bid_item(self):
+        half_on = row("S-X", "Length", [[300, 200.4], [300 + 40 * M, 200.4]], 40)  # 100 to 383, and 300 to 527
+        report = self.blocked("S-M1 and S-X lie on each other; one bid item would count that twice", PIPES[0], half_on)
+        self.assertIn("37%", "".join(report["open"]))  # 84.5 of 226.8 points
+        backwards = row("S-X", "Length", [[383.4646, 200], [240, 200.3], [100, 200]], 50)
+        self.blocked("lie on each other", PIPES[0], backwards)
+        area = row("R-2", "Area", box(100 + 15 * M, 400, 20, 10), 200, "32.01")
+        report = self.blocked("25% of R-1 and R-2", MIXED[2], area)
+        spots = row("V-2", "Count", [[900.3, 700], [10, 700]], 2, "33.05")
+        self.blocked("50% of V-1 and V-2", MIXED[4], spots)
+        many = row("V-3", "Count", [[20 * number, 1000 + step] for number in range(1, 80) for step in (0, 20)] + [[700, 700]],
+                   159, "33.05")
+        self.blocked("V-1 and V-3", MIXED[4], many)
+
+    def test_markups_on_each_other_in_two_bid_items_are_a_note(self):
+        trench = row("T-1", "Length", line(100, 200, 50), 50, "31.02")
+        report = total(PIPES[0], trench)
+        self.assertEqual(report["result"], "TOTALS")
+        self.assertEqual(report["notes"], ["100% of S-M1 and T-1 lie on each other, in bid items 33.01 and 31.02"])
+
+    def test_neighbours_that_only_touch_or_cross_count(self):
+        joined = row("S-N", "Length", [PIPES[0]["geometry"]["points"][1], [383.4646 + 20 * M, 200]], 20)
+        crossing = row("S-C", "Length", [[200, 200 - 10 * M], [200, 200 + 10 * M]], 20)
+        beside = row("S-B", "Length", line(100, 202, 50), 50)
+        other_page = row("S-P", "Length", line(100, 200, 50), 50, page_index=1)
+        report = total(PIPES[0], joined, crossing, beside, other_page)
+        self.assertEqual((report["result"], report["totals"][0]["quantity"]), ("TOTALS", 190))
+        next_to = row("R-2", "Area", box(100 + 20 * M, 400, 20, 10), 200, "32.01")
+        self.assertEqual(total(MIXED[2], next_to)["totals"][0]["quantity"], 400)
+
+    def test_readbacks_from_two_files_are_mentioned(self):
+        later = row("S-M3", "Length", line(100, 500, 10), 10)
+        later = row("S-M3", "Length", line(100, 500, 10), 10,
+                    native_readback=dict(later["native_readback"], saved_pdf_sha256="f" * 64))
+        self.assertIn("2 saved files", total(PIPES[0], later)["notes"][0])
+
+    def test_a_persons_decision_is_counted_but_not_believed(self):
+        review = {"reviewer": "Fictional Person", "decision_ref": "SYN-1", "decided_on": "2026-12-23"}
+        reviewed = add_event(PIPES[0], "ESTIMATOR_REVIEWED", "agent", AT, review=review)
+        report = total(reviewed)
+        self.assertEqual((report["result"], len(report["unconfirmed_decisions"])), ("TOTALS", 1))
+        self.assertFalse(report["reviewer_authenticated"])
+
+
+class SharedStretchTests(unittest.TestCase):
+    """The geometry behind it, against values that are known without computing."""
+
+    def test_common_length(self):
+        base = [[0, 0], [100, 0]]
+        for other, expected in ((base, 100), ([[40, 0], [200, 0]], 61), ([[100, 0.5], [0, 0.5]], 100),
+                                ([[0, 1.5], [100, 1.5]], 0), ([[50, -50], [50, 50]], 0), ([[100, 0], [200, 0]], 0),
+                                ([[0, 0], [30, 0], [30, 40]], 31)):
+            with self.subTest(other=other):
+                self.assertAlmostEqual(length_on(base, other), expected, places=3)
+        wave = [[x, 0.4 * (-1) ** x] for x in range(101)]  # traced by a shaky hand
+        self.assertAlmostEqual(length_on(base, wave), 100, places=3)
+
+    def test_common_area(self):
+        square = [[0, 0], [10, 0], [10, 10], [0, 10]]
+        self.assertAlmostEqual(area_on(square, square), 100)
+        self.assertAlmostEqual(area_on(square, [[5, 5], [15, 5], [15, 15], [5, 15]][::-1]), 25)
+        self.assertAlmostEqual(area_on(square, [[0, 0], [10, 0], [0, 10]]), 50)
+        self.assertAlmostEqual(area_on(square, [[5, -5], [15, 5], [5, 15], [-5, 5]]), 100)
+        self.assertAlmostEqual(area_on(square, [[10, 0], [20, 0], [20, 10], [10, 10]]), 0)
+        ring = [[0, 0], [30, 0], [30, 30], [0, 30], [0, 0], [10, 10], [10, 20], [20, 20], [20, 10], [10, 10]]
+        self.assertAlmostEqual(area_on(ring, [[10, 10], [20, 10], [20, 20], [10, 20]]), 0)  # it lies in the cut-out
+        circle = [[50 + 20 * math.cos(a / 50 * math.pi), 50 + 20 * math.sin(a / 50 * math.pi)] for a in range(100)]
+        half_plane = [[50, 0], [200, 0], [200, 200], [50, 200]]
+        self.assertAlmostEqual(area_on(circle, half_plane), 50 * 400 * math.sin(math.pi / 50) / 2, places=6)
+
+    def test_different_things_do_not_meet(self):
+        self.assertEqual(on_each_other(PIPES[0], row("R", "Area", box(100, 200, 50, 5), 250)), 0)
+        self.assertEqual(on_each_other(MIXED[4], MIXED[2]), 0)
+
+
+class ExportTests(unittest.TestCase):
+    def setUp(self):
+        self.lineage = attach_register(lineage("A"), "register.json", "9" * 64, register(*MIXED))
+        self.export = build_export(register(*MIXED), "9" * 64, self.lineage)
+
+    def tampered(self, change, rehash=True):
+        """A changed copy; rehash: whoever changed it brought the manifest up to date as well."""
+        data = copy.deepcopy(self.export)
+        change(data["parts"])
+        if rehash:
+            data["manifest"]["sha256"] = {name: fingerprint(part) for name, part in data["parts"].items()}
+        return verify_export(data)
+
+    def test_intact_after_a_trip_through_a_file(self):
+        report = verify_export(json.loads(json.dumps(self.export)))
+        self.assertEqual((report["result"], report["problems"]), ("INTACT", []))
+        self.assertEqual(report["totals"][2]["quantity"], 75.5)
+        self.assertEqual((report["warning"], report["signed"]), ("NOT APPROVED / NOT FOR BID", False))
+
+    def test_any_changed_missing_added_or_renamed_part_is_noticed(self):
+        for name in self.export["parts"]:
+            with self.subTest(part=name):
+                data = copy.deepcopy(self.export)
+                data["parts"][name] = {"another": "content"}
+                self.assertIn(f"changed part: {name}", verify_export(data)["problems"])
+                del data["parts"][name]
+                self.assertEqual(verify_export(data)["problems"], [f"missing part: {name}"])
+                data["parts"][name + "s"] = self.export["parts"][name]
+                self.assertEqual(verify_export(data)["result"], "CHANGED")
+        data = copy.deepcopy(self.export)
+        data["parts"]["rates"] = {}
+        self.assertEqual(verify_export(data)["problems"], ["unknown part: rates"])
+        data["manifest"]["sha256"]["rates"] = fingerprint({})
+        self.assertEqual(verify_export(data)["result"], "CHANGED")
+
+    def test_another_version_is_refused(self):
+        for change in ({"version": 2}, {"version": True}, {"name": "other"}, {"extra": 1}):
+            data = copy.deepcopy(self.export)
+            data["manifest"]["contract"].update(change)
+            with self.subTest(change=change):
+                self.assertIn("expected contract", verify_export(data)["problems"][0])
+        for broken in (None, [], {}, {"manifest": {}, "parts": {}}, {"manifest": None, "parts": self.export["parts"]}):
+            self.assertEqual(verify_export(broken)["result"], "CHANGED")
+
+    def test_parts_that_contradict_each_other_are_noticed_even_with_new_hashes(self):
+        def quantity(parts):
+            parts["totals"][2]["quantity"] = 755
+
+        def both(parts):
+            quantity(parts)
+            parts["readback"]["ID-S-M1"]["computed_quantity"] = parts["readback"]["ID-S-M1"]["native"]["quantity"] = 729.5
+
+        def approve(parts):
+            parts["statement"]["commercial_handoff_authorized"] = True
+
+        def drop_row(parts):
+            parts["totals"].pop()
+
+        def exclude(parts):
+            parts["measurements"][0].update(do_not_sum=True, subject="NOT COUNTED | S-M1")
+
+        def opened(parts):
+            parts["open"]["open"] = ["markups[0]: something"]
+
+        def status(parts):
+            parts["measurements"][0]["status"] = "APPROVED"
+
+        def lose(parts):
+            del parts["geometry"]["ID-S-M1"]
+
+        def revision(parts):
+            parts["source"]["revision"] = "B"
+
+        for change, words in ((quantity, "totals: do not follow"), (both, "does not follow from its own geometry"),
+                              (approve, "claims more"), (drop_row, "totals: do not follow"), (exclude, "excluded"),
+                              (opened, "although something is open"), (status, "status is not the last"),
+                              (lose, "malformed"), (revision, "last revision")):
+            with self.subTest(change=change.__name__):
+                report = self.tampered(change)
+                self.assertEqual((report["result"], report["totals"]), ("CHANGED", []))
+                self.assertRegex("; ".join(report["problems"]), words)
+                self.assertRegex("; ".join(self.tampered(change, rehash=False)["problems"]), "changed part")
+
+    def test_blocked_register_is_exported_without_totals(self):
+        rows = register(*MIXED, row("S-M9", "Length", line(100, 900, 5), 5, states=("AI_PROPOSED",)))
+        export = build_export(rows, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, rows))
+        self.assertEqual((export["parts"]["statement"]["result"], export["parts"]["totals"]), ("BLOCKED", []))
+        report = verify_export(export)
+        self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
+        export["parts"]["open"]["open"] = []
+        export["manifest"]["sha256"]["open"] = fingerprint(export["parts"]["open"])
+        self.assertIn("without a reason", verify_export(export)["problems"][0])
+
+    def test_no_names_remarks_or_paths_travel(self):
+        rows = [add_event(PIPES[0], "ESTIMATOR_REVIEWED", "Recorder Name", AT, review={
+            "reviewer": "Fictional Person", "decision_ref": "SYN-1", "decided_on": "2026-12-23"}),
+            dict(copy.deepcopy(PIPES[1]), note="call Fictional Person", created_by="Fictional Person")]
+        export = build_export(register(*rows), "8" * 64, attach_register(lineage("A"), "private name.json", "8" * 64,
+                                                                         register(*rows)))
+        text = json.dumps(export)
+        for name in ("Fictional", "Recorder", "private name", "agent"):
+            self.assertNotIn(name, text)
+        self.assertIn("SYN-1", text)
+        self.assertEqual(verify_export(export)["result"], "INTACT")
+        for path in ("C:\\Users\\somebody\\list.xlsx", "see /home/somebody/list", "\\\\server\\share", "file:///x"):
+            bad = register(row("S-M1", "Length", line(100, 200, 50), 50,
+                               independent_evidence={"kind": "schedule", "ref": path, "value": 50}))
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "path of this computer"):
+                build_export(bad, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, bad))
+        fine = register(row("S-M1", "Length", line(100, 200, 50), 50,
+                            independent_evidence={"kind": "schedule", "ref": "profile: sheet 1:500, and/or list", "value": 50}))
+        build_export(fine, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, fine))
+
+    def test_only_the_register_in_force_is_exported(self):
+        with self.assertRaisesRegex(ValueError, "attach it first"):
+            build_export(register(*PIPES), "7" * 64, self.lineage)
+        with self.assertRaisesRegex(ValueError, "attach it first"):
+            build_export(register(*MIXED), "9" * 64, add_revision(self.lineage, "B", {
+                "pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")}))
+
+
+class CommandTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.register, self.lineage, self.out = (self.dir / name for name in ("register.json", "lineage.json", "export.json"))
+        self.save(*MIXED)
+
+    def save(self, *rows):
+        self.register.write_text(json.dumps(register(*rows)), encoding="utf-8")
+        digest = hashlib.sha256(self.register.read_bytes()).hexdigest()
+        self.lineage.write_text(json.dumps(attach_register(lineage("A"), "register.json", digest, register(*rows))),
+                                encoding="utf-8")
+
+    def run_main(self, *argv, code=0):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(main([str(word) for word in argv]), code, said.getvalue())
+        return said.getvalue()
+
+    def test_total_export_verify(self):
+        self.assertEqual(json.loads(self.run_main("total", self.register, "--lineage", self.lineage))["result"], "TOTALS")
+        done = json.loads(self.run_main("export", self.register, "--lineage", self.lineage, "--out", self.out))
+        self.assertEqual(done["file_sha256"], hashlib.sha256(self.out.read_bytes()).hexdigest())
+        self.run_main("verify", self.out, "--sha256", done["file_sha256"])
+        self.assertIn("not the file with that hash", self.run_main("verify", self.out, "--sha256", "0" * 64, code=2))
+        self.assertIn("already exists", self.run_main("export", self.register, "--lineage", self.lineage, "--out",
+                                                      self.out, code=2))
+
+    def test_verify_needs_neither_the_drawing_nor_pymupdf(self):
+        self.run_main("export", self.register, "--lineage", self.lineage, "--out", self.out)
+        alone = self.dir / "alone"
+        alone.mkdir()
+        self.out.rename(alone / "export.json")
+        code = ("import sys; sys.modules['fitz'] = sys.modules['pymupdf'] = None; sys.path.insert(0, sys.argv[1]); "
+                "import quantity_export; raise SystemExit(quantity_export.main(['verify', 'export.json']))")
+        done = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "tools")], cwd=alone, capture_output=True, text=True)
+        self.assertEqual((done.returncode, json.loads(done.stdout)["result"]), (0, "INTACT"), done.stderr)
+
+    def test_changed_or_older_register_is_refused(self):
+        text = self.register.read_text(encoding="utf-8")
+        self.register.write_text(text + " ", encoding="utf-8")
+        self.assertIn("it was changed", self.run_main("total", self.register, "--lineage", self.lineage, code=2))
+        self.register.write_text(text, encoding="utf-8")
+        copy_of_it = self.dir / "older.json"
+        copy_of_it.write_text(json.dumps(register(*PIPES)), encoding="utf-8")
+        self.assertIn("attach it first", self.run_main("total", copy_of_it, "--lineage", self.lineage, code=2))
+
+    def test_blocked_exits_with_1_and_a_broken_run_leaves_nothing_to_sum(self):
+        self.save(*MIXED, row("S-M9", "Length", line(100, 900, 5), 5, states=("AI_PROPOSED",)))
+        self.assertEqual(json.loads(self.run_main("total", self.register, "--lineage", self.lineage, code=1))["totals"], [])
+        with mock.patch("register_proposals.os.link", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_main("export", self.register, "--lineage", self.lineage, "--out", self.out)
+        self.assertFalse(self.out.exists())
+        self.run_main("export", self.register, "--lineage", self.lineage, "--out", self.out, code=1)
+        self.run_main("verify", self.out, code=1)
+        whole = self.out.read_text(encoding="utf-8")
+        for cut in (len(whole) // 3, len(whole) - 3):  # a file cut off in the middle
+            self.out.write_text(whole[:cut], encoding="utf-8")
+            self.assertIn("REFUSED", self.run_main("verify", self.out, code=2))
+            self.register.write_text(self.register.read_text(encoding="utf-8")[:-3], encoding="utf-8")
+            self.assertIn("REFUSED", self.run_main("total", self.register, "--lineage", self.lineage, code=2))
+
+
+if __name__ == "__main__":
+    unittest.main()

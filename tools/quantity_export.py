@@ -1,0 +1,447 @@
+#!/usr/bin/env python3
+"""Totals of a version 2 register, and an export that can be checked without the drawing (offline).
+
+    python tools/quantity_export.py total register.json --lineage lineage.json
+    python tools/quantity_export.py export register.json --lineage lineage.json --out export.json
+    python tools/quantity_export.py verify export.json [--sha256 HASH]
+
+There is a total only if every row that counts has nothing open, belongs to the current revision of the lineage and
+is at least QA_CHECKED. One row with a gap blocks all totals. Two markups that lie on each other under one bid item
+block too; under two bid items they are a note, because a pipe and its trench may share a line.
+
+The export holds geometry, scale, readback, evidence, decisions, source, totals, exclusions and open points as
+separate parts, with the SHA-256 of each in a manifest. verify needs neither the drawing nor PyMuPDF. It works the
+totals out again from the parts. A hash shows that something was changed, not who wrote it: whoever writes all parts
+and the manifest anew leaves no trace, unless the hash of the file came to you another way (--sha256).
+
+Nothing here is approved, authorized for a bid or compared with a BAX export.
+
+Exit codes: 0 totals, or an intact export with totals; 1 blocked; 2 malformed, refused or changed.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import hashlib
+import math
+import re
+import unicodedata
+from collections import defaultdict
+from pathlib import Path
+
+from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, contradiction, evidence_gaps, fingerprint,
+                             part, plain, points, proposal_key, row_errors, status_of, two_ratios)
+from reconcile_quantity_preview import ELIGIBLE_FOR_PREVIEW, good_hash, good_text, not_summed
+from register_proposals import as_text, same_shape, write_new
+from revision_lineage import current, load_lineage, load_registers, sha256
+from validate_evidence_register import load_json, utf8_output
+
+CONTRACT = {"name": "civil-takeoff-quantity-export", "version": 1}
+STATEMENT = {"warning": "NOT APPROVED / NOT FOR BID", "commercial_handoff_authorized": False, "bax_reconciled": False,
+             "reviewer_authenticated": False, "native_receipt_authenticated": False, "partial_totals_released": False}
+CROSSING = 5  # points: a shorter common stretch is taken for a crossing or a joint, not for a line measured twice
+ABSOLUTE_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|file:/|(?<![\w.])/(?:home|Users|mnt|media|tmp|var|opt|root)/", re.I)
+
+
+# ---- two markups over the same thing ----
+
+def stretch(p, q, a, b, reach):
+    """From where to where the line p-q is within reach of the line a-b, along p-q; None if nowhere."""
+    length, other = math.dist(p, q), math.dist(a, b)
+    if not length:
+        return None
+    ux, uy = (q[0] - p[0]) / length, (q[1] - p[1]) / length
+    found = []
+    for x, y in (a, b):  # the round ends
+        along, off = (x - p[0]) * ux + (y - p[1]) * uy, (x - p[0]) * uy - (y - p[1]) * ux
+        if abs(off) < reach:
+            half = math.sqrt(reach * reach - off * off)
+            found.append((along - half, along + half))
+    if other:  # and the straight part between them
+        vx, vy = (b[0] - a[0]) / other, (b[1] - a[1]) / other
+        low, high = -math.inf, math.inf
+        for value, slope, least, most in (((p[0] - a[0]) * vx + (p[1] - a[1]) * vy, ux * vx + uy * vy, 0, other),
+                                          ((p[0] - a[0]) * vy - (p[1] - a[1]) * vx, ux * vy - uy * vx, -reach, reach)):
+            if abs(slope) < 1e-12:
+                if not least <= value <= most:
+                    low, high = 1, 0
+            else:
+                ends = sorted(((least - value) / slope, (most - value) / slope))
+                low, high = max(low, ends[0]), min(high, ends[1])
+        if low <= high:
+            found.append((low, high))
+    if not found:
+        return None
+    start, end = max(0, min(low for low, _ in found)), min(length, max(high for _, high in found))
+    return (start, end) if start < end else None
+
+
+def length_on(a, b):
+    """Length of the path a that runs along the path b, in points."""
+    stretches, done, whole = [], 0, sum(math.dist(p, q) for p, q in zip(a, a[1:]))
+    for p, q in zip(a, a[1:]):
+        for c, d in zip(b, b[1:]):
+            if min(c[0], d[0]) <= max(p[0], q[0]) + ONE_SPOT and max(c[0], d[0]) >= min(p[0], q[0]) - ONE_SPOT \
+                    and min(c[1], d[1]) <= max(p[1], q[1]) + ONE_SPOT and max(c[1], d[1]) >= min(p[1], q[1]) - ONE_SPOT:
+                found = stretch(p, q, c, d, ONE_SPOT)
+                if found:
+                    stretches.append((done + found[0], done + found[1]))
+        done += math.dist(p, q)
+    joined = []
+    for start, end in sorted(stretches):
+        if joined and start <= joined[-1][1] + 1e-6:
+            joined[-1][1] = max(joined[-1][1], end)
+        else:
+            joined.append([start, end])
+    return sum(end - start for start, end in joined if end - start > min(CROSSING, whole * 0.9))
+
+
+def crossings(ring, x):
+    """Where the outline crosses the upright line at x, from low to high."""
+    found = []
+    for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
+        if min(ax, bx) < x < max(ax, bx):
+            found.append(ay + (by - ay) * (x - ax) / (bx - ax))
+    return sorted(found)
+
+
+def area_on(a, b):
+    """Common area of two outlines in square points: exact, slab by slab between all corners and crossings."""
+    edges = [(p, q) for ring in (a, b) for p, q in zip(ring, ring[1:] + ring[:1])]
+    cuts = {p[0] for p, _ in edges}
+    for number, (p, q) in enumerate(edges):
+        for r, s in edges[:number]:
+            across = (q[0] - p[0]) * (s[1] - r[1]) - (q[1] - p[1]) * (s[0] - r[0])
+            if across:
+                share = ((r[0] - p[0]) * (s[1] - r[1]) - (r[1] - p[1]) * (s[0] - r[0])) / across
+                if 0 <= share <= 1:
+                    cuts.add(p[0] + share * (q[0] - p[0]))
+    cuts, total = sorted(cuts), 0
+    for left, right in zip(cuts, cuts[1:]):
+        ones, others = (crossings(ring, (left + right) / 2) for ring in (a, b))
+        total += (right - left) * sum(max(0, min(high, top) - max(low, bottom))
+                                      for low, high in zip(ones[::2], ones[1::2])
+                                      for bottom, top in zip(others[::2], others[1::2]))
+    return total
+
+
+def on_each_other(one, other):
+    """Share of the smaller markup that lies on the other one, or 0 if it is within the tolerance. No spot may be shared."""
+    kind, (a, b) = one["measurement_type"], (points(part(row, "geometry")) for row in (one, other))
+    if one["page_index"] != other["page_index"] or not a or not b or "Count" in (kind, other["measurement_type"]) \
+            and kind != other["measurement_type"]:
+        return 0
+    boxes = [(min(p[0] for p in pts) - ONE_SPOT, min(p[1] for p in pts) - ONE_SPOT,
+              max(p[0] for p in pts) + ONE_SPOT, max(p[1] for p in pts) + ONE_SPOT) for pts in (a, b)]
+    if any(boxes[0][i] > boxes[1][i + 2] or boxes[1][i] > boxes[0][i + 2] for i in (0, 1)):
+        return 0
+    if kind == "Count":
+        return min(1, sum(any(math.dist(p, q) < ONE_SPOT for q in b) for p in a) / min(len(a), len(b)))
+    flat = [row["measurement_type"] != "Length" for row in (one, other)]
+    if flat[0] != flat[1]:
+        return 0  # a line along or inside an area is another thing
+    if flat[0]:
+        sizes = [abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(pts, pts[1:] + pts[:1]))) / 2 for pts in (a, b)]
+        common = area_on(a, b)
+    else:
+        sizes = [sum(math.dist(p, q) for p, q in zip(pts, pts[1:])) for pts in (a, b)]
+        common = max(length_on(a, b), length_on(b, a))
+    share = common / min(sizes) if min(sizes) else 1
+    return min(share, 1) if share > TOLERANCE else 0
+
+
+# ---- totals ----
+
+def alike(text):
+    """Capitals, width and spacing do not make another name."""
+    return " ".join(unicodedata.normalize("NFKC", str(text)).split()).casefold()
+
+
+def cross_problems(rows):
+    """{index: [problems]} and notes between rows that count. Each row alone was judged before."""
+    problems, notes, names = defaultdict(list), [], defaultdict(dict)
+    for index, row in rows.items():
+        for key, words in (("markup_id", "duplicate markup id"), ("plan_id", "plan row measured twice")):
+            first = names[key].setdefault(alike(row[key]), index)
+            if first != index:
+                problems[index].append(f"{words}: {rows[first][key]} and {row[key]}")
+        item = names["bid_item"].setdefault(alike(row["bid_item_id"]), index)
+        if rows[item]["bid_item_id"] != row["bid_item_id"]:
+            problems[index].append(f"bid item {row['bid_item_id']!r} is spelled {rows[item]['bid_item_id']!r} elsewhere")
+        if rows[item]["unit"] != row["unit"]:
+            problems[index].append(f"mixed units in bid item {row['bid_item_id']}: {rows[item]['unit']} and {row['unit']}")
+        first = names["key"].setdefault(proposal_key(row), index)
+        if first != index:
+            problems[index].append(f"the same proposal as {rows[first]['markup_id']}")
+    order = list(rows)
+    for number, index in enumerate(order):
+        for other in order[:number]:
+            share = on_each_other(rows[index], rows[other])
+            if share:
+                text = f"{share:.0%} of {rows[other]['plan_id']} and {rows[index]['plan_id']} lie on each other"
+                if alike(rows[index]["bid_item_id"]) == alike(rows[other]["bid_item_id"]):
+                    problems[index].append(text + "; one bid item would count that twice")
+                else:
+                    notes.append(f"{text}, in bid items {rows[other]['bid_item_id']} and {rows[index]['bid_item_id']}")
+    return problems, notes
+
+
+def judge(rows, source):
+    """Everything that this tool adds to markup_register.check: (open points, notes, excluded, indexes that count)."""
+    gaps, counted, excluded = [], {}, []
+    for index, row in enumerate(rows):
+        where, status = f"markups[{index}]: ", status_of(row)
+        if row["do_not_sum"]:
+            excluded.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "status": status,
+                             "label": not_summed(row["subject"])})
+            continue
+        problems = []
+        if row["source_revision"] != source["revision"] or row["source_sha256"].lower() != source["sha256"].lower():
+            problems.append(f"stale: measured on revision {row['source_revision']}, the current one is {source['revision']}")
+        if status not in ELIGIBLE_FOR_PREVIEW:
+            problems.append(f"{status} is not QA_CHECKED")
+        if not good_text(row.get("bid_item_id")) or row["bid_item_id"] != row["bid_item_id"].strip():
+            problems.append("no bid item, or one with padding")
+        elif points(part(row, "geometry")):
+            counted[index] = row
+        gaps += [where + text for text in problems]
+    problems, notes = cross_problems(counted)
+    gaps += [f"markups[{index}]: {text}" for index in sorted(problems) for text in problems[index]]
+    saved = {part(row, "native_readback").get("saved_pdf_sha256") for row in counted.values()}
+    if len(saved) > 1:
+        notes.append(f"the readbacks come from {len(saved)} saved files; a markup changed in the last one is not noticed here")
+    if not counted:
+        gaps.append("no row counts; there is nothing to total")
+    return gaps, notes, excluded, counted
+
+
+def add_up(rows):
+    items = defaultdict(list)
+    for row in rows:
+        items[row["bid_item_id"]].append(row)
+    return [{"bid_item_id": item, "unit": found[0]["unit"],
+             "quantity": plain(round(math.fsum(row["computed_quantity"] for row in found), 6)),
+             "markup_ids": sorted(row["markup_id"] for row in found), "plan_ids": sorted(row["plan_id"] for row in found)}
+            for item, found in sorted(items.items())]
+
+
+def total_quantities(register, source):
+    """Totals per bid item, or none at all.
+
+    source: the revision in force, from revision_lineage.current(). result: TOTALS, BLOCKED or MALFORMED.
+    """
+    report = check(register)
+    found = {"schema_version": VERSION, "result": "MALFORMED", "source_revision": source["revision"],
+             "source_sha256": source["sha256"].lower(), "totals": [], "excluded": [], "errors": report["errors"],
+             "open": [], "open_in_excluded": [], "unconfirmed_decisions": report["unconfirmed_decisions"], "notes": [],
+             **STATEMENT}
+    if report["errors"]:
+        return found
+    rows = register["markups"]
+    aside = tuple(f"markups[{index}]: " for index, row in enumerate(rows) if row["do_not_sum"])
+    gaps, found["notes"], found["excluded"], counted = judge(rows, source)
+    for text in report["open"]:
+        found["open_in_excluded" if text.startswith(aside) else "open"].append(text)
+    found["open"] += gaps
+    found["result"] = "BLOCKED" if found["open"] else "TOTALS"
+    found["totals"] = [] if found["open"] else add_up(counted.values())
+    return found
+
+
+# ---- export ----
+
+MEASUREMENT = (*(key for key in IDENTITY if key not in ("source_sha256", "source_revision")), "depth_m", "bid_item_id", "station")
+PARTS = ("statement", "source", "measurements", "geometry", "scale", "readback", "independent_evidence", "location_check",
+         "review", "totals", "excluded", "open")
+
+
+def withheld(values, name):
+    """A person's name does not travel; that there was one does."""
+    return dict(values, **{name: "withheld" if good_text(values.get(name)) else None}) if values else None
+
+
+def texts_in(value):
+    if isinstance(value, dict):
+        return [text for key, item in value.items() for text in (*texts_in(key), *texts_in(item))]
+    if isinstance(value, list):
+        return [text for item in value for text in texts_in(item)]
+    return [value] if isinstance(value, str) else []
+
+
+def decision(event):
+    review = event.get("review")
+    return {"to": event["to"], "at": event["at"], "evidence": event["evidence"],
+            "review": {"reviewer": "withheld", "decision_ref": review["decision_ref"], "decided_on": review["decided_on"]}
+            if review else None}
+
+
+def build_export(register, register_sha256, lineage):
+    """The export of one register as an object. Remarks, reasons and names of people stay in the register."""
+    source = current(lineage)
+    report = total_quantities(register, source)
+    if report["errors"]:
+        raise ValueError("; ".join(report["errors"]))
+    if source["register_sha256"] != register_sha256.lower():
+        raise ValueError("this is not the register that the lineage names for the current revision; attach it first")
+    rows = register["markups"]
+
+    def by_id(make):
+        return {row["markup_id"]: make(row) for row in rows}
+    parts = {
+        "statement": {"result": report["result"], **STATEMENT},
+        "source": {"revision": source["revision"], "pdf_sha256": source["sha256"], "register_sha256": register_sha256.lower(),
+                   "lineage": [{"revision": entry["revision"], "pdf_sha256": entry["pdf_sha256"],
+                                "register_sha256": [item["sha256"] for item in entry["registers"]],
+                                "sheets": [{key: sheet[key] for key in ("index", "label", "digest")}
+                                           for sheet in entry["sheets"]]} for entry in lineage["revisions"]]},
+        "measurements": [{**{key: row.get(key) for key in MEASUREMENT}, "status": status_of(row)} for row in rows],
+        "geometry": by_id(lambda row: row.get("geometry")),
+        "scale": by_id(lambda row: row.get("scale")),
+        "readback": by_id(lambda row: {"computed_quantity": row.get("computed_quantity"), "native": row.get("native_readback")}),
+        "independent_evidence": by_id(lambda row: row.get("independent_evidence")),
+        "location_check": by_id(lambda row: withheld(row.get("location_check"), "checked_by")),
+        "review": by_id(lambda row: [decision(event) for event in row["events"]]),
+        "totals": report["totals"],
+        "excluded": report["excluded"],
+        "open": {key: report[key] for key in ("open", "open_in_excluded", "notes")}
+                | {"unconfirmed_decisions": len(report["unconfirmed_decisions"])}}
+    parts = plain(copy.deepcopy(parts))
+    paths = [text for text in texts_in(parts) if ABSOLUTE_PATH.search(text)]
+    if paths:
+        raise ValueError(f"{len(paths)} text(s) hold a path of this computer, the first is {paths[0]!r}; correct the register")
+    return {"manifest": {"contract": CONTRACT, "sha256": {name: fingerprint(parts[name]) for name in PARTS}}, "parts": parts}
+
+
+def rebuilt(parts):
+    """The rows of the export in the form of the register, with the last status as their only event."""
+    rows = []
+    for item in parts["measurements"]:
+        name = item["markup_id"]
+        row = {key: value for key, value in item.items() if key != "status" and value is not None}
+        row.update(source_sha256=parts["source"]["pdf_sha256"], source_revision=parts["source"]["revision"],
+                   geometry=parts["geometry"][name], scale=parts["scale"][name],
+                   computed_quantity=parts["readback"][name]["computed_quantity"],
+                   native_readback=parts["readback"][name]["native"],
+                   independent_evidence=parts["independent_evidence"][name], location_check=parts["location_check"][name])
+        if (parts["review"][name][-1]["to"] if parts["review"][name] else None) != item["status"]:
+            raise ValueError(f"{name}: the status is not the last recorded step")
+        rows.append(dict(row, events=[]))
+    return rows
+
+
+def content_problems(parts):
+    """Does what the parts say fit together? Works everything out again that can be worked out without the drawing."""
+    rows = rebuilt(parts)
+    names = {row["markup_id"] for row in rows}
+    problems = [f"{name}: another set of markups than in measurements" for name in
+                ("geometry", "scale", "readback", "independent_evidence", "location_check", "review") if set(parts[name]) != names]
+    if len(names) != len(rows):
+        problems.append("measurements: one markup id is there twice")
+    problems += [f"{row['markup_id']}: {text}" for row in rows for text in row_errors(row)]
+    last = parts["source"]["lineage"][-1]
+    if (last["revision"], last["pdf_sha256"].lower()) != (parts["source"]["revision"], parts["source"]["pdf_sha256"].lower()) \
+            or parts["source"]["register_sha256"] not in last["register_sha256"][-1:]:
+        problems.append("source: not the last revision of its own lineage")
+    result, opened = parts["statement"].get("result"), parts["open"].get("open")
+    if parts["statement"] != {"result": result, **STATEMENT}:
+        problems.append("statement: claims more than this tool ever says")
+    if problems:
+        return problems
+    for row, item in zip(rows, parts["measurements"]):
+        row["events"] = [{"to": item["status"]}] if item["status"] else []  # enough for the rules below
+    gaps, _, excluded, counted = judge(rows, {"revision": parts["source"]["revision"], "sha256": parts["source"]["pdf_sha256"]})
+    clash = two_ratios(rows)
+    for index, row in counted.items():
+        gaps += [f"{row['markup_id']}: {text}" for text in (*evidence_gaps(row, status_of(row)), *contradiction(row),
+                                                            *([clash[index]] if index in clash else []))]
+    if excluded != parts["excluded"]:
+        problems.append("excluded: not the rows that are marked as no quantity")
+    if result == "TOTALS" and (gaps or opened):
+        problems.append("there are totals although something is open: " + "; ".join([*gaps, *(opened or [])][:5]))
+    elif result == "TOTALS" and plain(add_up(counted.values())) != plain(parts["totals"]):
+        problems.append("totals: do not follow from the measurements")
+    elif result == "BLOCKED" and (parts["totals"] or not opened):
+        problems.append("blocked, but with totals or without a reason")
+    elif result not in ("TOTALS", "BLOCKED"):
+        problems.append("statement: unknown result")
+    return problems
+
+
+def verify_export(export):
+    """{"result": INTACT, BLOCKED or CHANGED, "problems", "totals", ...} without the drawing."""
+    problems = []
+    if not isinstance(export, dict) or set(export) != {"manifest", "parts"} or not isinstance(export["parts"], dict) \
+            or not isinstance(export["manifest"], dict) or not isinstance(export["manifest"].get("sha256"), dict):
+        problems.append("expected an object with a manifest and parts")
+    elif export["manifest"].get("contract") != CONTRACT or type(export["manifest"]["contract"]["version"]) is not int \
+            or set(export["manifest"]) != {"contract", "sha256"}:
+        problems.append(f"manifest: expected contract {CONTRACT['name']}, version {CONTRACT['version']}")
+    else:
+        parts, hashes = export["parts"], export["manifest"]["sha256"]
+        for words, names in (("missing part", set(PARTS) - set(parts)), ("unknown part", set(parts) - set(PARTS)),
+                             ("no hash for", set(PARTS) - set(hashes)), ("hash without a part", set(hashes) - set(PARTS))):
+            problems += [f"{words}: {name}" for name in sorted(map(str, names))]
+        problems += [f"changed part: {name}" for name in PARTS if name in parts and name in hashes
+                     and fingerprint(parts[name]) != hashes[name]]
+        if not problems:
+            try:
+                problems = content_problems(parts)
+            except (KeyError, TypeError, AttributeError, IndexError, ValueError) as exc:
+                problems = [f"the parts are malformed: {type(exc).__name__} {exc}"]
+    good = not problems
+    return {"contract": CONTRACT, "result": "CHANGED" if problems else
+            "BLOCKED" if export["parts"]["statement"]["result"] == "BLOCKED" else "INTACT", "problems": problems,
+            "revision": export["parts"]["source"]["revision"] if good else None,
+            "totals": export["parts"]["totals"] if good else [], "excluded": export["parts"]["excluded"] if good else [],
+            "open": export["parts"]["open"] if good else {}, "drawing_needed": False, "signed": False, **STATEMENT}
+
+
+# ---- commands ----
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    for name, words in (("total", "show the totals, or why there are none"), ("export", "write the checkable export")):
+        command = commands.add_parser(name, help=words)
+        command.add_argument("register")
+        command.add_argument("--lineage", required=True, help="says which revision and which register are in force")
+    command.add_argument("--out", required=True, help="new file")
+    look = commands.add_parser("verify", help="check an export; needs no drawing")
+    look.add_argument("export")
+    look.add_argument("--sha256", help="hash of the whole file, if you got it another way than the file")
+    args = parser.parse_args(argv)
+    utf8_output()
+    try:
+        if args.command == "verify":
+            if args.sha256 and (not good_hash(args.sha256) or sha256(args.export) != args.sha256.lower()):
+                raise ValueError("this is not the file with that hash")
+            report = verify_export(load_json(args.export))
+            print(as_text(report), end="")
+            return {"INTACT": 0, "BLOCKED": 1}.get(report["result"], 2)
+        lineage = load_lineage(args.lineage)
+        errors = load_registers(lineage, Path(args.lineage).resolve().parent)[1]
+        if errors:
+            raise ValueError("; ".join(errors))
+        content = Path(args.register).read_bytes()
+        register, digest = load_json(args.register), hashlib.sha256(content).hexdigest()
+        if digest != current(lineage)["register_sha256"]:
+            raise ValueError("this is not the register that the lineage names for the current revision; attach it first")
+        if args.command == "total":
+            report = total_quantities(register, current(lineage))
+        else:
+            export = build_export(register, digest, lineage)
+            check_again = verify_export(export)
+            if check_again["result"] == "CHANGED":
+                raise ValueError("the export does not pass its own check: " + "; ".join(check_again["problems"]))
+            write_new(args.out, as_text(export))
+            report = {**export["parts"]["statement"], "totals": export["parts"]["totals"], "open": export["parts"]["open"],
+                      "written_to": Path(args.out).name, "file_sha256": sha256(args.out)}
+        print(as_text(report), end="")
+        return {"TOTALS": 0, "BLOCKED": 1}.get(report["result"], 2)
+    except (OSError, UnicodeError, ValueError, RuntimeError, ImportError) as exc:
+        print(f"REFUSED: {exc}")
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
