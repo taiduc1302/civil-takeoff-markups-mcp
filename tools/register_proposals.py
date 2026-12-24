@@ -60,6 +60,13 @@ def write_new(path, text):
             os.unlink(part_name)
 
 
+def json_name(path):
+    """The name for a new file. The steps after this one look at *.json only and would not see another ending."""
+    if path and Path(path).suffix != ".json":
+        raise ValueError(f"{Path(path).name}: the name of the new file must end in .json")
+    return path
+
+
 def as_text(value):
     return json.dumps(value, indent=2, ensure_ascii=False) + "\n"
 
@@ -187,6 +194,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     utf8_output()
     try:
+        json_name(args.out)
         register, report = add_proposals(load_json(args.register) if args.register else None,
                                          load_proposals(args.proposals), args.by, now())
         report["written_to"] = None

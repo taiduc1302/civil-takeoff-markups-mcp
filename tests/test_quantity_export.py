@@ -21,6 +21,7 @@ from revision_lineage import add_revision, attach_register, current  # noqa: E40
 
 AT = "2026-12-23T20:00:00Z"
 SHA = {"A": "a" * 64, "B": "b" * 64}
+SAVED = {"A": "e" * 64, "B": "d" * 64}  # every revision has its own file with the markups
 # At 1:500 one metre is 2 mm on paper, 5.669291 points. All quantities below are worked out from that by hand.
 M = 72 / 12.7
 UNITS = {"Length": "m", "Area": "m2", "Volume": "m3", "Count": "ea"}
@@ -42,7 +43,7 @@ def row(plan_id, kind, pts, quantity, bid_item="33.01", revision="A", states=("A
             "source_revision": revision, "source_sha256": SHA[revision], "page_index": 0, "measurement_type": kind,
             "unit": unit, "do_not_sum": False, "bid_item_id": bid_item, "geometry": {"points": pts},
             "computed_quantity": quantity,
-            "native_readback": {"saved_pdf_sha256": "e" * 64, "source_pdf_sha256": SHA[revision], "native_markup_id": ident,
+            "native_readback": {"saved_pdf_sha256": SAVED[revision], "source_pdf_sha256": SHA[revision], "native_markup_id": ident,
                                 "measurement_type": kind, "unit": unit, "quantity": quantity, "points": pts},
             "location_check": {"image_sha256": "c" * 64, "on_intended_feature": True, "checked_by": "Fictional Person"},
             "independent_evidence": {"kind": "schedule", "ref": "synthetic list", "value": quantity}, "events": []}
@@ -138,13 +139,46 @@ class TotalTests(unittest.TestCase):
             return report["result"], "; ".join(report["open"]), [item["plan_id"] for item in report["dropped"]]
         self.assertEqual(result([("A", register(PIPES[0]))]), ("TOTALS", "", []))
         self.assertEqual(result([("A", register(*PIPES))]), (
-            "BLOCKED", "S-M2 was in the register of revision A and is not in this one; measure it again, or name it as dropped", []))
+            "BLOCKED", "S-M2 was in the register of revision A and does not count in this one; "
+                       "measure it again, or name it as dropped", []))
         self.assertEqual(result([("A", register(*PIPES))], ["s-m2"]), ("TOTALS", "", ["S-M2"]))
         self.assertIn("revision A is missing", result([("A", None)])[1])
         self.assertEqual(result([("A", {})]), ("TOTALS", "", []))
         self.assertIn("revision A never had a register", total_quantities(now, source, [("A", {})])["notes"][0])
         with self.assertRaisesRegex(ValueError, "nothing of that name is missing: s-m1"):
             result([("A", register(*PIPES))], ["S-M1", "S-M2"])
+
+    def test_a_row_that_is_only_kept_for_reference_has_not_been_measured_again(self):
+        source, before = current(lineage("A", "B")), [("A", register(*PIPES))]
+        counts = row("S-M1", "Length", line(100, 200, 50), 50, revision="B")
+        aside = row("S-M2", "Length", line(100, 300, 25.5), 25.5, revision="B", do_not_sum=True,
+                    subject="REFERENCE - DO NOT SUM | S-M2 | old line", states=("AI_PROPOSED", "MEASURED"))
+        report = total_quantities(register(counts, aside), source, before)
+        self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
+        self.assertIn("S-M2 was in the register of revision A and does not count in this one", "; ".join(report["open"]))
+        report = total_quantities(register(counts, aside), source, before, ["S-M2"])
+        self.assertEqual((report["result"], report["totals"][0]["quantity"]), ("TOTALS", 50))
+        # The other way round nothing is missing: a check line of revision A never counted, so it need not come back.
+        check_line = row("S-M2", "Length", line(100, 300, 25.5), 25.5, do_not_sum=True,
+                         subject="QA CHECK - DO NOT SUM | S-M2 | trace", states=("AI_PROPOSED", "MEASURED"))
+        self.assertEqual(total_quantities(register(counts), source, [("A", register(PIPES[0], check_line))])["result"], "TOTALS")
+
+    def test_the_readback_of_an_older_revision_is_none_for_this_one(self):
+        now = row("S-M1", "Length", line(100, 200, 50), 50, revision="B")
+        source, before = current(lineage("A", "B")), [("A", register(PIPES[0]))]
+        self.assertEqual(total_quantities(register(now), source, before)["result"], "TOTALS")
+        for old_file in (SAVED["A"], SAVED["A"].upper(), SHA["A"]):  # the file with the old markups, or the old drawing
+            native = dict(now["native_readback"], saved_pdf_sha256=old_file)
+            relabelled = row("S-M1", "Length", line(100, 200, 50), 50, revision="B", native_readback=native)
+            report = total_quantities(register(relabelled), source, before)
+            with self.subTest(old_file=old_file[:4]):
+                self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
+                self.assertIn("markups[0]: read back from a file of an earlier revision", "; ".join(report["open"]))
+        # The same drawing under a new letter: the file with the markups may be the same one as well.
+        found = {"pdf_sha256": SHA["A"], "reader": "synthetic", "sheets": sheets("a")}
+        again = row("S-M1", "Length", line(100, 200, 50), 50, source_revision="B")
+        report = total_quantities(register(again), current(add_revision(lineage("A"), "B", found)), before)
+        self.assertEqual(report["result"], "TOTALS", report["open"])
 
     def test_qa_only_rows_are_left_out_by_name_and_do_not_block(self):
         check_line = row("QA-1", "Length", line(100, 200, 50), 50, subject="QA CHECK - DO NOT SUM | QA-1 | trace",
@@ -242,6 +276,23 @@ class SharedStretchTests(unittest.TestCase):
         circle = [[50 + 20 * math.cos(a / 50 * math.pi), 50 + 20 * math.sin(a / 50 * math.pi)] for a in range(100)]
         half_plane = [[50, 0], [200, 0], [200, 200], [50, 200]]
         self.assertAlmostEqual(area_on(circle, half_plane), 50 * 400 * math.sin(math.pi / 50) / 2, places=6)
+
+    def test_a_flat_crossing_is_still_a_crossing(self):
+        base = [[0, 0], [400, 0]]
+        for degrees in (45, 22.5, 15, 11.25):  # the usual bends and branches
+            x, y = (math.cos(math.radians(degrees)), math.sin(math.radians(degrees)))
+            across = [[200 - 150 * x, -150 * y], [200 + 150 * x, 150 * y]]
+            branch = [[200, 0], [200 + 150 * x, 150 * y]]
+            for other in (across, branch):
+                with self.subTest(degrees=degrees, other=other):
+                    self.assertEqual((length_on(other, base), length_on(base, other)), (0, 0))
+        bend = [[100, -100], [200, 0], [200 + 150 * math.cos(math.radians(11.25)), 150 * math.sin(math.radians(11.25))]]
+        self.assertEqual((length_on(bend, base), length_on(base, bend)), (0, 0))  # steep before the line and flat after it
+        flat = [[200 - 150 * math.cos(math.radians(5)), -150 * math.sin(math.radians(5))],
+                [200 + 150 * math.cos(math.radians(5)), 150 * math.sin(math.radians(5))]]
+        self.assertAlmostEqual(length_on(flat, base), 2 / math.sin(math.radians(5)), places=3)  # nearly side by side
+        beside = [[200, 0], [220, 0], [300, 30]]  # 20 points on the line, and then away from it
+        self.assertAlmostEqual(length_on(beside, base), 20 + 1 / math.sin(math.atan2(30, 80)), places=3)
 
     def test_a_short_line_on_a_long_one_is_no_crossing(self):
         stub = row("S-T", "Length", [[200, 200], [204, 200]], 0.71)  # 4 points, less than a crossing may have
@@ -360,18 +411,101 @@ class ExportTests(unittest.TestCase):
         def approved(parts):
             parts["statement"]["result"] = "APPROVED"
 
+        def number_for_no(parts):  # 0 == False, but not in JSON
+            parts["statement"]["commercial_handoff_authorized"] = 0
+
+        def yes_for_one(parts):
+            parts["open"]["unconfirmed_decisions"] = False
+
+        def forget_decisions(parts):
+            parts["open"]["unconfirmed_decisions"] = 2
+
+        def forget_notes(parts):
+            del parts["open"]["notes"]
+
+        def say_approved(parts):
+            parts["open"]["approved_by"] = "somebody"
+
+        def source_remark(parts):
+            parts["source"]["note"] = "approved"
+
+        def entry_remark(parts):
+            parts["source"]["lineage"][0]["note"] = "approved"
+
+        def readback_remark(parts):
+            parts["readback"]["ID-S-M1"]["note"] = "approved"
+
+        def row_remark(parts):
+            parts["measurements"][0]["approved"] = True
+
+        def dropped(parts):
+            parts["excluded"]["dropped"] = ["S-M9"]
+
+        def dropped_from_nowhere(parts):
+            parts["excluded"]["dropped"] = [{"plan_id": "S-M9", "last_on_revision": "Z"}]
+
+        def no_first_step(parts):
+            parts["review"]["ID-S-M1"] = parts["review"]["ID-S-M1"][-1:]
+
+        def step_remark(parts):
+            parts["review"]["ID-S-M1"][0]["by"] = "somebody"
+
+        def backwards(parts):
+            parts["review"]["ID-S-M1"][1]["at"] = "2026-12-22T20:00:00Z"
+
+        def no_hash(parts):
+            parts["source"]["lineage"][0]["register_sha256"].insert(0, "none")
+
+        def skipped_step(parts):
+            del parts["review"]["ID-S-M1"][1]
+
+        def nobody_decided(parts):
+            parts["review"]["ID-S-M1"].append(dict(parts["review"]["ID-S-M1"][-1], to="ESTIMATOR_REVIEWED"))
+            parts["measurements"][0]["status"] = "ESTIMATOR_REVIEWED"
+            parts["open"]["unconfirmed_decisions"] = 1
+
+        def name_in_it(parts):
+            parts["location_check"]["ID-S-M1"]["checked_by"] = "Fictional Person"
+
         for change, words in ((quantity, "totals: do not follow"), (both, "does not follow from its own geometry"),
                               (approve, "claims more"), (drop_row, "totals: do not follow"), (exclude, "excluded"),
                               (opened, "although something is open"), (status, "status is not the last"),
                               (lose, "malformed"), (revision, "last revision"), (other_register, "last revision"),
                               (extra_geometry, "geometry: another set"), (row_twice, "there twice"),
                               (cut_out, "unknown field: geometry.cutouts"), (two_scales, "this viewport is 1:250"),
-                              (blocked, "blocked, but with totals"), (approved, "unknown result")):
+                              (blocked, "blocked, but with totals"), (approved, "unknown result"),
+                              (number_for_no, "claims more"), (yes_for_one, "open: "), (forget_decisions, "0 decisions"),
+                              (forget_notes, "open: "), (say_approved, "open: "), (source_remark, "source: "),
+                              (entry_remark, "source: "), (readback_remark, "readback: "), (row_remark, "measurements: "),
+                              (dropped, "excluded: "), (dropped_from_nowhere, "excluded: "),
+                              (no_first_step, "starts with AI_PROPOSED"), (step_remark, "malformed step"),
+                              (skipped_step, "AI_PROPOSED"), (nobody_decided, "ESTIMATOR_REVIEWED"),
+                              (name_in_it, "name of a person"), (backwards, "dated before"), (no_hash, "source: ")):
             with self.subTest(change=change.__name__):
                 report = self.tampered(change)
                 self.assertEqual((report["result"], report["totals"]), ("CHANGED", []))
                 self.assertRegex("; ".join(report["problems"]), words)
                 self.assertRegex("; ".join(self.tampered(change, rehash=False)["problems"]), "changed part")
+
+    def test_a_note_that_was_taken_out_is_noticed(self):
+        rows = register(PIPES[0], row("T-1", "Length", line(100, 200, 50), 50, "31.02"))
+        self.export = build_export(rows, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, rows), {})
+        self.assertEqual(verify_export(self.export)["result"], "INTACT")
+        self.assertIn("open: a note is gone", self.tampered(lambda parts: parts["open"]["notes"].clear())["problems"][0])
+
+    def test_a_decision_travels_without_the_name(self):
+        rows = register(add_event(PIPES[0], "ESTIMATOR_REVIEWED", "agent", AT, review={
+            "reviewer": "Fictional Person", "decision_ref": "SYN-1", "decided_on": "2026-12-23"}))
+        self.export = build_export(rows, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, rows), {})
+        self.assertEqual(verify_export(self.export)["open"]["unconfirmed_decisions"], 1)
+
+        def none_left(parts):
+            parts["open"]["unconfirmed_decisions"] = 0
+        self.assertIn("1 decisions", self.tampered(none_left)["problems"][0])
+
+        def signed(parts):
+            parts["review"]["ID-S-M1"][-1]["review"]["reviewer"] = "Fictional Person"
+        self.assertIn("name of a person", self.tampered(signed)["problems"][0])
 
     def test_excluded_rows_travel_with_their_label(self):
         check_line = row("QA-1", "Length", line(100, 200, 50), 50, subject="QA CHECK - DO NOT SUM | QA-1 | trace",
@@ -407,14 +541,22 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn(name, text)
         self.assertIn("SYN-1", text)
         self.assertEqual(verify_export(export)["result"], "INTACT")
-        for path in ("C:\\Users\\somebody\\list.xlsx", "see /home/somebody/list", "\\\\server\\share", "file:///x"):
+        for path in ("C:\\Users\\somebody\\list.xlsx", "see /home/somebody/list", "\\\\server\\share", "file:///x",
+                     "W:Shared\\list.xlsx", "W:My lists\\list.xlsx", "/c/Users/somebody/list", "(/w/Shared/list)",
+                     "//server/share/list", "~/list", "~somebody/list",
+                     "%USERPROFILE%\\list", "$HOME/list", "${HOME}/list", "$env:USERPROFILE\\list", "/Volumes/disk/list",
+                     "/srv/lists/one", "\\Users\\somebody\\list", "Users\\somebody\\list", "smb://server/share"):
             bad = register(row("S-M1", "Length", line(100, 200, 50), 50,
                                independent_evidence={"kind": "schedule", "ref": path, "value": 50}))
-            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "path of this computer"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "looks like a path of this computer"):
                 build_export(bad, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, bad), {})
-        fine = register(row("S-M1", "Length", line(100, 200, 50), 50,
-                            independent_evidence={"kind": "schedule", "ref": "profile: sheet 1:500, and/or list", "value": 50}))
-        build_export(fine, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, fine), {})
+        for text in ("profile: sheet 1:500, and/or list", "1/2 in, 5/8 in", "0.45 m/s, 12 m3/h", "C.E. 0+005.00 to 0+055.00",
+                     "W: 1.9 m, H: 2 m", "https://example.org/lists/one.html", "S/W and N/E", "slope 2H:1V", "list 12/23/2026",
+                     "50%/50%", "~5/8 in", "A / B / C", "$/m, about $12/m", "N/A", "sheet C-101/C-102"):
+            fine = register(row("S-M1", "Length", line(100, 200, 50), 50,
+                                independent_evidence={"kind": "schedule", "ref": text, "value": 50}))
+            with self.subTest(text=text):
+                build_export(fine, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, fine), {})
 
     def test_only_the_register_in_force_is_exported(self):
         with self.assertRaisesRegex(ValueError, "attach it first"):
@@ -481,6 +623,27 @@ class CommandTests(unittest.TestCase):
         self.assertIn("lineage.json is out of date: it does not contain lineage-2.json", said)
         self.assertIn("attach it first", self.run_main("total", self.register, "--lineage", self.dir / "lineage-2.json", code=2))
 
+    def test_newer_lineage_that_cannot_be_read_is_not_passed_over(self):
+        newer = add_revision(json.loads(self.lineage.read_text(encoding="utf-8")), "B", {
+            "pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")})
+        whole, edited = json.dumps(newer), copy.deepcopy(newer)
+        edited["revisions"][1]["note"] = "typed in by hand"
+        other = self.dir / "lineage-2.json"
+        for name, content in (("saved with a byte order mark", b"\xef\xbb\xbf" + whole.encode()),
+                              ("edited", json.dumps(edited).encode()),
+                              ("cut off", whole[:-40].encode()), ("empty", b""), ("in UTF-16", whole.encode("utf-16"))):
+            other.write_bytes(content)
+            with self.subTest(name):
+                self.assertIn("REFUSED: lineage-2.json", self.run_main("total", self.register, "--lineage", self.lineage, code=2))
+        other.write_text(json.dumps({"some": "list"}), encoding="utf-8")  # readable, and no lineage
+        self.run_main("total", self.register, "--lineage", self.lineage)
+
+    def test_the_export_has_to_be_a_json_file(self):
+        for name in ("export", "export.txt", "export.JSON"):
+            said = self.run_main("export", self.register, "--lineage", self.lineage, "--out", self.dir / name, code=2)
+            self.assertIn("must end in .json", said)
+            self.assertFalse((self.dir / name).exists())
+
     def test_changed_or_older_register_is_refused(self):
         text = self.register.read_text(encoding="utf-8")
         self.register.write_text(text + " ", encoding="utf-8")
@@ -502,6 +665,7 @@ class CommandTests(unittest.TestCase):
         for cut in (len(whole) // 3, len(whole) - 3):  # a file cut off in the middle
             self.out.write_text(whole[:cut], encoding="utf-8")
             self.assertIn("REFUSED", self.run_main("verify", self.out, code=2))
+            self.out.unlink()
             self.register.write_text(self.register.read_text(encoding="utf-8")[:-3], encoding="utf-8")
             self.assertIn("REFUSED", self.run_main("total", self.register, "--lineage", self.lineage, code=2))
 
