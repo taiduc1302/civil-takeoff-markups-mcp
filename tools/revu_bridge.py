@@ -31,8 +31,8 @@ import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from bridge_host import (AUTHOR, SHAPES, HostError, HostTimeout, Refused, asked, capability_refusals, classify,
-                         count_route, describe, document_refusals, file_hash, problem, scale_refusals)
+from bridge_host import (AUTHOR, SHAPES, VERSION, Refused, asked, capability_refusals, classify, count_route, describe,
+                         document_refusals, file_hash, problem, scale_refusals)
 from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, add_event, differs, digest, drawn_quantity, drawn_twice,
                              fingerprint, moment, part, points, proposal_key, scale_problems, status_of, two_ratios,
                              validate)
@@ -678,7 +678,8 @@ def read_back(plan, saved_pdf, written=None, host=None, approval=None):
 def record(register, receipt, by, at=None):
     """Take a receipt into the register: (new register, [native ids recorded as MEASURED], [{markup_id, why}]).
 
-    Whether a row is MEASURED is decided by markup_register.add_event. A simulated number is never recorded.
+    Whether a row is MEASURED is decided by markup_register.add_event. A simulated number is never recorded, and
+    neither is one from a program whose exact version nobody wrote down.
     """
     if not isinstance(receipt, dict) or receipt.get("kind") != "bridge receipt":
         raise Refused([problem("receipt", "MISSING", "expected a receipt made by the readback step")])
@@ -687,11 +688,14 @@ def record(register, receipt, by, at=None):
         raise Refused([problem("register", "MALFORMED", text) for text in errors])
     register, at, recorded, still_open = copy.deepcopy(register), at or now_text(), {}, []
     places = {row["markup_id"]: index for index, row in enumerate(register["markups"])}
+    version = (receipt["host"] or {}).get("host_version")
     created_by = "MCP" if receipt["route"] == "bridge" else (receipt["host"] or {}).get("created_by", "GUI")
     for result in receipt["operations"]:
         name, why = result["markup_id"], list(result["problems"])
         if receipt["stand_in"]:
             why.append("simulated by the stand-in; a simulated number moves no status")
+        if not isinstance(version, str) or not VERSION.fullmatch(version):
+            why.append("the exact version of the program that saved the file is not recorded, like 21.10")
         if name not in places:
             why.append("the register has no such row any more")
         elif not why:
@@ -766,7 +770,7 @@ def parser():
     made.add_argument("--saved", required=True, help="the PDF as it was saved after the write")
     made.add_argument("--written", help="the result of the write command, if there was one")
     made.add_argument("--by", required=True, help="who records this")
-    made.add_argument("--host-version", help="exact version of the program that saved the file, if somebody looked")
+    made.add_argument("--host-version", help="exact version of the program that saved the file, like 21.10; without it no status moves")
     made.add_argument("--created-by", choices=("GUI", "MCP"), default="GUI",
                       help="MCP if an agent sent the payload over its own connection; that needs --approval")
     made.add_argument("--approval", help="the approval to write, if the payload was sent by an agent")

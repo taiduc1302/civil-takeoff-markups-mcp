@@ -14,7 +14,7 @@
 | write | looks what is there already, sends the rest once, looks again, saves | there is no approval, or the payload, the file or the host changed since |
 | readback | reads the **saved** file and compares every markup with the plan | the file is as it was before the write, or shows another drawing |
 | receipt | says for every operation `RECONCILED` or `OPEN`, with the reasons | |
-| register | takes the readback into a new register file. Whether the row becomes `MEASURED` is decided by the rules of the [register](markup-register-v2.md) | the row changed since the payload was made |
+| register | takes the readback into a new register file. Whether the row becomes `MEASURED` is decided by the rules of the [register](markup-register-v2.md) | the row changed since the payload was made, the number is simulated, or the exact version of the program is not recorded |
 
 The approval is one to **write proposals into a copy**. It is not a review of any quantity, and `authenticated` is always `false`: nobody checks who gave it. For the real program the command takes it only at a terminal.
 
@@ -63,10 +63,12 @@ This is the way for the real program today, and it needs no connector at all:
 cp sheet.pdf copy.pdf
 python tools/revu_bridge.py payload register.json --pdf sheet.pdf --revision A --target copy.pdf --out plan.json --checklist steps.txt
 # draw what steps.txt says into the copy and save it
-python tools/revu_bridge.py readback plan.json register.json --saved copy.pdf --by "Your Name" --receipt receipt.json --out register-2.json
+python tools/revu_bridge.py readback plan.json register.json --saved copy.pdf --host-version 21.10 --by "Your Name" --receipt receipt.json --out register-2.json
 ```
 
-If an agent sends the payload over its own connection, that is a write as well: run `approve` first, and give the approval to `readback` with `--created-by MCP --approval approval.json`. `--host-version` notes the version that somebody looked up. Both are typed in, so neither is proof.
+`--host-version` is the exact version of the program that saved the file, from Help, About. Without it no status moves. It is typed in, so it is no proof.
+
+If an agent sends the payload over its own connection, that is a write as well: run `approve` first, and give the approval to `readback` with `--created-by MCP --approval approval.json`.
 
 A markup is found by the operation id in its subject. Without one it is found by the plan id, if exactly one measurement in the file carries it and its subject is the planned one. A line drawn by hand may be up to 1 pt off the proposal, with any number of extra clicks; the register then holds the points that were drawn. Measurements in the file that nobody planned are listed, and the command ends with exit code 1.
 

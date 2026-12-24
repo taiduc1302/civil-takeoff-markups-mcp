@@ -493,7 +493,7 @@ class ReadbackTests(BridgeCase):
     def hand(self, *marks, row=None, **options):
         """(register, receipt) of markups that a person drew and saved."""
         register = self.register(row or self.row())
-        return register, read_back(self.plan(register), self.draw(*marks, **options), host={"created_by": "GUI"})
+        return register, read_back(self.plan(register), self.draw(*marks, **options), host={"created_by": "GUI", "host_version": "21.10"})
 
     def test_simulated_numbers_reconcile_and_still_move_no_status(self):
         register, receipt = self.drawn(self.row(), self.row("R-1", "Area", SQUARE))
@@ -651,6 +651,11 @@ class ReadbackTests(BridgeCase):
         plan = make_plan(register, sheet, "A", self.dir / "work.pdf")
         receipt = read_back(plan, ROOT / "examples/synthetic_sheet_marked.pdf")
         updated, recorded, still_open = record(register, receipt, "agent")
+        self.assertEqual((receipt["result"], updated, recorded), ("RECONCILED", register, []))
+        self.assertTrue(all("exact version of the program" in entry["why"] for entry in still_open))
+        # With a version, here an invented one, the same file moves both rows.
+        receipt = read_back(plan, ROOT / "examples/synthetic_sheet_marked.pdf", host={"host_version": "0.0"})
+        updated, recorded, still_open = record(register, receipt, "agent")
         self.assertEqual((recorded, still_open), (["MUACCEXIPACWGRDZ", "UFVWCXDAJBVLHMIE"], []))
         self.assertEqual([row["computed_quantity"] for row in updated["markups"]], [73.4, 66.0])
         self.assertEqual(len(receipt["measurements_not_in_the_plan"]), 7)
@@ -747,7 +752,7 @@ class CommandTests(BridgeCase):
         self.assertEqual((code, "typed at a terminal" in text), (2, True))
         saved = self.draw(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"))
         code, text = self.call("readback", plan, register, "--saved", saved, "--by", "agent", "--receipt", self.file("r.json"),
-                               "--out", self.file("register-2.json"))
+                               "--out", self.file("register-2.json"), "--host-version", "21.10")
         self.assertEqual((code, json.loads(text)["measured"]), (0, ["HAND0"]))
 
     def test_refusals_end_with_exit_2_and_leave_nothing(self):

@@ -34,7 +34,8 @@ KEYS = {("PolyLine", "Perimeter"): ("/PolyLineDimension", 130, "m"), ("Polygon",
 def measure_text(ratio):
     """The /Measure dictionary of a scale, in the form of the saved example."""
     number = "<< /Type /NumberFormat /U ({}) /C {} /D 100 /SS () >>"
-    return (f"<< /Type /Measure /Subtype /RL /R (1 mm = {ratio / 1000:g} m) /X [ {number.format('m', f'{ratio * 0.0254 / 72:.7g}')} ] "
+    per_point = f"{ratio * 0.0254 / 72:.7g}"
+    return (f"<< /Type /Measure /Subtype /RL /R (1 mm = {ratio / 1000:g} m) /X [ {number.format('m', per_point)} ] "
             f"/D [ {number.format('m', 1)} ] /A [ {number.format('sq m', 1)} ] >>")
 
 
@@ -66,7 +67,8 @@ def _path(text, closed):
         pts = [(float(words[i + 1]), float(words[i + 2])) for i in range(0, len(words), 3)]
     except (IndexError, ValueError):
         raise HostError(BARE) from None
-    if words[::3] != ["M"] + ["L"] * (len(pts) - 1) or len(pts) < (3 if closed else 2) or not all(map(math.isfinite, sum(pts, ()))):
+    if words[::3] != ["M"] + ["L"] * (len(pts) - 1) or len(pts) < (3 if closed else 2) \
+            or not all(map(math.isfinite, sum(pts, ()))):
         raise HostError(BARE)
     return pts
 
@@ -76,8 +78,9 @@ class StandIn(Transport):
 
     fail: {method: [what happens at the next calls]}, for tests. An exception is raised instead of the call. For
     add_markups also "timeout after" (done, but no answer), "timeout late" and "timeout later" (done after the next
-    look, or the one after it), "partial" (half of it, then an error) and "answer" (done, but the answer is useless); for save "lie" (says yes, saves
-    nothing). None is a normal call. distort: a function that may change a markup before it is written.
+    look, or the one after it), "partial" (half of it, then an error) and "answer" (done, but the answer is useless);
+    for save "lie" (says yes, saves nothing). None is a normal call. distort: a function that may change a markup
+    before it is written.
     """
 
     def __init__(self, target, fail=None, distort=None, **about):
