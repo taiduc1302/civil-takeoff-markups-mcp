@@ -1,0 +1,101 @@
+# One takeoff in one folder
+
+`tools/takeoff.py` joins the other tools: drawing, lines, register, markups, readback, open points, report. It works offline and needs Python and PyMuPDF. **It has no connection to Revu.** Somebody else draws the markups and saves the file; this tool prepares that step and reads the result.
+
+## Try it from start to report
+
+Run this in the folder of the repository. The drawing is the synthetic sheet, and the marked file next to it was once saved by the real program.
+
+```bash
+pip install pymupdf
+python tools/takeoff.py start my-job --pdf examples/synthetic_sheet.pdf --revision A
+python tools/takeoff.py candidates my-job --plan examples/takeoff_plan_synthetic.json   # exits 1: a contradiction, and a count it cannot do
+python tools/takeoff.py propose my-job --by "Your Name"
+python tools/takeoff.py dry-run my-job --simulate
+python tools/takeoff.py readback my-job --saved examples/synthetic_sheet_marked.pdf --by "Your Name"   # exits 1
+python tools/takeoff.py report my-job   # exits 1: nothing is measured
+```
+
+What you should see:
+
+- `candidates` finds two duct runs, 73.40 m and 66.00 m, and shows `CHECK` for the first one, because the schedule prints 75.0 m. Open the pictures `candidate-*.png`: the red line is what would be measured.
+- `dry-run` draws nothing. `steps-1.txt` is for a person, `bridge-1.json` for an agent that has its own connection. With `--simulate` the stand-in goes through the steps on a copy of its own. It is not Revu, and its numbers move no status.
+- `readback` finds the four markups in the saved file with the same numbers and still takes none of them: nobody wrote down which version of the program saved that file.
+- `report` shows everything as PROPOSED and UNVERIFIED, and no total.
+
+To see the later steps, type in an invented version. Nothing in such a job is evidence:
+
+```bash
+python tools/takeoff.py readback my-job --saved examples/synthetic_sheet_marked.pdf --by "Your Name" --host-version 0.0
+python tools/takeoff.py look my-job --plan-id S-M2 --by "Your Name"    # QA_CHECKED
+python tools/takeoff.py look my-job --plan-id S-M1 --by "Your Name"    # exits 1: 75.0 against 73.4, a person decides
+python tools/takeoff.py report my-job                                  # exits 1, still no total
+```
+
+## The takeoff plan
+
+A person decides what is measured. The plan is a JSON file; [examples/takeoff_plan_synthetic.json](../examples/takeoff_plan_synthetic.json) is one to copy.
+
+| Field | Content |
+|---|---|
+| `scope` | Optional: `decided_by` and `reference`. Taken as typed |
+| `views` | Every view with its scale: `viewport`, `page_index`, `box`, `resolved`, `verified`, as in the [register](markup-register-v2.md). Without a tested scale nothing is proposed |
+| `rows` | One for each measurement: `plan_id`, `subject` (`SCOPE \| plan_id \| description`), `measurement_type`, `page_index` from zero, `do_not_sum`; optional `bid_item_id`, `station`, `note` |
+| `near` | For a length: points on the drawn line, at least its start and its end. The tool finds the line or refuses. `part: true` takes a stretch of a longer line; `tolerance_pt` is 1 if it is not given |
+| `points` | Instead of `near`, the shape itself, for an area or a line that is not on the drawing. Nothing compares it with the drawing |
+| `printed` | What the drawing says about this quantity: `kind`, `ref`, `value`. This is the independent evidence |
+
+All coordinates are PDF user space, y counted up. `python tools/target_paths.py sheet.pdf --near "X,Y" --list` shows the lines near a point ([notes](vector-paths.md)).
+
+A row with neither `near` nor `points`, and every count and volume, is `BY_HAND`: it stays in the report as open.
+
+## The steps
+
+| Command | Adds to the folder | Status afterwards |
+|---|---|---|
+| `start` | `drawing-1.pdf`, a copy that is never written to, and `lineage-1.json` | |
+| `candidates` | `plan-N.json`, `candidates-N.json`, a picture for every line | none; nothing is in the register yet |
+| `propose` | `register-N.json` with every row that was found | `AI_PROPOSED` |
+| `dry-run` | `work-N.pdf` to draw in, `steps-N.txt`, `bridge-N.json` | the same |
+| `readback` | `readback-N.json`, a picture of every saved markup, the next register | `MEASURED`, if the saved file agrees in every point and the version is given |
+| `look` | the next register | `QA_CHECKED`, if somebody found the markup on the right feature and the independent evidence agrees |
+| `send-back` | the next register | `REJECTED-REWORK`, with the reason. Then change the plan and go on with `candidates` |
+| `revise` | the next drawing, `compare-N.json` | every quantity of the old revision stops counting |
+| `exceptions` | nothing | shows what is open |
+| `report` | `report-N.md` and `export-N.json` | |
+
+Files are only added, never changed, so every earlier state is still there. A step that was broken off can be repeated.
+
+Everything the tools know is in the folder, and it holds your drawing. **Keep it out of this repository** and out of any public place. Nothing is sent anywhere. The report and the export contain no names of the people who recorded something and no paths of your computer. They do contain your subjects, references and reasons; read them before you pass them on.
+
+## Without Revu, without a connection, with a scan
+
+- **No connection to the program:** give `steps-N.txt` to a person. They draw into the work copy, save it, and `readback` reads it.
+- **No program at all:** the work stops after `dry-run`. The report shows PROPOSED and UNVERIFIED.
+- **A scan, a line the tool refuses, or a shape it cannot find:** a person draws it with the subject of the plan row and saves. `takeoff.py adopt JOB --saved FILE --by NAME` takes the shape over as a proposal; then `dry-run`, and `readback` with the same file. Counts and volumes cannot be taken over.
+- **An agent with its own connection:** it needs an approval to write first, see [revu-bridge.md](revu-bridge.md). Then `readback ... --created-by MCP --approval approval.json`.
+
+## What the words in the report mean
+
+| Word | Meaning |
+|---|---|
+| NOT PROPOSED | in the plan, not in the register; the reason is under the open points |
+| PROPOSED | a line and a computed quantity. Nobody measured anything |
+| MEASURED | the PDF tool gave the number, and it was read from the saved file |
+| QA_CHECKED | somebody looked, and other evidence agrees. An agent can do that; it is no review |
+| HUMAN REVIEW | the file says that a person decided. Ask that person |
+| SENT BACK | wrong, with the reason |
+| UNVERIFIED | beside any of them: do not use the number |
+
+Totals appear only if nothing is open: not in the register, not in the plan, and not in the saved file. A person's decision is recorded with `tools/markup_register.py event` at a terminal, with `--out` as the next `register-N.json` in the folder. The report repeats it as one to confirm.
+
+## What was tested, and what was not
+
+`tests/test_takeoff.py` goes the whole way on made-up drawings and on the example, repeats steps, breaks them off in the middle and edits files between them. No live Revu was used, for this tool or for any other in this repository, and there is no version of Revu for which this has been shown to work. What the vendor documents and what was seen once is listed in [revu-bridge.md](revu-bridge.md).
+
+Limits that this tool adds to those of the others:
+
+- The names after `--by`, the version after `--host-version` and the `scope` of the plan are taken as typed.
+- `look` records that somebody looked. It cannot know whether anybody did.
+- A change that somebody makes in the PDF after the last `readback` is not noticed until the file is read again.
+- One folder is for one drawing set and one person at a time.
