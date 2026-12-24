@@ -1,0 +1,24 @@
+[
+  {
+    "viewport": "plan view, not the profile below it",
+    "page_index": 0,
+    "box": [190, 880, 1640, 1500],
+    "resolved": {"ratio": 500, "read_from": "SCALE 1:500 under the plan title"},
+    "verified": {
+      "basis": "duct centreline from station 0+000 to the bend printed at STA 0+095.00",
+      "known_m": 95.0,
+      "points": [[210.0, 1024.0], [748.583, 1024.0]]
+    }
+  },
+  {
+    "viewport": "profile, 1:500 across and 1:100 up",
+    "page_index": 0,
+    "box": [150, 150, 1700, 600],
+    "resolved": {"ratio": 500, "read_from": "H 1:500 beside the profile title"},
+    "verified": {
+      "basis": "station grid from 0+000 to 0+240",
+      "known_m": 240,
+      "points": [[210.0, 204.0], [1570.63, 204.0]]
+    }
+  }
+]

@@ -331,6 +331,21 @@ class HiddenTests(PathCase):
         found = choose_path(report, [(120, 200), (350, 200)], part=True)
         self.assertEqual((found["length_pt"], found["points"][0]), (230, [120, 200]))
 
+    def test_part_of_a_line_that_leaves_the_page_or_a_clip_elsewhere(self):
+        """Lines of a neighbouring sheet often run far beyond the page. The stretch that shows can be chosen."""
+        long, clip = way((-500, 200), (1100, 200)), "q 100 0 200 400 re W n" + way((50, 200), (500, 200)) + " Q "
+        for name, content in (("page", long), ("clip", clip)):
+            report = self.report(content)
+            with self.subTest(name):
+                found = choose_path(report, [(120, 200), (280, 200)], part=True)
+                self.assertEqual((found["length_pt"], found["covered"]), (160, []))
+                self.refused("runs outside|cut off by a clip", report, [(120, 200), (700 if long is content else 320, 200)], part=True)
+
+    def test_line_that_runs_back_over_itself_is_refused(self):
+        """550 pt in the file, 450 pt on the sheet."""
+        self.refused("runs twice over the same stretch", self.report(way((50, 200), (400, 200), (300, 200), (300, 100))),
+                     [(50, 200), (300, 100)])
+
     def test_scan_is_called_a_scan(self):
         for name, content, words in (("picture only", "", "An image covers 100% of this page: it is a scan"),
                                      ("picture and frame", " 10 10 580 380 re S", "it is a scan"),
@@ -537,16 +552,15 @@ class ViewTests(PathCase):
 
     def test_profile_on_the_repository_sheet_gives_no_length(self):
         """Along the profile 1:500 even passes the test with its own grid. Only the printed note tells."""
-        report = repository_sheet()
-        view = {"viewport": "profile", "page_index": 0, "box": [150, 150, 1700, 600],
-                "resolved": {"ratio": 500, "read_from": "H 1:500"},
-                "verified": {"basis": "grid stations 0+000 to 0+240", "known_m": 240, "points": [[210, 204], [1570.63, 204]]}}
+        report, views = repository_sheet(), json.loads((ROOT / "examples" / "views_synthetic.json").read_text(encoding="utf-8"))
         surface = next(line for line in list_lines(report, [(210, 1584 - 1164.57)], within=3) if line["segments"] > 100)
         chosen = choose_path(report, [surface["from"], surface["to"]])
-        found = preview_length(report, chosen, [view])
+        found = preview_length(report, chosen, views)
         self.assertIsNone(found["length_m"])
         self.assertEqual(len(found["blocked"]), 1)
         self.assertIn("different scales, for example across and up", found["blocked"][0])
+        run = choose_path(report, [(686.22, 1024), (1054.41, 1084.78)], part=True)  # S-M2, 0+084.00 to 0+150.00
+        self.assertAlmostEqual(preview_length(report, run, views)["length_m"], 66, delta=0.01)
 
     def test_printed_ratios(self):
         for words, expected in (("SCALE 1:500", [500]), ("H 1:500 V 1:100", [500, 100]), ("1:1,000", [1000]), ("1:1 000", [1000]),
