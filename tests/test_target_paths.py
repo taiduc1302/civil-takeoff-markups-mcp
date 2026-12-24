@@ -389,6 +389,14 @@ class PartTests(PathCase):
         self.assertAlmostEqual(choose_path(self.report(hairpin), [(100, 200), (300, 200)], tolerance_pt=0.5, part=True)["length_pt"],
                                200, places=3)
 
+    def test_part_that_starts_near_a_sharp_corner(self):
+        """3 pt before the tip the two sides are 0.5 pt apart, but 6 pt of line lie between them. At the tip it is no matter."""
+        report, side = self.report(way((50, 100), (500, 100), (60, 177))), math.dist((500, 100), (104, 169.3))
+        for near in ([(497, 100), (104, 169.3)], [(104, 169.3), (497, 100)]):
+            self.refused("point [12] more than once", report, near, part=True)
+            self.assertAlmostEqual(choose_path(report, near, tolerance_pt=0.2, part=True)["length_pt"], 3 + side, places=3)
+        self.assertAlmostEqual(choose_path(report, [(499.4, 100.1), (104, 169.3)], part=True)["length_pt"], side, delta=1)
+
     def test_points_in_another_order_are_refused(self):
         error = self.refused("0 fit", self.report(way(*BEND)), [(50, 50), (260, 300), (260, 130)], part=True)
         self.assertIn("another order", error.nearby[0]["why_not"])
