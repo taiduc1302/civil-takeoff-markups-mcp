@@ -407,6 +407,16 @@ class WriteTests(BridgeCase):
         receipt = read_back(plan, self.copy, report)
         self.assertIn("2 markups in the saved file carry this operation id", receipt["operations"][0]["problems"][0])
 
+    def test_old_version_of_the_same_plan_row_in_the_copy(self):
+        *_, report = self.written(self.register(self.row()))
+        self.assertEqual(report["result"], "WRITTEN")
+        moved = self.row(pts=[[100, 220], [383.4646, 220]])
+        self.refused("OLD_VERSION", self.plan, self.register(moved), self.host())
+        self.refused("OLD_VERSION", self.plan, self.register(moved))
+        both = self.register(self.row(), self.row(pts=[[100, 220], [383.4646, 220]], markup_id="SECOND-PIECE"))
+        self.assertEqual(len(self.plan(both, self.host())["operations"]), 2)  # two pieces of one plan row are no old version
+        self.refused("ALREADY_IN_COPY", self.plan, self.register(self.row()))
+
     def test_change_by_somebody_else_stops_the_next_run(self):
         plan, approval, host, _ = self.written(self.reg)
         host.add_markups([plan["operations"][0]["payload"]])  # not through the bridge
@@ -554,6 +564,19 @@ class ReadbackTests(BridgeCase):
                 register, receipt = self.hand(*marks)
                 self.assertIn(words, " ".join(receipt["operations"][0]["problems"]))
                 self.assertEqual(record(register, receipt, "agent")[:2], (register, []))
+
+    def test_payload_that_an_agent_sent_over_its_own_connection_needs_the_approval(self):
+        register, sent = self.register(self.row()), {"host": "Revu", "host_version": "21.10", "created_by": "MCP"}
+        plan = self.plan(register)
+        subject = plan["operations"][0]["payload"]["properties"]["subject"]
+        saved = self.draw(by_hand(subject, RUN, "50.00 m"))
+        self.refused("MISSING", read_back, plan, saved, host=sent)
+        good = approve(plan, "Fictional Estimator", "SYN-1")
+        self.refused("OTHER_PLAN", read_back, plan, saved, host=sent, approval=dict(good, plan_digest="0" * 64))
+        receipt = read_back(plan, saved, host=sent, approval=good)
+        self.assertEqual((receipt["approval"]["reference"], receipt["route"]), ("SYN-1", "by hand"))
+        self.assertEqual(record(register, receipt, "agent")[0]["markups"][0]["created_by"], "MCP")
+        self.assertEqual(capability_tier("Length", dict(self.host().describe(), stand_in=False), [receipt]), "CURRENT_SURFACE_EXPOSED")
 
     def test_label_with_the_plan_id_is_not_taken_for_the_measurement(self):
         label = "<< /Type /Annot /Subtype /FreeText /Rect [ 1 2 3 4 ] /Subj (LABEL | S-M1 | note) /Contents (50.00 m) >>"

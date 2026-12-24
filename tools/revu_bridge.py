@@ -162,19 +162,27 @@ def register_refusals(register, rows, cropboxes):
                        for ids in names.values() if len(ids) > 1]
 
 
-def copy_refusals(source, target, pages, by_hand):
-    """Is the target a working copy of the source: another file that shows the same drawing?"""
+def copy_refusals(source, target, register, rows, by_hand):
+    """Is the target a working copy of the source, another file that shows the same drawing, without old versions in it?"""
     if not target.is_file():
         return [problem("document", "NO_COPY", "the working copy does not exist; copy the source PDF first")]
     if target.resolve() == source.resolve():
         return [problem("document", "IS_THE_SOURCE", "the target is the source PDF itself; markups go into a copy")]
     if file_hash(target) == file_hash(source):
         return []
-    found = [problem("document", "WRONG_CONTENT", f"the working copy: {text}") for text in same_sheets(source, target, pages)]
-    there = sorted(filter(None, (operation_in(mark["subject"]) for mark in read_saved(target)["markups"])))
-    if by_hand and there:
-        found.append(problem("document", "ALREADY_IN_COPY", f"the working copy has markups of this bridge ({', '.join(there)}); "
-                             "read it back, or start from a fresh copy"))
+    found = [problem("document", "WRONG_CONTENT", f"the working copy: {text}")
+             for text in same_sheets(source, target, {row["page_index"] for row in rows})]
+    known = {row["markup_id"] for row in register["markups"]} | {
+        operation_id(row) for row in register["markups"] if points(part(row, "geometry"))}
+    drawn, plans = {operation_id(row) for row in rows}, {row["plan_id"] for row in rows}
+    for mark in read_saved(target)["markups"]:
+        name, plan_ids = operation_in(mark["subject"]), [text.strip() for text in mark["subject"].split("|")][1:2]
+        if by_hand and name in drawn:
+            found.append(problem("document", "ALREADY_IN_COPY", f"{name} is in the working copy already; read it back, or start "
+                                 "from a fresh copy"))
+        elif name and not known & {name, mark["native_id"]} and plans & set(plan_ids):
+            found.append(problem("document", "OLD_VERSION", f"the working copy still has {name}, another version of "
+                                 f"{plan_ids[0]}; a person removes it, or start from a fresh copy"))
     return found
 
 
@@ -193,7 +201,7 @@ def preflight(register, source_pdf, revision, target, transport=None, markups=No
         return report
     refusals = [problem("source", "MISMATCH", text) for text in found["unresolved"]]
     refusals += register_refusals(register, rows, {match["row"]: match["cropbox"] for match in found["matched"]})
-    refusals = refusals or copy_refusals(source, target, {row["page_index"] for row in rows}, transport is None)
+    refusals = refusals or copy_refusals(source, target, register, rows, transport is None)
     if transport is not None and not refusals:
         report["host"] = describe(transport)
         refusals = capability_refusals(report["host"], rows) \
@@ -462,10 +470,10 @@ def write(plan, approval, transport, batch_size=BATCH):
             states.update(send(transport, plan, journal, waiting[:batch_size]))
             waiting = waiting[batch_size:]
         states.update({op["operation_id"]: state("NOT_SENT", None, "another one has to be settled first") for op in waiting})
-        return finish(plan, transport, journal, before, states)
+        return finish(plan, approval, transport, journal, before, states)
 
 
-def finish(plan, transport, journal, before, states):
+def finish(plan, approval, transport, journal, before, states):
     """Save if the file lacks something, look whether it is there now, and say plainly if a person still has to save."""
     target, problems = Path(plan["target_pdf"]), []
     present = {name: entry["native_id"] for name, entry in states.items() if entry["state"] in DONE}
@@ -483,7 +491,7 @@ def finish(plan, transport, journal, before, states):
     saved = bool(present) and not missing
     complete = saved and not problems and len(present) == len(states)
     return {"schema_version": 1, "kind": "bridge write", "plan_digest": plan["digest"], "host": plan["host"],
-            "stand_in": plan["host"]["stand_in"], "result": "WRITTEN" if complete else "OPEN", "operations": states,
+            "stand_in": plan["host"]["stand_in"], "approval": approval, "result": "WRITTEN" if complete else "OPEN", "operations": states,
             "saved": saved, "person_has_to_save": bool(missing), "problems": problems, "status_moved": False}
 
 
@@ -554,7 +562,7 @@ def mark_problems(op, mark, how, answered_id):
     return problems
 
 
-def readback_refusals(plan, report, written):
+def readback_refusals(plan, report, written, approval):
     """Why nothing in this file can be read back for this plan."""
     if written is not None and not (
             isinstance(written, dict) and written.get("plan_digest") == plan["digest"] and isinstance(written.get("operations"), dict)
@@ -565,6 +573,8 @@ def readback_refusals(plan, report, written):
     if (plan["host"] is None) != (written is None):
         return [problem("plan", "NOT_WRITTEN", "this plan was made for a host; its write comes first" if plan["host"] else
                         "this plan was made for a person, so there is no write to go with it")]
+    if approval is not None and approval_refusals(plan, approval):
+        return approval_refusals(plan, approval)
     if not Path(plan["source_pdf"]).is_file() or file_hash(plan["source_pdf"]) != plan["source_sha256"]:
         return [problem("source", "MISMATCH", "the source PDF is gone or is another file now")]
     something_new = written is None or any(entry["state"] != "ALREADY_THERE" for entry in written["operations"].values())
@@ -573,14 +583,17 @@ def readback_refusals(plan, report, written):
     return []
 
 
-def read_back(plan, saved_pdf, written=None, host=None):
+def read_back(plan, saved_pdf, written=None, host=None, approval=None):
     """Compare the SAVED file with the plan. Returns the receipt; it moves no status by itself.
 
     written: the result of write(), or None if a person or an agent did it outside of this tool.
-    host: what somebody says about the program that saved it, {host, host_version, created_by}.
+    host: what somebody says about the program that saved it, {host, host_version, created_by}. If created_by is
+    "MCP", a program wrote the markups, and that needs the approval of this plan as well.
     """
     operations, report = checked_plan(plan)["operations"], read_saved(saved_pdf)
-    refusals = readback_refusals(plan, report, written) or [
+    if written is None and (host or {}).get("created_by") == "MCP" and approval is None:
+        raise Refused(approval_refusals(plan, None))
+    refusals = readback_refusals(plan, report, written, approval) or [
         problem("document", "OTHER_DRAWING", f"the saved file: {text}")
         for text in same_sheets(plan["source_pdf"], saved_pdf, {op["page_index"] for op in operations})]
     if refusals:
@@ -613,7 +626,7 @@ def read_back(plan, saved_pdf, written=None, host=None):
     return {"schema_version": 1, "kind": "bridge receipt", "plan_digest": plan["digest"], "at": now_text(),
             "result": "RECONCILED" if all(result["state"] == "RECONCILED" for result in results) else "OPEN",
             "route": "bridge" if written else "by hand", "stand_in": stand_in, "host": plan["host"] if written else host,
-            "host_authenticated": False, "source_sha256": plan["source_sha256"], "source_revision": plan["source_revision"],
+            "host_authenticated": False, "approval": written.get("approval") if written else approval, "source_sha256": plan["source_sha256"], "source_revision": plan["source_revision"],
             "saved_pdf_sha256": report["file_sha256"], "operations": results,
             "measurements_not_in_the_plan": [{"native_id": mark["native_id"], "subject": mark["subject"]} for mark in marks
                                              if mark["measurement_type"] and mark["native_id"] not in used],
@@ -712,7 +725,9 @@ def parser():
     made.add_argument("--written", help="the result of the write command, if there was one")
     made.add_argument("--by", required=True, help="who records this")
     made.add_argument("--host-version", help="exact version of the program that saved the file, if somebody looked")
-    made.add_argument("--created-by", choices=("GUI", "MCP"), default="GUI", help="how the markups were made")
+    made.add_argument("--created-by", choices=("GUI", "MCP"), default="GUI",
+                      help="MCP if an agent sent the payload over its own connection; that needs --approval")
+    made.add_argument("--approval", help="the approval to write, if the payload was sent by an agent")
     made.add_argument("--receipt", required=True, help="new file for the receipt")
     made.add_argument("--out", required=True, help="new file for the register")
     return top
@@ -745,7 +760,8 @@ def run(args):
         save_new(args.out, made)
         return made, 0 if made["result"] == "WRITTEN" else 1
     receipt = read_back(plan, args.saved, load_json(args.written) if args.written else None,
-                        {"host": f"as typed in by {args.by}", "host_version": args.host_version, "created_by": args.created_by})
+                        {"host": f"as typed in by {args.by}", "host_version": args.host_version, "created_by": args.created_by},
+                        load_json(args.approval) if args.approval else None)
     register, recorded, still_open = record(load_json(args.register), receipt, args.by)
     save_new(args.receipt, receipt)
     save_new(args.out, register)

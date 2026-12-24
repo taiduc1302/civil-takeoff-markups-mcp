@@ -57,7 +57,10 @@ class Transport:
         raise NotImplementedError
 
     def page_scales(self, page_index):
-        """[{box or None, ratio}] as the host has them now; box in PDF user space."""
+        """[{box or None, ratio}] as the host has them now; box in PDF user space.
+
+        Where one scale lies over another, give only the one that applies: two at one place are refused.
+        """
         raise NotImplementedError
 
     def list_markups(self, page_index):

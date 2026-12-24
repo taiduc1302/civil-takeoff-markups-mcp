@@ -8,7 +8,7 @@
 
 | Step | What it does | Refused if |
 |---|---|---|
-| preflight | compares register, source PDF, working copy and, with a transport, the host | the register is malformed, the source is another file or revision, the geometry or scale of a row is not good enough, the copy shows another drawing, the wrong document is in front, or its scale is not the tested one |
+| preflight | compares register, source PDF, working copy and, with a transport, the host | the register is malformed, the source is another file or revision, the geometry or scale of a row is not good enough, the copy shows another drawing or still has an old version of a row, the wrong document is in front, or its scale is not the tested one |
 | payload | writes the plan: one `add_markup` entry for each row that is `AI_PROPOSED`, and everything that later steps compare with | the preflight found anything. One bad row stops the plan; leave it out by naming the others |
 | approval to write | records who let exactly this payload be written into exactly this file by this version of the host | the plan was edited |
 | write | looks what is there already, sends the rest once, looks again, saves | there is no approval, or the payload, the file or the host changed since |
@@ -61,11 +61,11 @@ This is the way for the real program today, and it needs no connector at all:
 ```bash
 cp sheet.pdf copy.pdf
 python tools/revu_bridge.py payload register.json --pdf sheet.pdf --revision A --target copy.pdf --out plan.json --checklist steps.txt
-# draw what steps.txt says into the copy, or let the agent send the payload; save it
+# draw what steps.txt says into the copy and save it
 python tools/revu_bridge.py readback plan.json register.json --saved copy.pdf --by "Your Name" --receipt receipt.json --out register-2.json
 ```
 
-`--created-by MCP` says that a connector made the markups; `--host-version` notes the version that somebody looked up. Both are typed in, so neither is proof.
+If an agent sends the payload over its own connection, that is a write as well: run `approve` first, and give the approval to `readback` with `--created-by MCP --approval approval.json`. `--host-version` notes the version that somebody looked up. Both are typed in, so neither is proof.
 
 A markup is found by the operation id in its subject. Without one it is found by the plan id, if exactly one measurement in the file carries it and its subject is the planned one. A line drawn by hand may be up to 1 pt off the proposal, with any number of extra clicks; the register then holds the points that were drawn. Measurements in the file that nobody planned are listed, and the command ends with exit code 1.
 
@@ -124,5 +124,6 @@ Limits:
 - A write that takes effect after the bridge has looked is found by the next run before anything is sent. If it takes effect in the short time between that look and the next call, there are two markups. The run then reports `DUPLICATE`.
 - The journal and the plan are text files. They stop a mistake, not somebody who edits them. The same goes for the signature of the stand-in.
 - Reconciled means that the saved file holds the planned geometry at the tested scale. It says nothing about whether the line lies on the right feature. That is the location check of the register.
+- Where a detail scale lies inside a page scale, two scales cover the markup and the preflight refuses it. A transport for a real host has to say which one applies.
 - A copy counts as the same drawing if its pages look the same at 72 dpi with the markups left out, and have the same size, rotation and label.
 - Feet and inches, several scales inside one markup, arcs and cut-outs are not read. They come back as open, with the reason.
