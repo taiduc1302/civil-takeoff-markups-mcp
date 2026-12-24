@@ -527,6 +527,22 @@ class WriteTests(BridgeCase):
         self.refused("UNSAVED", write, plan, approval, host)
         self.assertEqual(self.copy.read_bytes(), before)
 
+    def write_the_corrected_row(self, first):
+        """The row is written and nobody saves. Then it is corrected and written into the same open document: refused."""
+        plan, host = self.plan(self.register(first), self.host()), self.host(fail={"save": [False]})
+        self.assertTrue(write(plan, approve(plan, "Fictional Estimator", "SYN-1"), host)["person_has_to_save"])
+        before = self.copy.read_bytes()
+        plan = self.plan(self.register(self.row(pts=[[100, 220], [383.4646, 220]])), host)
+        self.refused("UNSAVED", write, plan, approve(plan, "Fictional Estimator", "SYN-2"), host)
+        self.assertEqual((host.calls.count("add_markups"), self.copy.read_bytes()), (1, before))
+
+    def test_old_version_that_is_not_saved_yet_on_whatever_page(self):
+        for first in (self.row(), self.row(page_index=1, page_label="2")):
+            with self.subTest(page=first["page_label"]):
+                self.copy = self.dir / f"page-{first['page_label']}.pdf"
+                make_copy(self.source, self.copy, [(0, None, 500), (1, None, 500)])
+                self.write_the_corrected_row(first)
+
     def test_source_that_was_replaced_after_the_approval(self):
         plan = self.plan(self.reg, self.host())
         self.source.write_bytes(self.source.read_bytes() + b"\n")

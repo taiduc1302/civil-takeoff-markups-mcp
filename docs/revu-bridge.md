@@ -22,7 +22,7 @@ The approval is one to **write proposals into a copy**. It is not a review of an
 
 Each operation has an id, `OP-` and twelve digits, made from source, revision, page, plan row, kind and geometry. It stands at the end of the subject, because the subject survives in the saved file. The same proposal has the same id on every try.
 
-Before anything is sent, the bridge looks for the id in the document and in its journal, `<copy>.journal.jsonl`. The journal is written before and after every call. After every call, whatever the answer was, the bridge looks at the document again. What it finds decides, not the answer.
+Before anything is sent, the bridge looks for the id in the document and in its journal, `<copy>.journal.jsonl`. The journal is written before and after every call. If something of an earlier run may not be saved yet, it looks at every page, and anything that the approved file does not have stops the run: save the copy and make a new plan. After every call, whatever the answer was, the bridge looks at the document again. What it finds decides, not the answer.
 
 | State | Meaning |
 |---|---|

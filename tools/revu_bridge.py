@@ -421,22 +421,22 @@ def page_count(path):
         return len(doc)
 
 
-def look_up(transport, plan, sent=()):
+def look_up(transport, plan, sent=(), everywhere=False):
     """({operation id: [native ids]}, every id on the planned pages) of the document in front, or Refused.
 
     What was sent and is not on its page is looked for on all the others: a host that puts it on the wrong page
-    must not get it a second time.
+    must not get it a second time. everywhere: the ids of all pages, not only of the planned ones.
     """
     found, seen = {op["operation_id"]: [] for op in plan["operations"]}, set()
     planned = sorted({op["page_index"] for op in plan["operations"]})
     for page in planned + [index for index in range(page_count(plan["target_pdf"])) if index not in planned]:
-        if page not in planned and all(found[name] for name in sent):
+        if page not in planned and not everywhere and all(found[name] for name in sent):
             break
         listed = asked(transport.list_markups, page)
         if not isinstance(listed, list) or not all(
                 isinstance(mark, dict) and good_text(mark.get("id")) and isinstance(mark.get("subject"), str) for mark in listed):
             raise Refused([problem("connector", "MALFORMED_ANSWER", "the list of markups cannot be read")])
-        seen |= {mark["id"] for mark in listed if page in planned}
+        seen |= {mark["id"] for mark in listed if everywhere or page in planned}
         for mark in listed:
             if operation_in(mark["subject"]) in found:
                 found[operation_in(mark["subject"])].append(mark["id"])
@@ -537,12 +537,13 @@ def write(plan, approval, transport, batch_size=BATCH):
                                    "this bridge; make a new plan")])
         rows = [{"markup_id": op["markup_id"], "page_index": op["page_index"], "geometry": {"points": op["points"]},
                  "scale": {"resolved": {"ratio": op["ratio"]}}} for op in operations]
-        refusals = document_refusals(transport, target, not_saved_yet(target, journal.entries)) \
+        unsaved = not_saved_yet(target, journal.entries)  # then something of an earlier plan may be on any page
+        refusals = document_refusals(transport, target, unsaved) \
             or scale_refusals(transport, rows)
         if refusals:
             raise Refused(refusals)
         words = last_words(journal.entries)
-        there, seen = look_up(transport, plan, [op["operation_id"] for op in operations if op["operation_id"] in words])
+        there, seen = look_up(transport, plan, [op["operation_id"] for op in operations if op["operation_id"] in words], unsaved)
         before, states, waiting = file_hash(target), {}, []
         new = sorted(seen - set(plan["target_markups"]) - {native_id for listed in there.values() for native_id in listed})
         unsettled = {name for name, ids in there.items() if not ids and words.get(name, ("",))[0] in ("sending", "not there", "without its id")}
