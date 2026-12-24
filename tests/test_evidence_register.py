@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -144,6 +145,12 @@ class CommandOutputTests(unittest.TestCase):
                     self.assertEqual(importlib.import_module(tool).main([str(arg) for arg in args]), 2)
                     pipe.flush()
                     self.assertIn(name, pipe.buffer.getvalue().decode("utf-8"))
+        for tool, args in (("validate_register", [f"PLAN_ID=1;STATUS={name}"]), ("qa_state_transitions", [name, "APPROVED"])):
+            pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+            with self.subTest(tool), contextlib.redirect_stdout(pipe), mock.patch.object(sys, "argv", [tool, *args]):
+                self.assertEqual(importlib.import_module(tool).main(), 1)
+                pipe.flush()
+                self.assertIn(name, pipe.buffer.getvalue().decode("utf-8"))
 
 
 if __name__ == "__main__":

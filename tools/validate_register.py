@@ -15,6 +15,8 @@ package install step.
 """
 import sys
 
+from validate_evidence_register import utf8_output
+
 REQUIRED_FIELDS = [
     "PLAN_ID",
     "SHEET",
@@ -90,6 +92,7 @@ def validate(comment: str) -> list:
 
 
 def main() -> int:
+    utf8_output()
     if len(sys.argv) != 2:
         print(__doc__)
         return 2
