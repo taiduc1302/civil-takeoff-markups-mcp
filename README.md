@@ -36,6 +36,8 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `docs/field-lessons.md` | Rules from several months of agent-assisted takeoffs, with project data removed |
 | `docs/municipal-context-check.md` | Optional jurisdiction-specific permit/fee/timing preflight, with evidence and human review rules |
 | `docs/mcp-notes.md` | Practical notes on the connector: payload shape, measurement intents, what it can't do |
+| `docs/local-workflow.md` | One takeoff in one folder, from the drawing to the report, with a walkthrough |
+| `tools/takeoff.py` | One command line that joins the tools below, step by step ([guide](docs/local-workflow.md)) |
 | `tools/build_synthetic_sheet.py` | Generates the synthetic plan-and-profile sheet and derives the markup geometry from it |
 | `tools/place_markups.py` | Turns that geometry into ready `add_markup` payloads |
 | `tools/markup_register.py` | Checks the register and records each step in it. No measured length, area or volume without a tested scale |
@@ -66,8 +68,27 @@ All of these run offline. None of them claims that it selected the correct drawi
 
 ## Try it
 
+From the drawing to a report in a folder of its own, offline, in about five minutes:
+
 ```bash
 pip install pymupdf
+python tools/takeoff.py start my-job --pdf examples/synthetic_sheet.pdf --revision A
+python tools/takeoff.py candidates my-job --plan examples/takeoff_plan_synthetic.json   # exits 1: two things need a person
+python tools/takeoff.py propose my-job --by "Your Name"
+python tools/takeoff.py dry-run my-job
+python tools/takeoff.py readback my-job --saved examples/synthetic_sheet_marked.pdf --by "Your Name"   # exits 1
+python tools/takeoff.py report my-job   # exits 1: everything is PROPOSED and UNVERIFIED
+```
+
+The report ends without a total, and that is the right answer: the marked file comes from a real program, but nobody wrote its version down, so no number is taken as measured. [docs/local-workflow.md](docs/local-workflow.md) explains each step and shows the later ones.
+
+**Host versions.** There is no version of Revu for which this repository has been shown to work. Nothing was live-tested; [docs/revu-bridge.md](docs/revu-bridge.md) lists what the vendor documents, what was seen once in 2026 and how to test it. Without Revu the steps up to `dry-run` work, and a person draws by hand.
+
+**Your data.** Everything stays in the folder of the job. Nothing is sent anywhere. The folder holds your drawing, so keep it out of this repository ([data policy](DATA_POLICY.md)).
+
+The smaller tools one by one:
+
+```bash
 python tools/build_synthetic_sheet.py     # writes examples/derived_markups.json, and synthetic_sheet.pdf if it is not current
 python tools/place_markups.py             # validates current candidates; prints 17 add_markup payloads
 python tools/qa_state_transitions.py AI_PROPOSED APPROVED --actor automation   # exits 1, as it should
@@ -128,6 +149,7 @@ No proprietary drawings, tool libraries or company data are included here, and n
 - **Withdrawals are logged, not deleted.** A blank cell with a reason beats a filled one with a guess.
 - **It does not know what a new revision changed in meaning.** It sees that a sheet looks different and stops the old quantities. A new date in the title block does that as well as a moved pipe.
 - **The totals are not a bid.** They are never marked as approved, and the export has not been tried with a pricing system or compared with a real BAX export. Its hashes show a change, not who made it.
+- **`tools/takeoff.py` believes what is typed.** Names, the version of the program, and "I looked at the picture" are recorded, not proved.
 - **Counts** cannot be created as live count measurements through the connector in the environment this was built in.
 - **The bridge was never run against Revu.** It is tested with a stand-in and with one saved file. Whether today's connector takes its payload is open; [docs/revu-bridge.md](docs/revu-bridge.md) has the test to do. Without a connection the way is by hand: draw, save, read the saved file.
 - **Counts and volumes in a saved PDF** are shown but not accepted, because no saved example of one was available.

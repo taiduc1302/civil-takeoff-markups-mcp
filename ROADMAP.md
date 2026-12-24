@@ -22,6 +22,7 @@ No model can make an engineering, commercial, or estimator approval. Live MCP ca
 - 2026-12: whole lines ([docs/vector-paths.md](docs/vector-paths.md)) cover the offline acceptance of #4: several segments and curves, rotated, cropped and shifted sheets in one frame with the register, views with different scales, wrong neighbours, and no length without a tested scale. Not covered, and not claimed: any real drawing, areas, and whether the chosen line is the intended feature.
 - 2026-12: the bridge ([docs/revu-bridge.md](docs/revu-bridge.md)) covers the offline part of #5: preflight, payload, approval to write, a write that is never doubled, readback from the saved file, receipt, and the way by hand. **#5 stays open:** it was tested with a stand-in, nothing was run on a live Revu, and there is no transport for one.
 - 2026-12: revisions, totals and export ([docs/revision-lineage.md](docs/revision-lineage.md)) cover the offline acceptance of #6 on made-up sheets: what revisions A, B and C do to the measurements, proposals that enter a register once, totals of a version 2 register, and an export that is checked without the drawing. **#6 stays open** until a real BAX export has been compared.
+- 2026-12: one command line from the drawing to the report ([docs/local-workflow.md](docs/local-workflow.md)) covers the offline acceptance of #7: a walkthrough for a new person, statuses shown as they are, the way by hand without Revu or a connection. Not covered, and not claimed: use by a real estimator on a real drawing.
 
 ## Required sequence and ownership
 

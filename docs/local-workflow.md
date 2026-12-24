@@ -66,7 +66,7 @@ A row with neither `near` nor `points`, and every count and volume, is `BY_HAND`
 
 Files are only added, never changed, so every earlier state is still there. A step that was broken off can be repeated.
 
-Everything the tools know is in the folder, and it holds your drawing. **Keep it out of this repository** and out of any public place. Nothing is sent anywhere. The report and the export contain no names of the people who recorded something and no paths of your computer. They do contain your subjects, references and reasons; read them before you pass them on.
+Everything the tools know is in the folder, and it holds your drawing. **Keep it out of this repository** and out of any public place. Nothing is sent anywhere. The report and the export contain no paths of your computer. The export contains no names; the report names the person to whom the file ascribes a decision. Both contain your subjects and references, and the report also your reasons; read them before you pass them on.
 
 ## Without Revu, without a connection, with a scan
 
