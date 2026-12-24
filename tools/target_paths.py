@@ -123,10 +123,13 @@ class Near:
     """Finds the lines near a point without looking at every line of the sheet."""
 
     def __init__(self, lines):
-        self.cells = defaultdict(set)
+        self.cells, self.before = defaultdict(set), []
         for number, line in enumerate(lines):
+            self.before.append([0])  # how far along the line each of its points is
             for step, (a, b) in enumerate(_segments(line["points"])):
-                pieces = max(1, math.ceil(2 * math.dist(a, b) / CELL))
+                length = math.dist(a, b)
+                self.before[-1].append(self.before[-1][-1] + length)
+                pieces = max(1, math.ceil(2 * length / CELL))
                 for piece in range(pieces + 1):
                     x, y = (a[i] + piece / pieces * (b[i] - a[i]) for i in (0, 1))
                     self.cells[x // CELL, y // CELL].add((number, step))
@@ -463,13 +466,87 @@ def _nearer(line, near, index, lines, tolerance):
     return found
 
 
-def _other_ways(line, chosen, lines):
-    """Lines that leave the chosen one and come back to it: another way between two of its points."""
-    on_it, found = Near([{"points": chosen}]), []
-    for other in lines:
-        ends = other["points"][0], other["points"][-1]
-        if other is not line and math.dist(*ends) > JOIN and all(on_it.at(end, JOIN) for end in ends):
-            found.append({"style": other["style"], "length_pt": round(path_length(other["points"]), 1)})
+def _straight(p, q, r):
+    """Does a line go on from p over q to r without a turn of more than one degree?"""
+    (x, y), (u, v) = (q[0] - p[0], q[1] - p[1]), (r[0] - q[0], r[1] - q[1])
+    return x * u + y * v > 0.9998 * math.hypot(x, y) * math.hypot(u, v)
+
+
+def _nodes(line):
+    """The ends and corners of a line. Where one of them touches another line is a branch; elsewhere two lines only cross."""
+    points = line["points"]
+    drawn = {tuple(p) for piece in line["pieces"] for p in (piece["points"][::len(piece["points"]) - 1] if piece["lost"]
+                                                            else piece["points"])}  # not the points put into a curve
+    return [points[0], points[-1]] + [q for p, q, r in zip(points, points[1:], points[2:])
+                                      if tuple(q) in drawn and not _straight(p, q, r)]
+
+
+def _groups(lines, index):
+    """For every line the number of its group: lines of one style that touch at an end or a corner, one after the other."""
+    group = list(range(len(lines)))
+
+    def first(number):
+        while group[number] != number:
+            group[number] = number = group[group[number]]
+        return number
+
+    for number, line in enumerate(lines):
+        for node in _nodes(line):
+            for other, _ in index.at(node, JOIN):
+                if other != number and lines[other]["style"] == line["style"]:
+                    group[first(other)] = first(number)
+    return [first(number) for number in range(len(lines))]
+
+
+def _places(index, point):
+    """How far along the one line of this index it comes to the point."""
+    points = index.lines[0]["points"]
+    return [index.before[0][step] + _nearest(point, *points[step:step + 2])[1] for _, step in index.at(point, JOIN)]
+
+
+def _without(line, on_chosen, nodes):
+    """What is left of a line without the stretches that lie on the chosen one."""
+    mine, left = Near([line]), []
+    cuts = sorted([*zip(mine.before[0], line["points"]), *((place, node) for node in nodes for place in _places(mine, node))])
+    for (low, p), (high, q) in zip(cuts, cuts[1:]):
+        middle = [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]
+        if high > low and not all(on_chosen.at(point, JOIN) for point in (p, q, middle)):
+            if left and left[-1][1] == low:
+                left[-1][1] = high
+            else:
+                left.append([low, high])
+    return [_line(pieces, line["style"], "line", line["drawings"]) for low, high in left if (pieces := _cut(line, low, high))]
+
+
+def _other_ways(pieces, line, places, near, lines, index, tolerance):
+    """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
+
+    from and to: how far along the stretch. open: no given point between these two places tells which way is meant.
+    The rest of the chosen line itself, before and after the stretch, counts as another line.
+    """
+    stretch = _line(pieces, line["style"], "line", [])
+    on_it, nodes = Near([stretch]), _nodes(stretch)
+    by = {number for x, y in on_it.cells for i in (-1, 0, 1) for j in (-1, 0, 1)
+          for number, _ in index.cells.get((x + i, y + j), ())}
+    rest = [part for number, other in enumerate(lines)
+            for part in (_without(other, on_it, nodes) if number in by else [other])]
+    there = Near(rest)
+    group, touched = _groups(rest, there), defaultdict(set)
+    for number, other in enumerate(rest):
+        touched[group[number]].update(place for node in _nodes(other) for place in _places(on_it, node))
+    for node in nodes:
+        for number, _ in there.at(node, JOIN):
+            touched[group[number]].update(_places(on_it, node))
+    given = [place - places[0] for place in places]
+    beside = [{group[number] for number, _ in there.at(point, tolerance)} for point in near[1:-1]]
+    ways = [(sorted(at), [at_point for at_point, passed in zip(given[1:-1], beside) if key not in passed],
+             [other for number, other in enumerate(rest) if group[number] == key]) for key, at in touched.items()]
+    ways += [(sorted(at), given[1:-1], [stretch]) for node in nodes if len(at := _places(on_it, node)) > 1]  # it meets itself
+    found = []
+    for at, decided, way in ways:
+        if at and at[-1] - at[0] > 2 * JOIN:
+            undecided = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not any(p < point < q for point in decided)]
+            found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided), way))
     return found
 
 
@@ -547,6 +624,14 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
     saved = to_user_space(report, points)
     if any(math.dist(place["taken"], end) > 2 * JOIN for place, end in zip((at_points[0], at_points[-1]), (saved[0], saved[-1]))):
         raise TargetRefusal("the stretch that was cut out does not end at the points; this is an error of the tool")
+    ways = _other_ways(pieces, line, places, near, lines, index, tolerance_pt)
+    on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]
+    for (_, _, undecided, way), (leaves, back) in zip(ways, on_sheet):
+        if undecided and way[0]["style"] == line["style"]:
+            raise _refusal(f"a line fits, but it is not the only way: at {leaves[0]:.2f},{leaves[1]:.2f} other lines of its style "
+                           f"leave it, and at {back[0]:.2f},{back[1]:.2f} they come back to it. Give a point between these two "
+                           "places that only the wanted way passes.", [_describe(report, line, near, "fits all points")]
+                           + [_describe(report, other, near, "is a part of the other way") for other in way[:20]])
     alongside = _alongside(line, points, lines, index, tolerance_pt,
                            tolerance_pt + max(place["distance_pt"] for place in at_points))
     return {"source_sha256": report["source_sha256"], "page_index": report["page_index"],
@@ -556,7 +641,10 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
             "part_of_a_longer_line": places[0] > 0 or places[-1] < path_length(line["points"]),
             "at_the_points": at_points, "style": line["style"], "drawing_objects": line["drawings"],
             "covered": [[round(end, 1) for end in stretch] for stretch in covered],
-            "runs_along": alongside, "other_ways": _other_ways(line, points, lines),
+            "runs_along": alongside, "other_ways": [
+                {"style": way[0]["style"], "leaves_at": leaves, "comes_back_at": back, "lines": len(way),
+                 "length_pt": round(sum(path_length(other["points"]) for other in way), 1)}
+                for (_, _, _, way), (leaves, back) in zip(ways, on_sheet)],
             "nearby_text": nearby_text(report, points),
             "not_taken": [_describe(report, other, near, reason, texts=False) for other, reason in others],
             "request": {"near": [list(p) for p in asked], "tolerance_pt": tolerance_pt, "part": part, "frame": frame},

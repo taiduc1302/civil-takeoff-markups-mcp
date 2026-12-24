@@ -31,12 +31,13 @@ Refused, each with a list of the lines nearby, their style and the reason:
 - no line through the points, or more than one: a duplicate on top, a parallel existing service, a leader, the edge of a restoration area, a curve and its chord. A point between can decide it;
 - a line that fits while another one lies nearer to one of the points, or while other lines run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
 - a way that would have to turn at a branch or change its style;
+- a line that fits, but is not the only way: other lines of its style, in one piece or several, leave it at one place and come back to it at another. The drawing program may have written either way as one stroke, so that decides nothing. A point between the two places decides, if only the wanted way passes it. Lines touch where an end or a corner of one lies on the other; elsewhere they only cross;
 - a closed outline, a line that comes past one of the points twice, and one that runs back over itself;
 - a line that is transparent, cut off by a clip or by the page, only the edge of a filled area, blank near one of its ends, or blank for more than 72 pt. A shorter blank, such as a label, is allowed and listed under `covered`;
 - a page that is a scan or a flattened picture. There is no geometry to read in it. Measure by hand in the PDF tool;
 - a damaged file, or a page that could not be read completely. The missing part may hold the wanted line or a second one.
 
-A refusal also names the layers that are switched off and counts the saved markups, because neither is read. `other_ways` in the result lists lines that leave the chosen one and come back to it. They have another style, so they do not stop it, but one of them may be the way you meant.
+A refusal also names the layers that are switched off and counts the saved markups, because neither is read. `other_ways` in the result lists lines that leave the chosen one and come back to it, with both places. They have another style, or a point that was given lies between the two places, so they do not stop it. One of them may still be the way you meant. `lines` and `length_pt` count everything that hangs together there, side branches too.
 
 A curve becomes short lines that stay within 0.02 pt of it. `curves_shorten_by_at_most_pt` is a limit for the length that this loses.
 

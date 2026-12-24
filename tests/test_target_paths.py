@@ -180,6 +180,44 @@ class JoinTests(PathCase):
         self.assertAlmostEqual(found["length_pt"], 640, places=3)
         self.assertEqual([(line["style"]["width"], line["length_pt"]) for line in found["other_ways"]], [(0.7, 200)])
 
+    def test_how_the_strokes_were_written_does_not_decide_at_a_branch(self):
+        """The same lines on the sheet, 400 pt straight on or 640 pt around, one of them in one stroke with both ends."""
+        a, j, up, down, k, b = (50, 200), (150, 200), (150, 320), (350, 320), (350, 200), (450, 200)
+        m, lateral = (250, 200), way((250, 200), (250, 100))
+        straight, around = way(a, j, k, b), way(a, j, up, down, k, b)
+        cases = {
+            "straight in one stroke": straight + way(j, up, down, k),
+            "straight in one stroke without a corner at the branches": way(a, b) + way(j, up, down, k),
+            "around in one stroke": around + way(j, k),
+            "around in one stroke, the other way in two": around + way(j, m) + way(m, k) + lateral,
+            "around in one stroke, the other way over a corner of another line": around + way(j, m, (250, 100)) + way(m, k),
+            "around in one stroke, the other way is an outline": around + " 150 150 200 50 re S",
+            "a loop in one stroke that meets itself": way(a, j, up, (100, 320), j, b),
+        }
+        for name, content in cases.items():
+            with self.subTest(name):
+                self.refused("not the only way: at 150.00,200.00 .* at (350|150).00,200.00 ", self.report(content), [a, b])
+        for name, between, expected in (("straight in one stroke", (250, 200), 400), ("around in one stroke", (250, 320), 640),
+                                        ("around in one stroke, the other way in two", (250, 320), 640)):
+            with self.subTest(name, between=between):
+                found = choose_path(self.report(cases[name]), [a, between, b])
+                self.assertAlmostEqual(found["length_pt"], expected, places=3)
+                self.assertEqual([(line["leaves_at"], line["comes_back_at"]) for line in found["other_ways"]], [([150, 200], [350, 200])])
+        with self.subTest("a point where the two ways meet decides nothing"):
+            self.refused("not the only way", self.report(cases["straight in one stroke"]), [a, j, b])
+        with self.subTest("a part: straight on from (250, 320), or back and over the short way"):
+            self.refused("not the only way", self.report(cases["around in one stroke"]), [(250, 320), b], part=True)
+
+    def test_what_leads_nowhere_else_is_no_other_way(self):
+        """Laterals, a crossing, a line drawn over a part of the chosen one, and a second duct in the same trench."""
+        a, b, j, k = (50, 200), (450, 200), (150, 200), (320, 200)
+        for name, content in (("laterals", way(j, (150, 320)) + way(k, (320, 320)) + way((320, 100), k)),
+                              ("crossings", way((100, 100), (100, 320), (300, 320), (300, 100))),
+                              ("drawn twice", way(j, k)), ("the same trench", way((150, 320), j, k, (320, 320)))):
+            with self.subTest(name):
+                found = choose_path(self.report(way(a, b) + content), [a, b])
+                self.assertEqual((found["length_pt"], found["other_ways"]), (400, []))
+
     def test_another_style_is_not_joined(self):
         for style in ("1 0 0 RG", "0.5 w", "[5 3] 0 d", "/PALE gs"):
             with self.subTest(style=style):
