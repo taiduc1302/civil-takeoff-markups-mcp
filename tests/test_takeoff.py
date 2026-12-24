@@ -304,7 +304,10 @@ class NotQuietlyTests(JobCase):
                 self.assertIn(words, text)
                 self.assertNotIn("| 33.01 | 50 m |", text)
         self.assertIn("corrected   S-1: bid item 33.02", self.run_it("propose", "--by", "agent"))
-        self.assertIn("| 33.02 | 50 m | S-1 |", self.run_it("report"))
+        text = self.run_it("report")
+        self.assertIn("| 33.02 | 50 m | S-1 |", text)
+        self.assertIn('without a step that says so: bid_item_id was "33.01", now "33.02"', text)
+        self.assertEqual(text.count("without a step"), 1)
 
     def test_second_round_in_the_same_or_another_file(self):
         """Rows measured in the first round are no surprise in the second one, unless they were changed."""

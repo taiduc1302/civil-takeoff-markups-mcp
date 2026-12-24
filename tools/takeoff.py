@@ -35,7 +35,7 @@ from markup_register import (WITH_QUANTITY, add_event, check, contradiction, dra
 from quantity_export import build_export, total_quantities, verify_export
 from reconcile_quantity_preview import TYPES, good_text
 from register_proposals import add_proposals, as_text, now, plan_name, same_shape, write_new
-from revision_lineage import (add_revision, attach_register, compare_revisions, current, earlier, lineage_notes,
+from revision_lineage import (add_revision, attach_register, changes_since, compare_revisions, current, earlier, lineage_notes,
                               load_registers, newest, not_from, read_sheets, sha256)
 from revu_bridge import (approve, checklist, make_plan, operation_in, read_back, record, row_refusals, without_operation,
                          write)
@@ -730,6 +730,7 @@ def overview(job, dropped=()):
                       f"{job.source['revision']} yet") for name, register in earlier(job.lineage, job.registers)
                      for row in (register or {}).get("markups", [])]
     problems += [(None, f"measured in the saved file, but in no plan: {item['subject']}") for item in (read or {}).get("not_planned", [])]
+    problems += quiet_changes(job)
     problems += [(None, text) for text in job.missing] + [(None, NOTE + text) for text in lineage_notes(job.lineage)]
     order = {plan_name(asked): number for number, asked in enumerate(plan["rows"])}
     rows.sort(key=lambda row: order.get(plan_name(row), len(order)))
@@ -744,6 +745,22 @@ def exceptions(args):
     job = Job(args.job)
     problems = overview(job, args.dropped)[1]
     return [f"{name or 'job'}: {text}" for name, text in problems] or ["nothing is open"], still(problems, NOTE)
+
+
+def quiet_changes(job):
+    """Values that became other ones from one register of this revision to the next, in a row without a new event."""
+    names = [item["file"] for item in job.lineage["revisions"][-1]["registers"]]
+    older, found = None, []
+    for name in names:
+        newer = load_json(job.folder / name)
+        for text in changes_since(older, newer):
+            index, change = re.fullmatch(r"markups\[(\d+)\]: (.*)", text, re.S).groups()
+            row = newer["markups"][int(index)]
+            before = [item for item in older["markups"] if plan_name(item) == plan_name(row)]
+            if len(before) != 1 or len(before[0]["events"]) == len(row["events"]):
+                found.append((row["plan_id"], f"{NOTE}changed in {name} without a step that says so: {change}"))
+        older = newer
+    return found
 
 
 def cell(text):
