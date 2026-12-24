@@ -629,6 +629,23 @@ class BrokenAndEditedTests(JobCase):
         self.run_it("look", "--plan-id", "S-1", "--by", "agent")
         self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
 
+    def test_revision_that_was_broken_off_is_open(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        sheet, real = self.draw_sheet("b.pdf", lines=(OTHER,)), takeoff.write_new
+
+        def broken(path, text):
+            if Path(path).name.startswith("lineage"):
+                raise OSError("the disk is full")
+            real(path, text)
+        with mock.patch.object(takeoff, "write_new", broken):
+            self.run_it("revise", "--pdf", sheet, "--revision", "B", code=2)
+        text = self.run_it("report", code=1)
+        self.assertIn("drawing-2.pdf is in the folder, but no revision belongs to it", text)
+        self.assertNotIn("| 33.01 |", text)
+        self.run_it("revise", "--pdf", sheet, "--revision", "B", code=1)
+        self.assertNotIn("drawing-2.pdf", self.run_it("report", code=1))
+
     def test_changed_files_are_refused(self):
         self.measured()
         for name in ("drawing-1.pdf", "register-1.json"):

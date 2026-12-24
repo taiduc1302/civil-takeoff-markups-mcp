@@ -784,6 +784,9 @@ def overview(job, dropped=()):
         problems.append((None, "the plan was changed after the candidates were read; run candidates again"))
     elif path and job.register and not made:
         problems.append((None, "no candidates file belongs to this revision and plan, so nobody compared them; run candidates again"))
+    problems += [(None, f"{file.name} is in the folder, but no revision belongs to it: revise was broken off. Repeat it, or "
+                  "remove that file") for number, file in numbered(job.folder, "drawing", ".pdf")
+                 if number > len(job.lineage["revisions"])]
     looked = {plan_name(row): row for row in (made or {}).get("rows", [])}
     unread, extra, remarks = open_readings(job)
     problems += remarks
