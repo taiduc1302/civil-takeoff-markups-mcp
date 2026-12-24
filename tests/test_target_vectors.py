@@ -190,6 +190,9 @@ class TargetVectorTests(unittest.TestCase):
                 ("clip given as four lines", "q 0 0 m 60 0 l 60 180 l 0 180 l h W n" + line + "Q", clipped),
                 ("triangular clip", "q 0 0 m 130 0 l 0 360 l h W n" + line + "Q", unknown),
                 ("two rectangles as one clip", "q 0 0 60 180 re 70 0 90 180 re W n" + line + "Q", unknown),
+                # All its edges are upright, and the grey in its notch looks like the part of the line that is cut off.
+                ("clip in the shape of an L", "0.9 g 60 60 80 120 re f q 0 0 m 130 0 l 130 60 l 60 60 l 60 180 l 0 180 l h"
+                 " W n" + line + "Q", unknown),
                 ("clipped by letters", "q BT /F0 40 Tf 7 Tr 20 150 Td (HH) Tj ET" + line + "Q", unknown),
                 ("empty clip", "q 10 10 m W n" + line + "Q", unknown),
                 ("soft mask", "q /MASK gs" + line + "Q", unknown),
