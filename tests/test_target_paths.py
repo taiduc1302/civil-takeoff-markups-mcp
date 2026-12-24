@@ -231,6 +231,20 @@ class JoinTests(PathCase):
                 content = way(a, j, (150, 300), (x, 300), (x, 100), (350, 100), k, b) + way(j, k)
                 self.refused("not the only way: at 150.00,200.00 .* at 350.00,200.00 ", self.report(content), [a, b])
 
+    def test_small_symbols_on_the_line_are_no_other_way(self):
+        """Diamonds whose corners lie on the line, as for a valve. A larger outline, or one that something hangs on, still counts."""
+        def diamond(x, half=6):
+            return f" {x - half} 200 m {x} {200 + half} l {x + half} 200 l {x} {200 - half} l h S "
+        a, b = (50, 200), (450, 200)
+        for name, content in (("its style", "".join(map(diamond, (120, 200, 280, 360)))),
+                              ("thinner", " 0.3 w" + "".join(diamond(x) for x in range(70, 430, 20)))):
+            with self.subTest(name):
+                found = choose_path(self.report(way(a, b) + content), [a, b])
+                self.assertEqual((found["length_pt"], found["other_ways"]), (400, []))
+        for name, content in (("larger", diamond(200, 11)), ("a way over the symbol", diamond(200) + way((200, 206), (200, 300), (350, 300), (350, 200)))):
+            with self.subTest(name):
+                self.refused("not the only way", self.report(way(a, b) + content), [a, b])
+
     def test_what_leads_nowhere_else_is_no_other_way(self):
         """Laterals, a crossing, a line drawn over a part of the chosen one, and a second duct in the same trench."""
         a, b, j, k = (50, 200), (450, 200), (150, 200), (320, 200)

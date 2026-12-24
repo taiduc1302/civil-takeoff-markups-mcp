@@ -41,6 +41,7 @@ NEAR_BOX = 72  # points; a scale note is often printed just outside the box that
 FRAMES = ("pdf", "reader")
 NEEDED_KEYS = {"viewport", "source_sha256", "page_index", "box"}
 VIEW_KEYS = NEEDED_KEYS | {"resolved", "verified"}
+SYMBOL = 20  # points, 7 mm on paper; a closed outline up to that size that hangs on nothing else is a symbol, not a way
 RIVAL = 0.5  # part of the way; what runs beside the chosen line for longer, in pieces, may be the wanted one
 
 
@@ -562,7 +563,10 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     ways += [(sorted(at), given[1:-1], [stretch], True) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
     found = []
     for at, decided, way, same_style in ways:
-        if at and at[-1] - at[0] > 2 * JOIN:
+        xs, ys = zip(*(p for other in way for p in other["points"]))
+        symbol = max(max(xs) - min(xs), max(ys) - min(ys)) <= SYMBOL \
+            and all(math.dist(other["points"][0], other["points"][-1]) <= JOIN for other in way)
+        if at and at[-1] - at[0] > 2 * JOIN and not symbol:
             undecided = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not any(p < point < q for point in decided)]
             found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided) and same_style, way))
     return found
