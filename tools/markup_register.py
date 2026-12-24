@@ -307,8 +307,8 @@ def event_errors(events):
             errors.append(where + "evidence digest missing")
         if event["geometry"] is not None and set(part(event, "geometry")) != {"points"}:
             errors.append(where + "geometry: expected the points at that time, or null")
-        if to == "REJECTED-REWORK" and not good_text(event.get("reason")):
-            errors.append(where + "REJECTED-REWORK needs a reason")
+        if ("reason" in event or to == "REJECTED-REWORK") and not good_text(event.get("reason")):
+            errors.append(where + "REJECTED-REWORK needs a reason, and a reason is text")
         if review is not None:
             errors += [where + text for text in review_errors(review, when, moment(last["at"]) if last else None)]
         last = event
@@ -389,7 +389,8 @@ def row_errors(row):
 def history_gaps(row):
     """Where the row no longer is what its events were recorded on, or still is what was sent back."""
     events, gaps = row["events"], []
-    fits = [event["evidence"] in (digest(row, event["to"]), digest(row, event["to"], second_number=False))
+    fits = [event["geometry"] == row.get("geometry")
+            and event["evidence"] in (digest(row, event["to"]), digest(row, event["to"], second_number=False))
             for event in events]  # a second number that was added later is no change
     # A row may be corrected before or after it is sent back, so both events around that are compared.
     gaps += [f"the row is the same as when it was sent back: {event['reason']}" for number, event in enumerate(events)

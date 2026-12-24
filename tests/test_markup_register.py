@@ -456,7 +456,8 @@ class FabricatedApprovalTests(unittest.TestCase):
         for change, words in (({"by": " "}, "by .who"), ({"at": "yesterday"}, "at .UTC"), ({"at": None}, "at .UTC"),
                               ({"at": "2026-12-23T19:59:59Z"}, "dated before"), ({"evidence": None}, "digest missing"),
                               ({"at": later(hours=25)}, "in the future"), ({"at": "2099-01-01T00:00:00Z"}, "in the future"),
-                              ({"colour": "red"}, "malformed"), ({"geometry": RUN}, "geometry: expected"),
+                              ({"colour": "red"}, "malformed"), ({"reason": {"deduct_m2": 112}}, "a reason is text"),
+                              ({"geometry": RUN}, "geometry: expected"),
                               ({"geometry": {"points": RUN, "cutouts": [SQUARE]}}, "geometry: expected")):
             with self.subTest(change=change):
                 forged = self.forge(("REJECTED-REWORK", {"reason": "again"}), ("MEASURED", change))
@@ -495,6 +496,9 @@ class HistoryTests(RegisterCase):
         report = check(register(rewritten))
         self.assertEqual((report["errors"], report["rows"][0]["measured_quantity"]), ([], None))
         self.assertIn("evidence changed after MEASURED", " ".join(report["open"]))
+        edited = take(row(), "AI_PROPOSED", "MEASURED")
+        edited["events"][-1]["geometry"] = {"points": longer}  # the last event has no link behind it that would show this
+        self.assertIn("evidence changed after MEASURED", " ".join(check(register(edited))["open"]))
 
     def test_a_row_sent_back_is_open_until_something_in_it_has_changed(self):
         for states in (("AI_PROPOSED",), ("AI_PROPOSED", "MEASURED"), ("AI_PROPOSED", "MEASURED", "QA_CHECKED")):
