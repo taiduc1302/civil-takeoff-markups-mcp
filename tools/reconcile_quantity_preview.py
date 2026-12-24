@@ -40,10 +40,38 @@ def letters(value):
 
 
 def good_quantity(value):
+    """Finite and above zero: a measured line of zero length was not measured."""
     try:
-        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
     except (OverflowError, TypeError, ValueError):
         return False
+
+
+def same_hash(a, b):
+    return good_hash(a) and good_hash(b) and a.lower() == b.lower()
+
+
+def receipt_problems(row):
+    """Reasons why the structured saved readback does not support this row."""
+    receipt = row.get("native_readback")
+    if not isinstance(receipt, dict):
+        return ["structured saved native readback absent"]
+    problems = []
+    if not good_hash(receipt.get("saved_pdf_sha256")):
+        problems.append("native receipt has no saved-file hash")
+    elif same_hash(receipt["saved_pdf_sha256"], row.get("source_sha256")):
+        problems.append("native receipt names the untouched source as the saved file")
+    # A circle drawn as a count marker has no native measurement type to report.
+    if receipt.get("measurement_type") != row.get("measurement_type"):
+        problems.append("native receipt does not show a native measurement of this type")
+    quantity, read = row.get("computed_quantity"), receipt.get("quantity")
+    if (receipt.get("native_markup_id") != row.get("markup_id")
+            or not same_hash(receipt.get("source_pdf_sha256"), row.get("source_sha256"))
+            or receipt.get("unit") != row.get("unit")
+            or not good_quantity(read)
+            or (good_quantity(quantity) and not math.isclose(float(read), float(quantity), rel_tol=1e-9, abs_tol=1e-6))):
+        problems.append("native receipt fields/quantity mismatch")
+    return problems
 
 
 def preview_quantities(register, source_control):
@@ -61,7 +89,7 @@ def preview_quantities(register, source_control):
     # independent evidence and human decisions are judged there, not twice.
     structural, gaps = validate(register)
     errors, excluded = list(structural), []
-    seen, spellings = set(), {}
+    seen, spellings, saved_files = set(), {}, set()
     buckets = defaultdict(list)
     units_by_item = defaultdict(set)
     for idx, row in enumerate(rows):
@@ -87,7 +115,7 @@ def preview_quantities(register, source_control):
             problems.append("duplicate contribution")
         else:
             seen.add(markup_id)
-        if row.get("source_sha256") != source_control["sha256"] or row.get("source_revision") != source_control["revision"]:
+        if not same_hash(row.get("source_sha256"), source_control["sha256"]) or row.get("source_revision") != source_control["revision"]:
             problems.append("stale or mismatched source revision/hash")
         if not isinstance(row.get("status"), str) or row["status"] not in ELIGIBLE_FOR_PREVIEW:
             problems.append("not QA_CHECKED or recorded human review")
@@ -102,24 +130,20 @@ def preview_quantities(register, source_control):
         quantity = row.get("computed_quantity")
         if not good_quantity(quantity):
             problems.append("invalid computed quantity")
-        receipt = row.get("native_readback")
-        if not isinstance(receipt, dict):
-            problems.append("structured saved native readback absent")
-        elif (not good_hash(receipt.get("saved_pdf_sha256"))
-              or receipt.get("native_markup_id") != row.get("markup_id")
-              or receipt.get("source_pdf_sha256") != row.get("source_sha256")
-              or receipt.get("unit") != unit
-              or not good_quantity(receipt.get("quantity"))
-              or (good_quantity(quantity) and not math.isclose(float(receipt.get("quantity", -1)), float(quantity), rel_tol=1e-9, abs_tol=1e-6))):
-            problems.append("native receipt fields/quantity mismatch")
+        problems += receipt_problems(row)
         if problems:
             errors.append(f"{label}: " + "; ".join(problems))
             continue
         units_by_item[bid_item].add(unit)
         buckets[bid_item].append((unit, float(quantity), str(row["markup_id"])))
+        saved_files.add(row["native_readback"]["saved_pdf_sha256"].lower())
     for item, units in units_by_item.items():
         if len(units) != 1:
             errors.append(f"bid item {item}: mixed units {sorted(units)}")
+    if len(saved_files) > 1:
+        errors.append(f"receipts come from {len(saved_files)} different saved files; read every markup back from one")
+    if not errors and not buckets:
+        errors.append("no contributing rows; there is nothing to total")
     totals = []
     if not errors:
         for item in sorted(buckets):

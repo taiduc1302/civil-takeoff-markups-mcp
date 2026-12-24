@@ -148,8 +148,41 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
         self.assertIn("QA CHECK", " ".join(r["unresolved"]))
 
+    def test_nothing_to_total_is_not_a_clean_preview(self):
+        qa = line("QA", do_not_sum=True, subject="QA CHECK - DO NOT SUM")
+        for rows in ((), (qa,)):
+            with self.subTest(rows=len(rows)):
+                r = preview_quantities(doc(*rows), SOURCE)
+                self.assertEqual(r["result"], "BLOCKED")
+                self.assertIn("no contributing rows", " ".join(r["unresolved"]))
+
+    def test_count_needs_a_native_count_not_a_static_shape(self):
+        native = as_type(line("C-1", 4, bid_item_id="SYN-MH"), "Count", "ea")
+        self.assertEqual(preview_quantities(doc(native), SOURCE)["preview_totals"][0]["quantity"], 4)
+        for reported in (None, "Circle", "Length"):
+            with self.subTest(reported=reported):
+                static = as_type(line("C-1", 1, bid_item_id="SYN-MH"), "Count", "ea")
+                static["native_readback"]["measurement_type"] = reported
+                r = preview_quantities(doc(static), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+
+    def test_saved_file_must_differ_from_the_source_and_be_one_file(self):
+        same = line("L-1")
+        same["native_readback"]["saved_pdf_sha256"] = "A" * 64  # the source itself: nothing was saved
+        r = preview_quantities(doc(same), SOURCE)
+        self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+        other = line("L-2")
+        other["native_readback"]["saved_pdf_sha256"] = "c" * 64
+        r = preview_quantities(doc(line("L-1"), other), SOURCE)
+        self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+        self.assertIn("saved files", " ".join(r["unresolved"]))
+
+    def test_hash_letter_case_is_not_a_revision(self):
+        r = preview_quantities(doc(line("L-1")), {"sha256": "A" * 64, "revision": "A"})
+        self.assertEqual(r["result"], "PREVIEW_ONLY")
+
     def test_nonfinite_quantities_fail_closed(self):
-        for val in (float("nan"), float("inf"), -1, None, True):
+        for val in (float("nan"), float("inf"), -1, 0, None, True):
             with self.subTest(value=val):
                 bad = line("L-1")
                 bad["computed_quantity"] = val
