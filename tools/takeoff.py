@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -41,7 +42,7 @@ from revu_bridge import (approve, checklist, make_plan, operation_in, read_back,
                          write)
 from revu_bridge import same_shape as paths_agree
 from saved_markups import read_saved
-from target_paths import _hash, check_views, choose_path, preview_length, proposed_row
+from target_paths import _hash, _nearest, check_views, choose_path, preview_length, proposed_row
 from target_vectors import TargetRefusal
 from validate_evidence_register import load_json, utf8_output
 from vector_readback import inspect_pdf
@@ -52,6 +53,7 @@ MORE_KEYS = {"near", "part", "tolerance_pt", "points", "bid_item_id", "station",
 WORDS = {None: "NOT PROPOSED", "AI_PROPOSED": "PROPOSED", "MEASURED": "MEASURED", "QA_CHECKED": "QA_CHECKED",
          "ESTIMATOR_REVIEWED": "HUMAN REVIEW, reviewed", "APPROVED": "HUMAN REVIEW, approved",
          "REJECTED-REWORK": "SENT BACK"}
+BY_EYE = 5  # points; how far a line drawn by hand may pass beside the points of the plan, 0.9 m on the ground at 1:500
 AROUND = 60  # points of the sheet shown around a line in a picture
 ADOPTED = "drawn by a person in the PDF tool, taken over from the saved file"
 NOTE, CONFIRM = "note: ", "confirm: "  # neither blocks a total: a remark, and a decision that the file ascribes to a person
@@ -141,6 +143,12 @@ class Job:
             raise ValueError(f"{plan_id}: {len(found)} rows in the register, expected one")
         return found[0]
 
+    def readings(self):
+        """(name of the file, content) of every readback of the revision in force, the oldest first."""
+        found = [(path.name, load_json(path)) for _, path in numbered(self.folder, "readback")]
+        return [(name, data) for name, data in found
+                if (data["source_sha256"], data["source_revision"]) == (self.source["sha256"], self.source["revision"])]
+
     def record_of(self, kind):
         """The newest file of this kind if it belongs to the revision in force, or None."""
         path = latest(self.folder, kind)
@@ -209,6 +217,25 @@ def given_shape(report, spots, kind, views):
               "curves_shorten_by_at_most_pt": 0, "geometry_hash": _hash(report["source_sha256"], report["page_index"], ring)}
     preview = preview_length(report, choice, views)
     return preview["scale"], preview["blocked"]
+
+
+def drawn_beside(asked, row, report, views):
+    """Why a shape that a person drew is not what the plan asks for now, or an empty list."""
+    pts, kind = points(part(row, "geometry")), row["measurement_type"]
+    scale, reasons = given_shape(report, pts, kind, views)
+    before = part(part(row, "scale"), "resolved").get("ratio")
+    if scale and before is not None and scale["resolved"]["ratio"] != before:
+        reasons = reasons + [f"the ratio of the view is {scale['resolved']['ratio']} in the plan and {before} in the register"]
+    near = asked.get("near") or []
+    off = [number for number, spot in enumerate(near, 1) if min(_nearest(spot, a, b)[0] for a, b in zip(pts, pts[1:])) > BY_EYE]
+    ends = [(near[0], near[-1]), (near[-1], near[0])] if near and not asked.get("part") else []
+    if off:
+        reasons = reasons + [f"it was drawn more than {BY_EYE} pt away from point {', '.join(map(str, off))} of the plan"]
+    elif ends and not any(math.dist(a, pts[0]) <= BY_EYE and math.dist(b, pts[-1]) <= BY_EYE for a, b in ends):
+        reasons = reasons + [f"its ends are more than {BY_EYE} pt away from the first and the last point of the plan"]
+    if asked.get("points") and not same_shape(kind, asked["points"], pts, BY_EYE):
+        reasons = reasons + ["the plan gives another shape"]
+    return reasons
 
 
 def given_row(asked, report, revision, spots, scale, created_by, note):
@@ -317,8 +344,8 @@ def candidates(args):
         raise ValueError("give the takeoff plan with --plan")
     if path is None or load_json(path) != plan:
         path = next_file(job.folder, "plan")
-        write_new(path, as_text(plan))
-    out, reports, rows = next_file(job.folder, "candidates"), {}, []
+    out, reports, rows, by_hand = next_file(job.folder, "candidates"), {}, [], {plan_name(row): row for row in job.rows()
+                                                                                if drawn_by_hand(row)}
     number = int(out.stem.split("-")[1])
     for index, asked in enumerate(plan["rows"], 1):
         page = asked["page_index"]
@@ -328,12 +355,19 @@ def candidates(args):
             continue
         if page not in reports:
             reports[page] = inspect_pdf(job.drawing, page_index=page)
-        found = candidate(asked, reports[page], job.source["revision"], plan.get("views"))
+        try:
+            found = candidate(asked, reports[page], job.source["revision"], plan.get("views"))
+        except ValueError as exc:
+            raise ValueError(f"nothing was written; {asked['plan_id']}: {exc}") from exc
+        if plan_name(asked) in by_hand:
+            found["drawn"] = drawn_beside(asked, by_hand[plan_name(asked)], reports[page], plan.get("views"))
         spots = found.pop("points", None)
         if spots:
             found["picture"] = picture(job.drawing, page, spots, picture_name(job.folder, "candidate", number, index,
                                        asked["plan_id"]), asked["measurement_type"] == "Area")
         rows.append(found)
+    if not path.exists():  # a plan that was refused above must not be in force
+        write_new(path, as_text(plan))
     made = {"schema_version": 1, "source_sha256": job.source["sha256"], "source_revision": job.source["revision"],
             "plan": {"file": path.name, "sha256": sha256(path)}, "rows": rows}
     write_new(out, as_text({**made, "digest": fingerprint(made)}))
@@ -379,6 +413,8 @@ def plan_differs(asked, row, found=None):
         said.append(("the ratio of the view", *(part(part(item, "scale"), "resolved").get("ratio") for item in (proposal, row))))
     differences = [f"{name} is {json.dumps(now_said)} in the plan and {json.dumps(before)} in the register"
                    for name, now_said, before in said if now_said != before]
+    if drawn_by_hand(row):
+        differences += (found or {}).get("drawn", [])
     if found and not proposal and (found["state"] == "NO_SCALE" or found["state"] == "REFUSED" and not drawn_by_hand(row)):
         differences.append(f"the plan does not lead to it now: {'; '.join(found['reasons'])}")
     if proposal and not same_shape(row["measurement_type"], points(part(proposal, "geometry")), points(part(row, "geometry")), 1) \
@@ -493,6 +529,43 @@ def differs(row, said):
             f"last says something else: {said}. Send the row back, or read the right file")
 
 
+def open_readings(job):
+    """({row: (why, quantity)}, [measurements in no plan], [remarks]) from every file that was read for this revision.
+
+    What a file said against a row stays open until the row is read again and agrees, or is sent back. A measurement
+    that nobody planned stays open until the same file is read again without it.
+    """
+    against, extra, last = {}, {}, {}
+    rows = {plan_name(row): row for row in job.rows()}
+    for _, data in job.readings():
+        file = data["file"]
+        for name in data["agrees"]:
+            against.pop(name, None)
+            last[name] = file
+        for item in data["open"]:
+            against[plan_name(item)] = item
+        extra[file] = data["not_planned"]
+        for name, seen_in in last.items():
+            row = rows.get(name)
+            if seen_in == file and row and status_of(row) in WITH_QUANTITY and row["markup_id"] not in data["ids"]:
+                against[name] = {"why": differs(row, f"it is gone from {file}"), "quantity": None, "events": len(row["events"])}
+    against = {name: (item["why"], item["quantity"]) for name, item in against.items() if name in rows
+               and not any(event["to"] == "REJECTED-REWORK" for event in rows[name]["events"][item["events"]:])}
+    read, notes = job.readings(), []
+    if read:
+        for name, row in rows.items():
+            if status_of(row) in WITH_QUANTITY and name not in against and row["markup_id"] not in read[-1][1]["ids"]:
+                notes.append((row["plan_id"], f"{NOTE}it is not in the file that was read last. If somebody deleted it, send it back"))
+    known = {data["receipt"]["saved_pdf_sha256"] for _, data in read}
+    for row in rows.values():
+        digest = part(row, "native_readback").get("saved_pdf_sha256")
+        if digest and status_of(row) in WITH_QUANTITY and digest not in known:
+            notes.append((row["plan_id"], "the readback file that its number comes from is gone from the folder"))
+    mine = {(row["markup_id"], without_operation(row["subject"])) for row in rows.values() if status_of(row) in WITH_QUANTITY}
+    return against, [(file, item["subject"]) for file, items in extra.items() for item in items
+                     if (item["native_id"], without_operation(item["subject"])) not in mine], notes
+
+
 def beside_the_plan(receipt, rows, marks):
     """(measurements that nobody planned, rows of an earlier round that the file shows differently now).
 
@@ -514,6 +587,8 @@ def beside_the_plan(receipt, rows, marks):
 
 def readback(args):
     job = Job(args.job)
+    if job.register is None:
+        raise ValueError(f"nothing is proposed on revision {job.source['revision']} yet; begin with: takeoff.py candidates JOB")
     path = latest(job.folder, "bridge")
     if path is None:
         raise ValueError("nothing was planned yet; run: takeoff.py dry-run JOB")
@@ -536,10 +611,16 @@ def readback(args):
                                      "why": measured_before(op, before.get(plan_name(op)), item["why"])}
                                     for op in receipt["operations"] for item in still_open
                                     if item["markup_id"] == op["markup_id"]) if item["why"]]
-    extra, changed = beside_the_plan(receipt, job.rows(), read_saved(args.saved)["markups"])
+    marks = read_saved(args.saved)["markups"]
+    extra, changed = beside_the_plan(receipt, job.rows(), marks)
+    ids, against = [mark["native_id"] for mark in marks], {plan_name(item) for item in still_open + changed}
+    for item in still_open + changed:
+        item["events"] = len(after[plan_name(item)]["events"]) if plan_name(item) in after else 0
     write_new(out, as_text({"schema_version": 1, "source_sha256": receipt["source_sha256"],
                             "source_revision": receipt["source_revision"], "receipt": receipt, "measured": measured,
-                            "open": still_open + changed, "not_planned": extra, "pictures": pictures}))
+                            "open": still_open + changed, "not_planned": extra, "pictures": pictures, "ids": ids, "file": Path(args.saved).name,
+                            "agrees": sorted(name for name, row in after.items() if status_of(row) in WITH_QUANTITY
+                                             and row["markup_id"] in ids and name not in against)}))
     job.keep(register)
     why, lines = {item["markup_id"]: item["why"] for item in still_open}, []
     for op in receipt["operations"]:
@@ -588,7 +669,7 @@ def adopt(args):
         if not reasons:
             row = given_row(asked, reports[page], job.source["revision"], mark["points"], scale, "GUI",
                             ADOPTED)
-            reasons = [entry["text"] for entry in row_refusals(row)]
+            reasons = [entry["text"] for entry in row_refusals(row)] + drawn_beside(asked, row, reports[page], plan["views"])
         if reasons:
             lines.append(f"open  {name}: {'; '.join(reasons)}")
             continue
@@ -607,6 +688,8 @@ def look(args):
     row = job.row(args.plan_id)
     if status_of(row) != "MEASURED":
         raise ValueError(f"{args.plan_id} is {WORDS[status_of(row)]}; only a MEASURED row can be checked")
+    if plan_name(row) in (against := open_readings(job)[0]):
+        raise ValueError(f"{args.plan_id}: {against[plan_name(row)][0]}")
     shown = [item for _, path in reversed(numbered(job.folder, "readback")) for made in [load_json(path)]
              if made["receipt"]["saved_pdf_sha256"] == row["native_readback"]["saved_pdf_sha256"]
              for item in made["pictures"] if item["markup_id"] == row["markup_id"]]
@@ -645,7 +728,8 @@ def send_back(args):
     register["markups"][[item["markup_id"] for item in job.rows()].index(row["markup_id"])] = \
         add_event(row, "REJECTED-REWORK", args.by, now(), args.reason)
     job.keep(register)
-    return [f"SENT BACK  {args.plan_id}: {args.reason}", "Correct the plan, then: candidates, propose, dry-run, readback"], True
+    return [f"SENT BACK  {args.plan_id}: {args.reason}", "Correct your plan file, not the copy in the job, then: candidates JOB --plan FILE, propose, "
+            "dry-run, readback. If the same line comes back unchanged, a person has to decide on it"], True
 
 
 def revise(args):
@@ -662,22 +746,26 @@ def revise(args):
     lines = [f"Revision {args.revision} is in force. No quantity of revision {old} counts for it."]
     lines += [f"{item['result']:<16} {item['plan_id']}: {'; '.join(item['reasons'])}" for item in report["measurements"]]
     lines += [f"note: {text}" for text in report["notes"]] + [f"new sheet: {name}" for name in report["new_sheets"]]
-    return lines + ["Next: check page_index, points and views of the plan, then candidates again"], True
+    return lines + ["Next: read and test the scale of every view on the new drawing. Give the plan with the new "
+                    f"source_sha256 {found['pdf_sha256']} in its views, and with page_index and points checked: candidates JOB --plan FILE"], True
 
 
 # ---- what is open, and the report ----
 
 def overview(job, dropped=()):
     """(rows of the report, open points as (plan id or None, text), result of the totals or None)."""
-    path, made, read = latest(job.folder, "plan"), job.record_of("candidates"), job.record_of("readback")
+    path, made = latest(job.folder, "plan"), job.record_of("candidates")
     plan = load_plan(path) if path else {"rows": []}
     problems, totals = [], None
     if not path:
         problems.append((None, "there is no takeoff plan yet, so nobody knows whether something is missing"))
     if made and path and made["plan"] != {"file": path.name, "sha256": sha256(path)}:
         problems.append((None, "the plan was changed after the candidates were read; run candidates again"))
+    elif path and job.register and not made:
+        problems.append((None, "no candidates file belongs to this revision and plan, so nobody compared them; run candidates again"))
     looked = {plan_name(row): row for row in (made or {}).get("rows", [])}
-    unread = {plan_name(item): (item["why"], item["quantity"]) for item in (read or {}).get("open", [])}
+    unread, extra, remarks = open_readings(job)
+    problems += remarks
     report = check(job.register) if job.register else {"rows": []}
     here = {plan_name(row): (row, seen) for row, seen in zip(job.rows(), report["rows"])}
     rows = []
@@ -690,6 +778,12 @@ def overview(job, dropped=()):
             problems += [(asked["plan_id"], text) for text in reasons]
     wanted = {plan_name(asked): asked for asked in plan["rows"]}
     before = {plan_name(asked): asked["plan_id"] for _, older in numbered(job.folder, "plan") for asked in load_plan(older)["rows"]}
+    for _, older in numbered(job.folder, "candidates"):  # they also know the rows of a plan that was changed in the folder
+        read = load_json(older)
+        before.update({plan_name(row): row["plan_id"] for row in read["rows"]})
+        file = job.folder / read["plan"]["file"]
+        if older != latest(job.folder, "candidates") and (not file.is_file() or sha256(file) != read["plan"]["sha256"]):
+            problems.append((None, f"{NOTE}{file.name} was changed or removed in the folder after {older.name} was made from it"))
     problems += [(None, f"{NOTE}{plan_id} was in an earlier takeoff plan and is not in this one") for name, plan_id in before.items()
                  if name not in wanted and name not in here]
     for name, (row, seen) in here.items():
@@ -708,12 +802,12 @@ def overview(job, dropped=()):
             number = "a check, not a quantity"
         else:
             number = "none, see the open points"
+        differences = ["it is in the register but not in the takeoff plan"] if name not in wanted else \
+            plan_differs(wanted[name], row, looked.get(name)) if status != "REJECTED-REWORK" else []
+        problems += [(row["plan_id"], text) for text in differences]
         rows.append({"plan_id": row["plan_id"], "what": row["subject"], "status": status, "number": number,
-                     "verified": status in WITH_QUANTITY[1:] and seen["measured_quantity"] is not None and not contradicted})
-        if name not in wanted:
-            problems.append((row["plan_id"], "it is in the register but not in the takeoff plan"))
-        elif status != "REJECTED-REWORK":
-            problems += [(row["plan_id"], text) for text in plan_differs(wanted[name], row, looked.get(name))]
+                     "verified": status in WITH_QUANTITY[1:] and seen["measured_quantity"] is not None and not contradicted
+                     and not differences})
         if status == "MEASURED" and not row["do_not_sum"] and not part(row, "location_check"):
             problems.append((row["plan_id"], "nobody has looked at the picture of the saved markup yet"))
     if job.register:
@@ -729,7 +823,8 @@ def overview(job, dropped=()):
         problems += [(None, f"{row['plan_id']} was in the register of revision {name}; nothing is proposed on revision "
                       f"{job.source['revision']} yet") for name, register in earlier(job.lineage, job.registers)
                      for row in (register or {}).get("markups", [])]
-    problems += [(None, f"measured in the saved file, but in no plan: {item['subject']}") for item in (read or {}).get("not_planned", [])]
+    problems += [(None, f"measured in {file}, but in no plan: {subject}. Plan it, or delete it there, save under the same "
+                         "name and read the file again") for file, subject in extra]
     problems += quiet_changes(job)
     problems += [(None, text) for text in job.missing] + [(None, NOTE + text) for text in lineage_notes(job.lineage)]
     order = {plan_name(asked): number for number, asked in enumerate(plan["rows"])}

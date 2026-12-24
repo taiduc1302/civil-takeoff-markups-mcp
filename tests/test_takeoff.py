@@ -81,8 +81,11 @@ class JobCase(unittest.TestCase):
         return out.getvalue()
 
     def plan(self, *rows, **changes):
+        """A takeoff plan. Its views name the drawing that is in force now, unless they name another one."""
         path = self.dir / f"plan{len(list(self.dir.glob('plan*.json')))}.json"
-        path.write_text(json.dumps({"schema_version": 1, "views": [VIEW], "rows": list(rows), **changes}), encoding="utf-8")
+        drawing = takeoff.sha256(takeoff.latest(self.job, "drawing", ".pdf") if self.job.is_dir() else self.sheet)
+        views = [{"source_sha256": drawing, **view} for view in changes.pop("views", [VIEW])]
+        path.write_text(json.dumps({"schema_version": 1, "views": views, "rows": list(rows), **changes}), encoding="utf-8")
         return path
 
     def files(self, pattern):
@@ -99,12 +102,12 @@ class JobCase(unittest.TestCase):
         self.run_it("candidates", "--plan", self.plan(*(rows or [asked()])), code=code)
         self.run_it("propose", "--by", "agent")
 
-    def saved(self, *marks, source=None):
+    def saved(self, *marks, source=None, first=1):
         """A copy in which a person drew: (subject, points, text, closed) each."""
         path = self.dir / f"saved{len(list(self.dir.glob('saved*.pdf')))}.pdf"
         with fitz.open(source or self.sheet) as doc:
             names = []
-            for number, mark in enumerate(marks, 1):
+            for number, mark in enumerate(marks, first):
                 xref = doc.get_new_xref()
                 doc.update_object(xref, annotation(*mark) + f"/NM (NATIVE{number}) >>")
                 names.append(f"{xref} 0 R")
@@ -229,6 +232,35 @@ class ByHandTests(JobCase):
         self.run_it("adopt", "--saved", self.sheet, "--by", "agent", code=2)
 
 
+    def test_plan_that_changed_after_a_line_was_drawn_by_hand(self):
+        """On a scan the plan leads to no line, so nothing of the drawing could contradict what was adopted."""
+        self.sheet = self.draw_sheet("scan.pdf", scan=True)
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        row = asked(printed=None)
+        self.run_it("candidates", "--plan", self.plan(row), code=1)
+        far = self.saved(("DUCT | S-1 | synthetic", [[x, y + 300] for x, y in RUN], "50.00 m"))
+        self.assertIn("more than 5 pt away from point 1, 2", self.run_it("adopt", "--saved", far, "--by", "agent", code=2))
+        file = self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m"))
+        self.run_it("adopt", "--saved", file, "--by", "agent")
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent", "--evidence", "schedule", "--ref", "row 1", "--value", "50")
+        self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
+        half = dict(VIEW, resolved={"ratio": 250, "read_from": "title block"}, verified=dict(VIEW["verified"], known_m=47.5))
+        for words, plan in (("the ratio of the view is 250", self.plan(row, views=[half])),
+                            ("the plan has no views", self.plan(row, views=[])),
+                            ("away from point 1, 2 of the plan", self.plan(asked(printed=None, near=OTHER))),
+                            ("its ends are more than 5 pt away", self.plan(asked(printed=None, near=[RUN[0], [300, 200]])))):
+            with self.subTest(words):
+                self.run_it("candidates", "--plan", plan, code=1)
+                text = self.run_it("report", code=1)
+                self.assertIn(words, text)
+                self.assertNotIn("| 33.01 | 50 m |", text)
+                self.assertNotIn("| evidence complete |", text)
+        self.run_it("candidates", "--plan", self.plan(row), code=1)
+        self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
+
+
 class PictureTests(JobCase):
     def test_line_is_red_in_the_picture_of_a_turned_and_cropped_page(self):
         def red_and_dark(turned, crop):
@@ -326,6 +358,76 @@ class NotQuietlyTests(JobCase):
         self.assertIn("saved-2-", text)  # the picture of the file that its number came from, not of the last one
         self.assertIn("| 33.01 | 100 m | S-1, S-2 |", self.run_it("report"))
 
+    def second_round(self, *first):
+        """S-1 was measured and looked at; S-2 waits to be drawn."""
+        self.measured(marks=first, code=int(len(first) > 1))
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        self.run_it("candidates", "--plan", self.plan(asked(), asked("S-2", near=OTHER)))
+        self.run_it("propose", "--by", "agent")
+        self.run_it("dry-run")
+
+    def read(self, *marks, name=None, code=0, first=1):
+        file = self.saved(*marks, first=first)
+        if name:
+            (self.dir / name).unlink(missing_ok=True)
+            file = file.rename(self.dir / name)
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=code)
+
+    def test_what_an_earlier_file_said_stays_open(self):
+        one, two = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m")
+        self.second_round(one)
+        self.read(("DUCT | S-1 | synthetic", [RUN[0], [370, 200]], "47.63 m"), code=1)
+        self.read(two, name="second.pdf", first=2)  # S-1 is not in it, so nothing speaks for it
+        self.run_it("look", "--plan-id", "S-2", "--by", "agent")
+        text = self.run_it("report", code=1)
+        self.assertIn("S-1: it is QA_CHECKED with 50.00 m, but the file that was read last says something else: 47.63 m", text)
+        self.assertNotIn("| 33.01 | 100 m |", text)
+        self.read(one, two, name="second.pdf")
+        self.assertIn("| 33.01 | 100 m | S-1, S-2 |", self.run_it("report"))
+
+    def test_unplanned_measurement_of_an_earlier_file_stays_open(self):
+        one, two = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m")
+        self.second_round(one, ("DUCT | S-9 | synthetic", [[100, 400], [440, 400]], "59.97 m"))
+        first = json.loads((self.job / "readback-1.json").read_text(encoding="utf-8"))["file"]
+        self.read(one, two, name="second.pdf")
+        self.run_it("look", "--plan-id", "S-2", "--by", "agent")
+        self.assertIn(f"measured in {first}, but in no plan: DUCT | S-9", self.run_it("exceptions", code=1))
+        self.read(one, two, name=first)
+        self.assertIn("| 33.01 | 100 m | S-1, S-2 |", self.run_it("report"))
+
+    def test_markup_that_is_gone_from_its_file(self):
+        """Gone from the file of that name: open. Not in a file of another name: a remark, each round may have its own copy."""
+        self.second_round(("DUCT | S-1 | synthetic", RUN, "50.00 m"))
+        first = json.loads((self.job / "readback-1.json").read_text(encoding="utf-8"))["file"]
+        self.read(("DUCT | S-2 | synthetic", OTHER, "50.00 m"), name="second.pdf", first=2)
+        self.assertIn("S-1: note: it is not in the file that was read last", self.run_it("exceptions", code=1))
+        self.read(("DUCT | S-2 | synthetic", OTHER, "50.00 m"), name=first, first=2)
+        self.assertIn(f"it is gone from {first}", self.run_it("exceptions", code=1))
+
+    def test_readback_that_was_deleted_is_missed(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        self.run_it("report")
+        (self.job / "readback-1.json").unlink()
+        self.assertIn("the readback file that its number comes from is gone", self.run_it("report", code=1))
+
+    def test_plan_that_was_changed_in_the_folder(self):
+        self.proposed(asked(), asked("V-1", "VAULT", measurement_type="Count", near=None), code=1)
+        path = self.job / "plan-1.json"
+        plan = json.loads(path.read_text(encoding="utf-8"))
+        path.write_text(json.dumps({**plan, "rows": plan["rows"][:1]}), encoding="utf-8")
+        self.run_it("candidates")
+        text = self.run_it("report", code=1)
+        self.assertIn("V-1 was in an earlier takeoff plan and is not in this one", text)
+        self.assertIn("plan-1.json was changed or removed in the folder after candidates-1.json", text)
+
+    def test_plan_that_was_refused_is_not_in_force(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        text = self.run_it("candidates", "--plan", self.plan(asked(bid_item_id=3301)), code=2)
+        self.assertIn("nothing was written; S-1: ", text)
+        self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
+
     def test_row_that_left_the_plan_is_mentioned(self):
         self.run_it("start", "--pdf", self.sheet, "--revision", "A")
         self.run_it("candidates", "--plan", self.plan(asked(), asked("V-1", "VAULT", measurement_type="Count", near=None)), code=1)
@@ -354,6 +456,11 @@ class NotQuietlyTests(JobCase):
             self.assertRegex(text, r"\| QA_CHECKED \| none, see the open points \| UNVERIFIED \|")
             self.assertNotIn("| 33.01 |", text)
         self.run_it("readback", "--saved", right, "--by", "agent", "--host-version", VERSION)
+        text = self.run_it("report", code=1)  # S-1 agrees again; what nobody planned in the other file is still open
+        self.assertIn("| 50.00 m, measured | evidence complete |", text)
+        self.assertIn(f"measured in {file.name}, but in no plan: DUCT", text)
+        file.unlink()
+        self.run_it("readback", "--saved", shutil.copy(right, file), "--by", "agent", "--host-version", VERSION)
         self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
 
     def test_decision_of_a_person_is_shown_as_one_to_confirm(self):

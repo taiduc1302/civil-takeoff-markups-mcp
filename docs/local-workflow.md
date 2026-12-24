@@ -21,7 +21,7 @@ What you should see:
 - `candidates` finds two duct runs, 73.40 m and 66.00 m, and shows `CHECK` for the first one, because the schedule prints 75.0 m. Open the pictures `candidate-*.png`: the red line is what would be measured.
 - `dry-run` draws nothing. `steps-1.txt` is for a person, `bridge-1.json` for an agent that has its own connection. With `--simulate` the stand-in goes through the steps on a copy of its own. It is not Revu, and its numbers move no status.
 - `readback` finds the four markups in the saved file with the same numbers and still takes none of them: nobody wrote down which version of the program saved that file.
-- `report` shows everything as PROPOSED and UNVERIFIED, and no total.
+- `report` shows every row as PROPOSED or NOT PROPOSED and UNVERIFIED, and no total.
 
 To see the later steps, type in an invented version. Nothing in such a job is evidence:
 
@@ -39,7 +39,7 @@ A person decides what is measured. The plan is a JSON file; [examples/takeoff_pl
 | Field | Content |
 |---|---|
 | `scope` | Optional: `decided_by` and `reference`. Taken as typed |
-| `views` | Every view with its scale: `viewport`, `page_index`, `box`, `resolved`, `verified`, as in the [register](markup-register-v2.md). Without a tested scale nothing is proposed |
+| `views` | Every view with its scale: `viewport`, `source_sha256`, `page_index`, `box`, `resolved`, `verified`, as in the [register](markup-register-v2.md). `source_sha256` is the PDF on which the scale was read and tested; `start` and `revise` print it. Without a tested scale nothing is proposed |
 | `rows` | One for each measurement: `plan_id`, `subject` (`SCOPE \| plan_id \| description`), `measurement_type`, `page_index` from zero, `do_not_sum`; optional `bid_item_id`, `station`, `note` |
 | `near` | For a length: points on the drawn line, at least its start and its end. The tool finds the line or refuses. `part: true` takes a stretch of a longer line; `tolerance_pt` is 1 if it is not given |
 | `points` | Instead of `near`, the shape itself, for an area or a line that is not on the drawing. Nothing compares it with the drawing |
@@ -66,7 +66,9 @@ A row with neither `near` nor `points`, and every count and volume, is `BY_HAND`
 
 Files are only added, never changed, so every earlier state is still there. A step that was broken off can be repeated.
 
-**The plan may change on the way.** Give the new one to `candidates --plan`. New rows go through the steps on their own; what was measured before stays. If the new plan says something else about a measured row (subject, page, printed number, line, scale, `do_not_sum`), the report shows it as open: send the row back, or correct the plan. A new `bid_item_id` is taken over by `propose`, because it is no part of the measurement. A row that left the plan and was never in the register is mentioned as a note.
+**The plan may change on the way.** Change your own file, not the copy in the job, and give it to `candidates --plan`. New rows go through the steps on their own; what was measured before stays. If the new plan says something else about a measured row (subject, page, printed number, line, scale, `do_not_sum`), the report shows it as open: send the row back, or correct the plan. A new `bid_item_id` is taken over by `propose`, because it is no part of the measurement. A row that left the plan and was never in the register is mentioned as a note. This also goes for a line that a person drew and `adopt` took over: it may lie 5 pt beside the points of the plan, not more.
+
+**Several files may be read.** What one of them says against a row stays open until that row is read again and agrees, or is sent back. A measurement in no plan stays open until the file is read again, under the same name, without it. A row that is missing in the file of its own name is open; in a file of another name it is a note.
 
 Everything the tools know is in the folder, and it holds your drawing. **Keep it out of this repository** and out of any public place. Nothing is sent anywhere. The report and the export contain no paths of your computer. The export contains no names; the report names the person to whom the file ascribes a decision. Both contain your subjects and references, and the report also your reasons; read them before you pass them on.
 
@@ -99,5 +101,14 @@ Limits that this tool adds to those of the others:
 
 - The names after `--by`, the version after `--host-version` and the `scope` of the plan are taken as typed.
 - `look` records that somebody looked. It cannot know whether anybody did.
-- A change that somebody makes in the PDF after the last `readback` is not noticed until the file is read again.
+- A change that somebody makes in the PDF after the last `readback` is not noticed until the file is read again. If a markup was deleted and the file has another name, there is only a note.
 - One folder is for one drawing set and one person at a time.
+- **Rows of one `dry-run` belong into one saved file.** If S-1 is in one file and S-2 in another, one of the two is always missing. Bring the markups together in one file and read that.
+- **A row that was sent back blocks the totals of its revision** until it is measured again. If it is not wanted any more, start a new job. If the same line comes back unchanged, for example because only the printed number was misread, a person has to decide on it.
+- A new `bid_item_id` is taken over only after the row was measured. While it is PROPOSED, `propose` refuses and writes nothing. For a line that came in through `adopt` it stays open.
+- A changed `station`, or another `kind` or `ref` of the printed number, is not noticed after the row was proposed.
+- `look` keeps the evidence that was typed in, also a wrong number. Check it before you press enter.
+- An area may lie around a smaller view of another scale without a remark.
+- `adopt` does not compare the drawing in the saved file with the one in force; `readback` does.
+- A text in the plan that looks like a path of a computer stops only the last step, `report`. Write file names alone.
+- If `start` is broken off, remove the folder and begin again. If the newest register is deleted, put it back before the next step.

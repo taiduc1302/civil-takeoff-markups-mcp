@@ -77,7 +77,7 @@ python tools/takeoff.py candidates my-job --plan examples/takeoff_plan_synthetic
 python tools/takeoff.py propose my-job --by "Your Name"
 python tools/takeoff.py dry-run my-job
 python tools/takeoff.py readback my-job --saved examples/synthetic_sheet_marked.pdf --by "Your Name"   # exits 1
-python tools/takeoff.py report my-job   # exits 1: everything is PROPOSED and UNVERIFIED
+python tools/takeoff.py report my-job   # exits 1: nothing is measured, every row is UNVERIFIED
 ```
 
 The report ends without a total, and that is the right answer: the marked file comes from a real program, but nobody wrote its version down, so no number is taken as measured. [docs/local-workflow.md](docs/local-workflow.md) explains each step and shows the later ones.

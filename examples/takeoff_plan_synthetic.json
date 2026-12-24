@@ -7,7 +7,7 @@
   "views": [
     {
       "viewport": "plan view, not the profile below it",
-      "page_index": 0,
+      "source_sha256": "34fbaad9d34b1d716eaf614dda701184f968c506906e5ed90584e6886e9f440d", "page_index": 0,
       "box": [190, 880, 1640, 1500],
       "resolved": {
         "ratio": 500,
