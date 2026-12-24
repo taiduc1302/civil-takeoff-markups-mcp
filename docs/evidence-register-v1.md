@@ -46,6 +46,6 @@ The register lives **outside Bluebeam's mutable measurement Comment field**. Thi
 
 ## Limitations and next work
 
-This initial validator does **not** check whether the PDF bytes match the supplied SHA-256, whether a purported readback actually came from Revu, whether the independent evidence is independent, whether status transitions were legally followed, or who controlled the reviewer identity. These are intentionally separate acceptance gates in [Issue #3](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/3), [Issue #5](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/5) and [Issue #6](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/6).
+This initial validator does **not** check whether the PDF bytes match the supplied SHA-256, whether a purported readback actually came from Revu, whether the independent evidence is independent, whether status transitions were legally followed, or who controlled the reviewer identity. These are intentionally separate acceptance gates in [Issue #3](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/3), [Issue #5](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/5) and [Issue #6](https://github.com/taiduc1302/civil-takeoff-markups-mcp/issues/6). It also ignores a field with a name that it does not know: `DO_NOT_SUM` beside `do_not_sum` goes unread.
 
 Only synthetic fixtures are publishable. Real tender data and native readback receipts must remain private.
