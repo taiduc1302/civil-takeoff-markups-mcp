@@ -1,6 +1,7 @@
 [
   {
     "viewport": "plan view, not the profile below it",
+    "source_sha256": "34fbaad9d34b1d716eaf614dda701184f968c506906e5ed90584e6886e9f440d",
     "page_index": 0,
     "box": [190, 880, 1640, 1500],
     "resolved": {"ratio": 500, "read_from": "SCALE 1:500 under the plan title"},
@@ -12,6 +13,7 @@
   },
   {
     "viewport": "profile, 1:500 across and 1:100 up",
+    "source_sha256": "34fbaad9d34b1d716eaf614dda701184f968c506906e5ed90584e6886e9f440d",
     "page_index": 0,
     "box": [150, 150, 1700, 600],
     "resolved": {"ratio": 500, "read_from": "H 1:500 beside the profile title"},

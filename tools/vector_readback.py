@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 import sys
 from pathlib import Path
 
@@ -23,6 +24,8 @@ END = 10  # points, 3.5 mm on paper: the end of a line; a symbol such as a manho
 EVERYWHERE = (-math.inf, -math.inf, math.inf, math.inf)
 CUT_OFF = "is cut off by a clip: a part of it is in the file but never on the sheet"
 LONGEST = 20000  # points, 7 m on paper; what is longer is not looked at piece by piece
+ABOUT_FONTS = re.compile(r"\b(?:fonts?|glyphs?|cmap|encoding|icc|metadata)\b", re.I)  # no line is lost by these
+SAVE_ANEW = "Open the file in the PDF program, save it anew, compare it with the original and use that file"
 FLAT = 0.02  # points; how far a curve may lie from the short lines that stand for it, 4 mm on the ground at 1:500
 
 
@@ -155,6 +158,57 @@ def _clips_are_known(page, listed):
     return not count.masks and count.clips == listed
 
 
+def _pen_lifted(page):
+    """(cells of 0.01 pt where the pen was lifted and set down again at the same place, errors that the page gave).
+
+    PyMuPDF does not tell where a new part of a path starts. If it starts where the last part ended, the line
+    seems to go on there, also at a branch.
+    """
+    from fitz import mupdf
+
+    cells = set()
+
+    class Walk(mupdf.FzPathWalker2):
+        def __init__(self, ctm):
+            super().__init__()
+            self.to_page = ctm.a, ctm.b, ctm.c, ctm.d, ctm.e, ctm.f
+            self.start = self.last = None
+            self.use_virtual_moveto()
+            self.use_virtual_lineto()
+            self.use_virtual_curveto()
+            self.use_virtual_closepath()
+
+        def moveto(self, _, x, y):
+            if self.last and math.dist(self.on_page(x, y), self.last) < 0.001:
+                column, row = (math.floor(100 * value) for value in self.last)
+                cells.update((column + i, row + j) for i in (-1, 0, 1) for j in (-1, 0, 1))
+            self.start = self.last = self.on_page(x, y)
+
+        def on_page(self, x, y):
+            a, b, c, d, e, f = self.to_page
+            return a * x + c * y + e, b * x + d * y + f
+
+        def lineto(self, _, x, y):
+            self.last = self.on_page(x, y)
+
+        def curveto(self, _, *numbers):
+            self.last = self.on_page(*numbers[-2:])
+
+        def closepath(self, _):
+            self.last = self.start
+
+    class Strokes(mupdf.FzDevice2):
+        def stroke_path(self, _, path, stroke, ctm, *rest):
+            walk = Walk(ctm)
+            mupdf.fz_walk_path(mupdf.FzPath(mupdf.ll_fz_keep_path(path)), walk, walk.m_internal)
+
+    strokes, cookie = Strokes(), mupdf.FzCookie()
+    strokes.use_virtual_stroke_path()
+    mupdf.fz_run_page(mupdf.FzPage(page.this), strokes, mupdf.FzMatrix(), cookie)
+    mupdf.fz_close_device(strokes)
+    return cells, cookie.m_internal.errors
+
+
 def dash_ink(dashes):
     """(part of a line that its dash pattern paints, its longest gap), from a pattern like "[ 5 3 ] 0"."""
     lengths = [float(number) for number in dashes.split("]")[0].strip("[ ").split()]
@@ -246,11 +300,35 @@ def _why_blank(drawing, painted, pixel, path):
 
 
 def inspect_pdf(path, page_index=0, max_items=10000):
-    """Return explicit source-identified candidates, never approved quantities."""
+    """Return explicit source-identified candidates, never approved quantities.
+
+    A page that MuPDF could not read completely is refused, because nobody knows what is missing. MuPDF goes on
+    after an error and only says so on the screen, in front of the result.
+    """
     try:
         import fitz
     except ImportError as exc:
         raise RuntimeError("PyMuPDF is required: pip install pymupdf") from exc
+    tools = fitz.TOOLS
+    before = tools.mupdf_display_errors(), tools.mupdf_display_warnings()
+    tools.mupdf_display_errors(False)
+    tools.mupdf_display_warnings(False)
+    tools.mupdf_warnings()  # forgets what it said about another file
+    try:
+        report = _inspect(fitz, path, page_index, max_items)
+        said = [line for line in tools.mupdf_warnings().splitlines() if line.strip() and "repeated" not in line]
+    except fitz.mupdf.FzErrorBase as exc:
+        raise ValueError(f"the PDF cannot be read: {exc}") from exc
+    finally:
+        tools.mupdf_display_errors(before[0])
+        tools.mupdf_display_warnings(before[1])
+    lost = [line for line in said if not ABOUT_FONTS.search(line)]
+    if lost:
+        raise ValueError(f"the page could not be read completely, so lines may be missing: {lost[0]}. {SAVE_ANEW}")
+    return {**report, "reader_messages": said}
+
+
+def _inspect(fitz, path, page_index, max_items):
     path = Path(path)
     if not path.is_file() or path.suffix.lower() != ".pdf":
         raise ValueError("expected an existing .pdf file")
@@ -267,6 +345,7 @@ def inspect_pdf(path, page_index=0, max_items=10000):
         if page_index < 0 or page_index >= len(document):
             raise ValueError("page index out of bounds")
         page = document[page_index]
+        off = sorted({layer["name"] for layer in document.get_ocgs().values() if not layer["on"]})
         left_out = sum(kind not in (fitz.PDF_ANNOT_LINK, fitz.PDF_ANNOT_POPUP) for _, kind, _ in page.annot_xrefs())
         # In memory only: drop the markups, and the rotation that vectors and text ignore as well.
         document.xref_set_key(page.xref, "Annots", "null")
@@ -289,6 +368,11 @@ def inspect_pdf(path, page_index=0, max_items=10000):
 
         drawings = page.get_drawings(extended=True)
         known = _clips_are_known(page, sum(drawing["type"] == "clip" for drawing in drawings))
+        lifted, errors = _pen_lifted(page)
+        if document.is_repaired or errors:
+            raise ValueError("the file is damaged and was repaired while it was read, so lines may be missing. " + SAVE_ANEW
+                             if document.is_repaired else "the page could not be read completely, so lines may be missing: "
+                             + (fitz.TOOLS.mupdf_warnings().splitlines() or ["no reason given"])[0] + f". {SAVE_ANEW}")
         vectors, styles, clips, drawing_index, hidden_lines = [], [], [], -1, 0
         for drawing in drawings:
             level = drawing["level"]
@@ -300,10 +384,12 @@ def inspect_pdf(path, page_index=0, max_items=10000):
             drawing_index += 1
             styles.append({"color": drawing.get("color") and [round(part, 3) for part in drawing["color"]],
                            "width": drawing.get("width") and round(drawing["width"], 3),
-                           "dashes": drawing.get("dashes"), "layer": drawing.get("layer") or None})
+                           "dashes": drawing.get("dashes"), "layer": drawing.get("layer") or None,
+                           "opacity": drawing.get("stroke_opacity") and round(drawing["stroke_opacity"], 3)})
             for item_index, item in enumerate(drawing["items"]):
                 if len(vectors) >= max_items:
-                    raise ValueError("vector item limit exceeded; inspect a smaller page")
+                    raise ValueError(f"the page has more than {max_items} lines and shapes; allow more, up to 100000, "
+                                     "with --max-items or max_items")
                 kind = item[0]
                 if kind == "l":
                     shape = {"type": "line", "start": _point(item[1]), "end": _point(item[2])}
@@ -318,6 +404,9 @@ def inspect_pdf(path, page_index=0, max_items=10000):
                 else:
                     shape = {"type": "unsupported", "operator": str(kind)}
                 if kind in "lc":
+                    x, y = shape["start"] if kind == "l" else shape["points"][0]
+                    if (math.floor(100 * x), math.floor(100 * y)) in lifted:
+                        shape["pen_lifted"] = True
                     path = [shape["start"], shape["end"]] if kind == "l" else flat_curve(shape["points"])[0]
                     hidden = _never_whole(drawing, clips if known else [None], path)
                     if hidden in (None, CUT_OFF):
@@ -364,6 +453,7 @@ def inspect_pdf(path, page_index=0, max_items=10000):
             "coordinate_system": "pymupdf-unrotated-page-points-y-down",
             "visible_rect": visible,
             "annotations_left_out": left_out,
+            "layers_off": off,
             "hidden_lines": hidden_lines,
             "read_only": True,
             "feature_targeting_verified": False,

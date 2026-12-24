@@ -10,9 +10,11 @@ python -m unittest discover -s tests -v
 
 **The key distinction:** a vector primitive in the PDF is not an approved takeoff line. A sheet can contain several visually plausible polylines (kerb, property, existing utility, leader). This tool does **not** select between them. Every report declares `feature_targeting_verified=false` and `scale_verified=false`. The coordinates count y down from the top of the visible page. Do not feed them into the register or into a Bluebeam MCP payload, which count y up: `to_user_space()` in `tools/target_paths.py` turns them around, also on rotated, cropped and shifted pages.
 
-`drawing_styles` has the colour, width, dashes and layer of each drawing object, by `drawing_index`. `text_lines` are the texts line by line, `images` the boxes of the pictures; a page that is mostly a picture is a scan.
+`drawing_styles` has the colour, width, dashes, layer and opacity of each drawing object, by `drawing_index`. `pen_lifted` marks a segment that starts a new part of its path in the very place where the last part ended; without the mark the two look like one line. `text_lines` are the texts line by line, `images` the boxes of the pictures; a page that is mostly a picture is a scan.
 
-**Left out, and marked.** Markups saved in the PDF are not read. Their outlines and captions would otherwise come back as lines and text of the sheet, and a markup would confirm itself. `annotations_left_out` says how many there were. A markup flattened into the page cannot be told apart from the drawing.
+**A page that was not read completely is refused**, with the first message of MuPDF: a damaged file that had to be repaired, content that breaks off, a missing form, unknown operators. MuPDF itself goes on after such an error. Messages about fonts and colour profiles do not stop the reader; `reader_messages` has them.
+
+**Left out, and marked.** `layers_off` names the layers that are switched off; what lies on them is not read. Markups saved in the PDF are not read. Their outlines and captions would otherwise come back as lines and text of the sheet, and a markup would confirm itself. `annotations_left_out` says how many there were. A markup flattened into the page cannot be told apart from the drawing.
 
 A line or a curve that is in the file but does not show in full on the sheet carries a `hidden` reason, and `hidden_lines` counts them:
 
@@ -27,6 +29,6 @@ A text block or line with nothing painted in its box carries a `hidden` reason t
 
 The reader sees paint, not whose paint it is. A covered line with new paint right on top of it, such as a hatch or a filled area, or a covered text with a new one in the same place, is not noticed.
 
-The report is local and read-only; no network, no Bluebeam modification, no automatic quantity. Preserve user PDFs in private local storage only; report JSON containing drawing geometry is also **not suitable for this public repository** unless synthetically generated. Limits protect against unbounded vector/text arrays.
+The report is local and read-only; no network, no Bluebeam modification, no automatic quantity. Preserve user PDFs in private local storage only; report JSON containing drawing geometry is also **not suitable for this public repository** unless synthetically generated. Limits protect against unbounded vector/text arrays: 10,000 items unless `max_items` allows more, at most 100,000.
 
 Choosing a line, the coordinate frames, the views with their scales and the preview are in [vector-paths.md](vector-paths.md). Neither a parsed line nor a matching schedule value establishes that it is the right feature.

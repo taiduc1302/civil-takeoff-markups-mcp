@@ -24,30 +24,36 @@ Everything is in PDF user space: points, y counted up, as in the [register](mark
 
 ## What is joined, and what is refused
 
-The segments of one drawing object follow each other as the file says. Two objects are joined where two free ends of the same style (colour, width, dashes, layer) meet within 0.05 pt and no third line of that style touches the place.
+The segments of one drawing object follow each other as the file says, up to where the pen was lifted. From there, and from one object to the next, two lines are joined where two free ends of the same style (colour, width, dashes, layer, opacity) meet within 0.05 pt and no third line of that style touches the place.
 
 Refused, each with a list of the lines nearby, their style and the reason:
 
 - no line through the points, or more than one: a duplicate on top, a parallel existing service, a leader, the edge of a restoration area, a curve and its chord. A point between can decide it;
+- a line that fits while another one lies nearer to one of the points, or while other lines run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
 - a way that would have to turn at a branch or change its style;
 - a closed outline, a line that comes past one of the points twice, and one that runs back over itself;
 - a line that is transparent, cut off by a clip or by the page, only the edge of a filled area, blank near one of its ends, or blank for more than 72 pt. A shorter blank, such as a label, is allowed and listed under `covered`;
-- a page that is a scan or a flattened picture. There is no geometry to read in it. Measure by hand in the PDF tool.
+- a page that is a scan or a flattened picture. There is no geometry to read in it. Measure by hand in the PDF tool;
+- a damaged file, or a page that could not be read completely. The missing part may hold the wanted line or a second one.
+
+A refusal also names the layers that are switched off and counts the saved markups, because neither is read. `other_ways` in the result lists lines that leave the chosen one and come back to it. They have another style, so they do not stop it, but one of them may be the way you meant.
 
 A curve becomes short lines that stay within 0.02 pt of it. `curves_shorten_by_at_most_pt` is a limit for the length that this loses.
 
 ## Views and scales
 
-One sheet can carry a plan at 1:500, a detail at 1:50 and a profile with two scales. `--views` takes a list of views; each is the `scale` object of the register plus its page. See [examples/views_synthetic.json](../examples/views_synthetic.json).
+One sheet can carry a plan at 1:500, a detail at 1:50 and a profile with two scales. `--views` takes a list of views; each is the `scale` object of the register plus the page and the SHA-256 of the PDF on which the scale was read and tested. A new issue of the sheet has another SHA-256: read and test its scale again. See [examples/views_synthetic.json](../examples/views_synthetic.json).
 
 A length is given only if the whole line lies in exactly one view, that view passes the scale test of the register, and nothing printed speaks against it. Otherwise `length_m` is `null` and `blocked` has every reason:
 
-- no view, two views, or a line that leaves its view;
+- views of another file, no view, two views, or a line that leaves its view;
 - a scale that is not resolved or not verified, or a known length that comes out wrong;
-- `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, a printed ratio other than the given one, two different ratios as in a profile, or a scale note that the tool cannot read;
+- `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile, a note about exaggeration, or a scale note that the tool cannot read;
 - no scale printed at this view, and only other scales elsewhere on the sheet.
 
-`1:3` can also be a slope. A ratio counts as a scale if the text says "scale", if the text is nothing but the ratio, or from 1:50 on. The others are listed as "maybe a slope" and block nothing.
+`1:3` can also be a slope. A ratio below 1:50 is listed as "maybe a slope" and blocks nothing only if its text has a word such as slope, batter or taper and none such as detail, section or scale. Every other ratio, and every `1/2" = 1'-0"`, counts as a scale.
+
+**The known length is typed in.** The tool checks that it fits the ratio. It does not check that a scale bar or a dimension is drawn between its two points; `basis` says what a person has to look at.
 
 The length is computed from the drawing. It is a preview, not a measurement, and `proposed_row()` leaves it out: a new register row gets the geometry, the scale if nothing speaks against it, and a placeholder id. It can be recorded as `AI_PROPOSED` and cannot become `MEASURED` without a readback from the PDF tool.
 
@@ -61,6 +67,8 @@ Not tested: any real drawing. How often real CAD exports hit one of the refusals
 
 - **A wrong line that shows and fits the points is accepted.** The texts nearby and the preview are there for a person to notice it.
 - **A profile without a printed note.** If it is given as an ordinary view and its scale is tested along the stations only, a sloping line gets a wrong length. The same goes for text that was exported as outlines: the tool then finds no scale notes. `printed_scale_agrees` is `false` in both cases.
+- **An inset inside a plan.** The boxes of two views must not overlap under the line, so a detail in the middle of a plan can only be left out: its printed scale blocks the plan. Draw the box of the plan around it, or measure by hand.
+- **A page with more than 10,000 lines and shapes** is refused. `--max-items` allows up to 100,000; that takes longer.
 - **Dashes that the CAD program wrote as separate short lines** are not joined, nor is a line that is broken at a symbol. Give the ends of the pieces, or measure by hand.
 - **Lines only.** No areas, no closed outlines, no line that was exported as a thin filled shape.
 - A white line under or over another one counts as a second line. A covered line with new paint right on top of it, such as a hatch, is not noticed, as in the [reader](vector-readback.md).
