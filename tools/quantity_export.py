@@ -219,13 +219,15 @@ def judge(rows, source):
 
 
 def left_behind(register, before, dropped):
-    """(open points, dropped rows): plan rows of earlier revisions that this register does not have."""
-    here, gaps, missing = {alike(row["plan_id"]) for row in register["markups"]}, [], {}
+    """(open points, notes, dropped rows): plan rows of earlier revisions that this register does not have."""
+    here, gaps, notes, missing = {alike(row["plan_id"]) for row in register["markups"]}, [], [], {}
     for revision, older in before:
         if older is None:
             gaps.append(f"the register of revision {revision} is missing, so what was measured on it is not known")
             continue
-        for row in older["markups"]:
+        if not older:
+            notes.append(f"revision {revision} never had a register; whether something was measured on it is not known here")
+        for row in older.get("markups", ()):
             if not row["do_not_sum"] and alike(row["plan_id"]) not in here:
                 missing[alike(row["plan_id"])] = {"plan_id": row["plan_id"], "last_on_revision": revision}
     said = {alike(name) for name in dropped}
@@ -233,7 +235,7 @@ def left_behind(register, before, dropped):
         raise ValueError(f"nothing of that name is missing: {', '.join(sorted(said - set(missing)))}")
     gaps += [f"{item['plan_id']} was in the register of revision {item['last_on_revision']} and is not in this one; "
              "measure it again, or name it as dropped" for name, item in missing.items() if name not in said]
-    return gaps, [missing[name] for name in sorted(said)]
+    return gaps, notes, [missing[name] for name in sorted(said)]
 
 
 def add_up(rows):
@@ -264,8 +266,9 @@ def total_quantities(register, source, before, dropped=()):
     gaps, found["notes"], found["excluded"], counted = judge(rows, source)
     for text in report["open"]:
         found["open_in_excluded" if text.startswith(aside) else "open"].append(text)
-    behind, found["dropped"] = left_behind(register, before, dropped)
+    behind, unknown, found["dropped"] = left_behind(register, before, dropped)
     found["open"] += gaps + behind
+    found["notes"] += unknown
     found["result"] = "BLOCKED" if found["open"] else "TOTALS"
     found["totals"] = [] if found["open"] else add_up(counted.values())
     return found

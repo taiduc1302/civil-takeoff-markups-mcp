@@ -247,8 +247,9 @@ def with_real_ids(older, newer):
 
 
 def earlier(lineage, registers):
-    """[(revision, its register or None if the file is missing)] of the revisions before the one in force."""
-    return [(entry["revision"], registers.get(entry["revision"])) for entry in lineage["revisions"][:-1] if entry["registers"]]
+    """[(revision, its register)] of the revisions before the one in force. None: the file is missing, {}: never had one."""
+    return [(entry["revision"], registers.get(entry["revision"]) if entry["registers"] else {})
+            for entry in lineage["revisions"][:-1]]
 
 
 def attach_register(lineage, name, digest, register, older=None):
@@ -559,7 +560,9 @@ def run(args):
         if args.lineage and args.out and Path(args.lineage).resolve().parent != Path(args.out).resolve().parent:
             raise ValueError("keep all lineage files in one folder, beside their registers")
         sheets = [f"{sheet['label']} (page {sheet['index']})" for sheet in lineage["revisions"][-1]["sheets"]]
-        return {"current": current(lineage), "sheets": sheets, "notes": lineage_notes(lineage)}, lineage, 0
+        notes = [f"revision {revision} has no register and cannot get one after this; attach it first if there is one"
+                 for revision, register in earlier(lineage, {})[-1:] if register == {}]
+        return {"current": current(lineage), "sheets": sheets, "notes": notes + lineage_notes(lineage)}, lineage, 0
     lineage = load_lineage(args.lineage) if args.command == "check" else newest(args.lineage)
     folder = Path(args.lineage).resolve().parent
     if args.command == "attach":

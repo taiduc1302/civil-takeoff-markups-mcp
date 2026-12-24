@@ -266,6 +266,10 @@ class LineageTests(ThreeRevisions):
         self.assertEqual(lineage_notes(twice), ["revision 2 is the same file as revision 1"])
         self.assertEqual(lineage_notes(add_revision(add_revision(None, "9", found), "10", dict(found, pdf_sha256="b" * 64))), [])
 
+    def test_revision_that_is_left_without_a_register_is_pointed_out(self):
+        report = self.run_main("add", self.pdf["B"], "--revision", "B", "--lineage", self.lineage("A", ""))
+        self.assertIn("revision A has no register and cannot get one after this", report["notes"][0])
+
     def test_renamed_and_doubled_labels(self):
         cases = {"C-102 any more; the same drawing is on C-202": [PLAN_A, ("C-202", DRAINS[1])],
                  "picture; the same drawing is on C-103": [PLAN_A, ("C-102", PLAN_B[1]), ("C-103", DRAINS[1])],

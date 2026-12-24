@@ -141,6 +141,8 @@ class TotalTests(unittest.TestCase):
             "BLOCKED", "S-M2 was in the register of revision A and is not in this one; measure it again, or name it as dropped", []))
         self.assertEqual(result([("A", register(*PIPES))], ["s-m2"]), ("TOTALS", "", ["S-M2"]))
         self.assertIn("revision A is missing", result([("A", None)])[1])
+        self.assertEqual(result([("A", {})]), ("TOTALS", "", []))
+        self.assertIn("revision A never had a register", total_quantities(now, source, [("A", {})])["notes"][0])
         with self.assertRaisesRegex(ValueError, "nothing of that name is missing: s-m1"):
             result([("A", register(*PIPES))], ["S-M1", "S-M2"])
 
