@@ -32,6 +32,7 @@ One entry per revision: its name, the SHA-256 of its PDF, a digest of the entry 
 - The rows and events of an older register cannot disappear, but a value can still become another one, for example the bid item after `QA_CHECKED`. `attach` lists such values under `notes`.
 - A register that was changed after it was attached is an error. A missing one is an open point.
 - One folder, one drawing set. If another lineage file in the folder knows something that this one does not, this one is out of date, or there are two branches. Only `check` still reads it, and says so. A `.json` file in the folder that cannot be read, or a damaged lineage, stops every step: it may be the newest one. New files therefore have to end in `.json`.
+- A register in the folder that is not attached and holds rows or steps that the attached ones do not have, or is damaged, is a note of `check`, `total` and `export`. It does not stop them. The export file does not hold this note, because it is about the folder.
 - Two revisions that are the same file, and a gap such as A followed by C, are pointed out. Whether a revision is missing is for a person to say.
 
 ## What `compare` says
@@ -43,7 +44,7 @@ One entry per revision: its name, the SHA-256 of its PDF, a digest of the entry 
 
 Every line has the reason and both sides: quantity, geometry and scale before and now, if the plan row was measured again. If revision C goes back to the drawing of A, the result is `REVIEW_REQUIRED`, with a word about B in between. No old quantity comes back by itself. `compare` never exits with 0.
 
-`carry` works only for a sheet that is the same. It copies the geometry, the name and the bid item into a new `AI_PROPOSED` row whose note names the old markup and register. It copies no scale, depth, readback, quantity, check or decision. A row that was sent back on that revision or on one in between is not carried.
+`carry` works only for a sheet that is the same. It copies the geometry, the name and the bid item into a new `AI_PROPOSED` row whose note names the old markup and register. It copies no scale, depth, readback, quantity, check or decision. A row that is sent back on that revision, or still has the geometry that was sent back there, is not carried. Nor is one that was ever sent back on a revision in between, even if it was corrected there: carry the corrected row from that revision, or read the geometry from the new sheet. If the row has another quantity, geometry, scale or bid item on a revision in between, `carry` takes the values of the revision you named and says so, in its notes and in the note of the row: a mistake that was found later is corrected only there. `compare` names both as well.
 
 ## When there is a total
 
@@ -51,8 +52,8 @@ Every line has the reason and both sides: quantity, geometry and scale before an
 
 - the row belongs to the last revision of the lineage, and its page has that label there;
 - it is at least `QA_CHECKED` and has a bid item; one bid item has one unit and one spelling;
-- every plan row that counted on an earlier revision counts here too; a `REFERENCE` or QA row of that name is not enough. If it is no longer on the drawing, name it with `--dropped`; the export lists it;
-- its readback does not come from a file of an earlier revision, as the registers of the lineage know them;
+- every plan row that counted on an earlier revision counts here too; a `REFERENCE` or QA row of that name is not enough. If it is no longer on the drawing, name it with `--dropped`; the export lists it. If an earlier register has one name for two rows, one row of that name is not enough either: give the others names of their own, and then say with `--dropped` that none is forgotten;
+- its readback does not come from a file of an earlier revision, as any register attached to it knows them; all of these registers have to be in the folder;
 - no markup id, plan id or proposal is there twice, also not in other capitals;
 - two markups of one bid item do not lie on each other over more than 1 percent of the smaller one, and share no counted spot. Lines closer than 1 pt count as one line. A common stretch under 5 pt is taken for a crossing or a joint, and for lines that cross at a flat angle, down to 10 degrees, as much more as the angle explains. Between two bid items it is a note, because a pipe and its trench may share a line.
 
@@ -74,6 +75,7 @@ Tested on made-up sheets and registers: `tests/test_register_proposals.py`, `tes
 
 - **A hash is no signature.** Whoever writes all parts and the manifest anew leaves no trace, and the same goes for the lineage. Send the hash of the file another way.
 - **"The same sheet" means the same page, linework, text and picture.** A markup or form field on the sheet, a layer that is switched off, white on white, and a scale stored in the file are not part of the digest. Different markups are at least mentioned. A sheet that was exported again with other numbers in it but looks the same counts as changed.
+- **The picture in a `location_check` is not compared with older ones.** The hash of a picture that was taken on an earlier revision passes. An unchanged sheet gives the same picture again, so the same hash proves nothing.
 - **`STALE` does not say what the change means.** A new letter in the title block changes the sheet as much as a moved pipe does.
 - **The same thing on two pages is not noticed.** An overview and a detail, or the overlap at a matchline, are two measurements here. Label the copy `REFERENCE`.
 - **Two layers over one footprint**, for example two courses of gravel in one bid item, look like one area measured twice and block. Use one row with the whole depth, or another bid item.

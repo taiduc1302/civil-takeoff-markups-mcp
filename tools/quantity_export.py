@@ -28,7 +28,7 @@ import hashlib
 import math
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evidence_gaps, fingerprint, moment, part,
@@ -36,7 +36,7 @@ from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evid
 from qa_state_transitions import HUMAN_ONLY_STATES, check_transition
 from reconcile_quantity_preview import ELIGIBLE_FOR_PREVIEW, good_hash, good_text, not_summed
 from register_proposals import as_text, json_name, same_shape, write_new
-from revision_lineage import current, earlier, load_registers, newest, not_from, sha256
+from revision_lineage import current, earlier, files_read_before, load_registers, newest, not_attached, not_from, sha256
 from validate_evidence_register import load_json, utf8_output
 
 CONTRACT = {"name": "civil-takeoff-quantity-export", "version": 1}
@@ -238,7 +238,9 @@ def judge(rows, source):
 
 def left_behind(register, before, dropped):
     """(open points, notes, dropped rows): plan rows that counted on an earlier revision and do not count here."""
-    here = {alike(row["plan_id"]) for row in register["markups"] if not row["do_not_sum"]}
+    def names(rows):
+        return Counter(alike(row["plan_id"]) for row in rows if not row["do_not_sum"])
+    here, times = names(register["markups"]), Counter()
     gaps, notes, missing = [], [], {}
     for revision, older in before:
         if older is None:
@@ -246,22 +248,28 @@ def left_behind(register, before, dropped):
             continue
         if not older:
             notes.append(f"revision {revision} never had a register; whether something was measured on it is not known here")
+        there = names(older.get("markups", ()))
         for row in older.get("markups", ()):
-            if not row["do_not_sum"] and alike(row["plan_id"]) not in here:
-                missing[alike(row["plan_id"])] = {"plan_id": row["plan_id"], "last_on_revision": revision}
+            name = alike(row["plan_id"])
+            if not row["do_not_sum"] and there[name] > here[name]:
+                missing[name], times[name] = {"plan_id": row["plan_id"], "last_on_revision": revision}, there[name]
     said = {alike(name) for name in dropped}
     if said - set(missing):
         raise ValueError(f"nothing of that name is missing: {', '.join(sorted(said - set(missing)))}")
     gaps += [f"{item['plan_id']} was in the register of revision {item['last_on_revision']} and does not count in this one; "
-             "measure it again, or name it as dropped" for name, item in missing.items() if name not in said]
+             "measure it again, or name it as dropped" if not here[name] else
+             f"{item['plan_id']} was there {times[name]} times in the register of revision {item['last_on_revision']} and counts "
+             f"{here[name]} time in this one; measure the others under names of their own, then name it as dropped"
+             for name, item in missing.items() if name not in said]
     return gaps, notes, [missing[name] for name in sorted(said)]
 
 
-def read_back_before(rows, source, before):
+def read_back_before(rows, source, before, read_before=()):
     """{index: problem} of rows whose readback comes from a file of an earlier revision, whatever the row says."""
     old = {str(digest).lower() for _, older in before for row in (older or {}).get("markups", ())
            if row["source_sha256"].lower() != source["sha256"].lower()
            for digest in (row["source_sha256"], part(row, "native_readback").get("saved_pdf_sha256")) if digest}
+    old |= set(read_before)
     return {index: "read back from a file of an earlier revision; read it again from the current one"
             for index, row in rows.items() if str(part(row, "native_readback").get("saved_pdf_sha256")).lower() in old}
 
@@ -276,11 +284,12 @@ def add_up(rows):
             for item, found in sorted(items.items())]
 
 
-def total_quantities(register, source, before, dropped=()):
+def total_quantities(register, source, before, dropped=(), read_before=((), ())):
     """Totals per bid item, or none at all.
 
     source: the revision in force, from revision_lineage.current(); before: from revision_lineage.earlier(),
-    () only if there was none; dropped: plan ids that are no longer on the drawing. result: TOTALS, BLOCKED or MALFORMED.
+    () only if there was none; dropped: plan ids that are no longer on the drawing; read_before: from
+    revision_lineage.files_read_before(). result: TOTALS, BLOCKED or MALFORMED.
     """
     report = check(register)
     found = {"schema_version": VERSION, "result": "MALFORMED", "source_revision": source["revision"],
@@ -295,8 +304,8 @@ def total_quantities(register, source, before, dropped=()):
     for text in report["open"]:
         found["open_in_excluded" if text.startswith(aside) else "open"].append(text)
     behind, unknown, found["dropped"] = left_behind(register, before, dropped)
-    again = [f"markups[{index}]: {text}" for index, text in read_back_before(counted, source, before).items()]
-    found["open"] += gaps + again + behind
+    again = [f"markups[{index}]: {text}" for index, text in read_back_before(counted, source, before, read_before[0]).items()]
+    found["open"] += gaps + again + behind + list(read_before[1])
     found["notes"] += unknown
     found["result"] = "BLOCKED" if found["open"] else "TOTALS"
     found["totals"] = [] if found["open"] else add_up(counted.values())
@@ -338,13 +347,13 @@ def decision(event):
             if review else None}
 
 
-def build_export(register, register_sha256, lineage, registers, dropped=()):
+def build_export(register, register_sha256, lineage, registers, dropped=(), read_before=((), ())):
     """The export of one register as an object. Remarks, reasons and names of people stay in the register.
 
-    registers: {revision: register} from revision_lineage.load_registers().
+    registers: {revision: register} from revision_lineage.load_registers(); read_before: from files_read_before().
     """
     source = current(lineage)
-    report = total_quantities(register, source, earlier(lineage, registers), dropped)
+    report = total_quantities(register, source, earlier(lineage, registers), dropped, read_before)
     if report["errors"]:
         raise ValueError("; ".join(report["errors"]))
     if source["register_sha256"] != register_sha256.lower():
@@ -546,23 +555,26 @@ def main(argv=None):
             return {"INTACT": 0, "BLOCKED": 1}.get(report["result"], 2)
         json_name(getattr(args, "out", None))
         lineage = newest(args.lineage)
-        registers, errors, _ = load_registers(lineage, Path(args.lineage).resolve().parent)
+        folder = Path(args.lineage).resolve().parent
+        registers, errors, _ = load_registers(lineage, folder)
         if errors:
             raise ValueError("; ".join(errors))
+        read_before = files_read_before(lineage, folder)
         content = Path(args.register).read_bytes()
         register, digest = load_json(args.register), hashlib.sha256(content).hexdigest()
         if digest != current(lineage)["register_sha256"]:
             raise ValueError("this is not the register that the lineage names for the current revision; attach it first")
         if args.command == "total":
-            report = total_quantities(register, current(lineage), earlier(lineage, registers), args.dropped)
+            report = total_quantities(register, current(lineage), earlier(lineage, registers), args.dropped, read_before)
         else:
-            export = build_export(register, digest, lineage, registers, args.dropped)
+            export = build_export(register, digest, lineage, registers, args.dropped, read_before)
             check_again = verify_export(export)
             if check_again["result"] == "CHANGED":
                 raise ValueError("the export does not pass its own check: " + "; ".join(check_again["problems"]))
             write_new(args.out, as_text(export))
             report = {**export["parts"]["statement"], "totals": export["parts"]["totals"], "open": export["parts"]["open"],
-                      "written_to": Path(args.out).name, "file_sha256": sha256(args.out)}
+                      "notes": [], "written_to": Path(args.out).name, "file_sha256": sha256(args.out)}
+        report["notes"] += not_attached(lineage, registers, folder)
         print(as_text(report), end="")
         return {"TOTALS": 0, "BLOCKED": 1}.get(report["result"], 2)
     except (OSError, UnicodeError, ValueError, RuntimeError, ImportError) as exc:

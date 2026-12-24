@@ -18,6 +18,7 @@ from markup_register import add_event, fingerprint  # noqa: E402
 from quantity_export import (area_on, build_export, length_on, main, on_each_other, total_quantities,  # noqa: E402
                              verify_export)
 from revision_lineage import add_revision, attach_register, current  # noqa: E402
+from revision_lineage import main as lineage_main  # noqa: E402
 
 AT = "2026-12-23T20:00:00Z"
 SHA = {"A": "a" * 64, "B": "b" * 64}
@@ -147,6 +148,18 @@ class TotalTests(unittest.TestCase):
         self.assertIn("revision A never had a register", total_quantities(now, source, [("A", {})])["notes"][0])
         with self.assertRaisesRegex(ValueError, "nothing of that name is missing: s-m1"):
             result([("A", register(*PIPES))], ["S-M1", "S-M2"])
+
+    def test_a_name_that_was_there_twice_is_not_satisfied_by_one_row(self):
+        now, source = row("S-M1", "Length", line(100, 200, 50), 50, revision="B"), current(lineage("A", "B"))
+        second = row("s-m1", "Length", line(100, 300, 62), 62, markup_id="ID-second")
+        before = [("A", register(PIPES[0], second))]
+        report = total_quantities(register(now), source, before)
+        self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
+        self.assertIn("s-m1 was there 2 times in the register of revision A and counts 1 time in this one", report["open"][0])
+        renamed = row("S-M1b", "Length", line(100, 300, 62), 62, revision="B")
+        report = total_quantities(register(now, renamed), source, before, ["S-M1"])
+        self.assertEqual((report["result"], report["totals"][0]["quantity"]), ("TOTALS", 112))
+        self.assertEqual(report["dropped"], [{"plan_id": "s-m1", "last_on_revision": "A"}])
 
     def test_a_row_that_is_only_kept_for_reference_has_not_been_measured_again(self):
         source, before = current(lineage("A", "B")), [("A", register(*PIPES))]
@@ -637,6 +650,55 @@ class CommandTests(unittest.TestCase):
                 self.assertIn("REFUSED: lineage-2.json", self.run_main("total", self.register, "--lineage", self.lineage, code=2))
         other.write_text(json.dumps({"some": "list"}), encoding="utf-8")  # readable, and no lineage
         self.run_main("total", self.register, "--lineage", self.lineage)
+
+    def test_register_in_the_folder_that_the_lineage_does_not_know_is_a_note(self):
+        def notes(*argv):
+            return json.loads(self.run_main(*argv, "--lineage", self.lineage))["notes"]
+        total_of = ("total", self.register)
+        first_step = dict(PIPES[0], markup_id="PROPOSAL-1", events=PIPES[0]["events"][:1])
+        for name in ("native_readback", "computed_quantity"):
+            first_step.pop(name)
+        (self.dir / "step.json").write_text(json.dumps(register(first_step)), encoding="utf-8")
+        self.assertEqual(notes(*total_of), [])  # a step on the way to the attached register
+        later = register(add_event(MIXED[0], "REJECTED-REWORK", "agent", AT, reason="wrong"), *MIXED[1:])
+        (self.dir / "a2.json").write_text(json.dumps(later), encoding="utf-8")
+        (self.dir / "b1.json").write_text(json.dumps(register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B"))),
+                                          encoding="utf-8")
+        (self.dir / "c1.json").write_text(json.dumps(dict(later, markups=[{}])), encoding="utf-8")
+        words = [f"{name} is a register that is not attached, and it {what}; attach it, or move it out of the folder" for name, what in
+                 (("a2.json", "holds rows or steps that the lineage does not know"),
+                  ("b1.json", "holds rows or steps that the lineage does not know"), ("c1.json", "is damaged"))]
+        self.assertEqual(notes(*total_of), words)
+        self.assertEqual(notes("export", self.register, "--out", self.out), words)
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(lineage_main(["check", str(self.lineage)]), 0)
+        self.assertEqual(json.loads(said.getvalue())["notes"], words)
+
+    def test_readback_from_a_file_that_only_an_older_register_names(self):
+        def attach(known, name, *rows):
+            data = json.dumps(register(*rows)).encode()
+            (self.dir / name).write_bytes(data)
+            older = json.loads((self.dir / "a1.json").read_bytes()) if name == "a2.json" else None
+            return attach_register(known, name, hashlib.sha256(data).hexdigest(), register(*rows), older)
+        self.lineage.unlink()
+        again = add_event(PIPES[0], "REJECTED-REWORK", "agent", AT, reason="wrong scale")
+        again = dict(copy.deepcopy(again), native_readback=dict(again["native_readback"], saved_pdf_sha256="7" * 64))
+        for state in ("MEASURED", "QA_CHECKED"):
+            again = add_event(again, state, "agent", AT)
+        known = attach(attach(lineage("A"), "a1.json", PIPES[0]), "a2.json", again)
+        known = add_revision(known, "B", {"pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")})
+        now = row("S-M1", "Length", line(100, 200, 50), 50, revision="B")
+        now = row("S-M1", "Length", line(100, 200, 50), 50, revision="B",
+                  native_readback=dict(now["native_readback"], saved_pdf_sha256=SAVED["A"]))
+        self.lineage.write_text(json.dumps(attach(known, "b1.json", now)), encoding="utf-8")
+        said = json.loads(self.run_main("total", self.dir / "b1.json", "--lineage", self.lineage, code=1))
+        self.assertIn("markups[0]: read back from a file of an earlier revision", "; ".join(said["open"]))
+        said = json.loads(self.run_main("export", self.dir / "b1.json", "--lineage", self.lineage, "--out", self.out, code=1))
+        self.assertEqual((said["result"], said["totals"]), ("BLOCKED", []))
+        (self.dir / "a1.json").unlink()  # what it said is not known any more
+        said = json.loads(self.run_main("total", self.dir / "b1.json", "--lineage", self.lineage, code=1))
+        self.assertIn("revision A: a1.json is missing, so it is not known which files were read then", said["open"])
 
     def test_the_export_has_to_be_a_json_file(self):
         for name in ("export", "export.txt", "export.JSON"):
