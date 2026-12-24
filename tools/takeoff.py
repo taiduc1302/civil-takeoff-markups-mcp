@@ -427,7 +427,7 @@ def plan_differs(asked, row, found=None):
                    for name, now_said, before in said if now_said != before]
     if drawn_by_hand(row):
         differences += (found or {}).get("drawn", [])
-    if found and not proposal and (found["state"] == "NO_SCALE" or found["state"] == "REFUSED" and not drawn_by_hand(row)):
+    if found and not proposal and (found["state"] == "NO_SCALE" or not drawn_by_hand(row)):
         differences.append(f"the plan does not lead to it now: {'; '.join(found['reasons'])}")
     if proposal and not same_shape(row["measurement_type"], points(part(proposal, "geometry")), points(part(row, "geometry")), 1) \
             and not on_one_path(proposal, row):

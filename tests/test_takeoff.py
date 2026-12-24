@@ -486,6 +486,14 @@ class NotQuietlyTests(JobCase):
         self.run_it("candidates", "--plan", self.plan(asked(near=[[100, 230], [383.4646, 230]])), code=1)
         self.assertIn("does not lead to it now", self.run_it("report", code=1))
 
+    def test_plan_that_gives_no_points_any_more(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        self.run_it("candidates", "--plan", self.plan(asked(near=None)), code=1)
+        text = self.run_it("report", code=1)
+        self.assertIn("the plan does not lead to it now: the plan gives no points", text)
+        self.assertNotIn("| 33.01 |", text)
+
     def test_small_quantity_does_not_look_like_zero(self):
         self.assertEqual([takeoff.amount(value, "m") for value in (0.004, 0.5, 1, 73.398, None)],
                          ["0.004 m", "0.5 m", "1.00 m", "73.40 m", "no number"])
