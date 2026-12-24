@@ -600,6 +600,77 @@ class NotQuietlyTests(JobCase):
         self.assertIn("S-1 was in the register of revision A", self.run_it("report", code=1))
         self.assertIn("| 33.01 | 50 m | S-2 |", self.run_it("report", "--dropped", "S-1"))
 
+    def two_sheets(self, name, second):
+        """The usual drawing with a second sheet behind it."""
+        path = self.dir / name
+        with fitz.open(self.draw_sheet("first-" + name)) as doc:
+            doc.new_page(width=1000, height=700).insert_text((100, 90), second)
+            doc.save(path)
+        return path
+
+    def test_file_of_an_older_revision_that_only_an_earlier_register_names(self):
+        """Read on A, then the row was sent back and read from another file. The last register of A does not name the first."""
+        self.sheet = self.two_sheets("a.pdf", "SECOND SHEET")
+        first = self.measured()
+        self.run_it("send-back", "--plan-id", "S-1", "--by", "agent", "--reason", "the other duct", code=1)
+        self.run_it("candidates", "--plan", self.plan(asked(near=OTHER)))
+        self.run_it("propose", "--by", "agent")
+        self.run_it("dry-run")
+        self.read(("DUCT | S-1 | synthetic", OTHER, "50.00 m"), first=2)
+        sheet = self.two_sheets("b.pdf", "SECOND SHEET, CHANGED")  # the first one is the same, so the old file fits
+        self.run_it("revise", "--pdf", sheet, "--revision", "B", code=1)
+        self.run_it("candidates", "--plan", self.plan(asked()))
+        self.run_it("propose", "--by", "agent")
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", first, "--by", "agent", "--host-version", VERSION)
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        text = self.run_it("report", code=1)
+        self.assertIn("S-1: read back from a file of an earlier revision; read it again from the current one", text)
+        self.assertNotIn("| 33.01 |", text)
+        export = json.loads(takeoff.latest(self.job, "export").read_text(encoding="utf-8"))
+        self.assertEqual((export["parts"]["statement"]["result"], export["parts"]["totals"]), ("BLOCKED", []))
+        (self.job / "register-2.json").unlink()  # what it said is not known any more
+        self.assertIn("register-2.json is missing, so it is not known which files were read then", self.run_it("report", code=1))
+
+    def test_register_in_the_folder_that_no_step_knows_is_a_note(self):
+        """Somebody put a copy with a step of their own beside the numbered ones."""
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        self.assertNotIn("not attached", self.run_it("report"))  # the numbered steps on the way are known
+        register = self.register()
+        row = register["markups"][0]
+        register["markups"][0] = add_event(row, "REJECTED-REWORK", "somebody", row["events"][-1]["at"], reason="wrong duct")
+        (self.job / "register-copy.json").write_text(json.dumps(register), encoding="utf-8")
+        words = "register-copy.json is a register that is not attached, and it holds rows or steps that the lineage does not know"
+        self.assertIn(f"job: note: {words}", self.run_it("exceptions"))
+        text = self.run_it("report")
+        self.assertIn(words, text)
+        self.assertIn("| 33.01 | 50 m | S-1 |", text)  # the numbered ones are in force
+
+    def test_readback_says_that_a_measured_row_contradicts_its_evidence(self):
+        self.proposed(asked(printed={"kind": "schedule", "ref": "schedule, row 1", "value": 80}), code=1)
+        self.run_it("dry-run")
+        file = self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m"))
+        text = self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=1)
+        self.assertRegex(text, "MEASURED +S-1: read back 50.00 m")
+        self.assertRegex(text, "recorded, and still open: .*independent evidence says 80 m")
+        self.assertEqual(self.statuses(), {"S-1": "MEASURED"})
+
+    def test_what_else_is_at_the_line_is_shown(self):
+        """Another way in another style, and a stretch that does not show, stop nothing. Somebody has to see them."""
+        around, patch = [[150, 200], [150, 320], [350, 320], [350, 200]], fitz.Rect(230, 495, 260, 505)
+        with fitz.open() as doc:
+            page = doc.new_page(width=1000, height=700)
+            page.draw_line((100, 500), (383.4646, 500))
+            page.draw_polyline([(x, 700 - y) for x, y in around], width=0.5)
+            page.draw_rect(patch, color=None, fill=(1, 1, 1))
+            doc.save(self.sheet)
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        text = self.run_it("candidates", "--plan", self.plan(asked()))
+        self.assertRegex(text, r"other lines leave it at 150.00,200.00 and come back at 350.00,200.00: .*'width': 0.5")
+        self.assertRegex(text, r"it does not show on the sheet from 1\d\d.\d pt to 1\d\d.\d pt")
+
+
 
 class SentBackTests(JobCase):
     def test_another_line_after_a_row_was_sent_back(self):

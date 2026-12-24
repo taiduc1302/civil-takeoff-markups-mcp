@@ -36,8 +36,8 @@ from markup_register import (WITH_QUANTITY, add_event, check, contradiction, dra
 from quantity_export import build_export, total_quantities, verify_export
 from reconcile_quantity_preview import TYPES, good_text
 from register_proposals import add_proposals, as_text, now, plan_name, same_shape, write_new
-from revision_lineage import (add_revision, attach_register, changes_since, compare_revisions, current, earlier, lineage_notes,
-                              load_registers, newest, not_from, read_sheets, sha256)
+from revision_lineage import (add_revision, attach_register, changes_since, compare_revisions, current, earlier, files_read_before,
+                              lineage_notes, load_registers, newest, not_attached, not_from, read_sheets, sha256)
 from revu_bridge import (approve, checklist, make_plan, operation_in, read_back, record, row_refusals, same_sheets,
                          without_operation, write)
 from revu_bridge import same_shape as paths_agree
@@ -290,6 +290,11 @@ def candidate(asked, report, revision, views):
                                                                        "so no scale belongs to this line"]}
         reasons = preview["blocked"]
         found["beside"] = [f"another line runs along it: {line}" for line in map(str, choice["runs_along"])]
+        found["beside"] += [f"other lines leave it at {way['leaves_at'][0]:.2f},{way['leaves_at'][1]:.2f} and come back at "
+                            f"{way['comes_back_at'][0]:.2f},{way['comes_back_at'][1]:.2f}: {way['style']}. One of them may be the way "
+                            "that is meant" for way in choice["other_ways"]]
+        found["beside"] += [f"it does not show on the sheet from {low} pt to {high} pt behind its first point; look what is there"
+                            for low, high in choice["covered"]]
         remarks = {key: asked.get(key) for key in ("bid_item_id", "station", "note")}
         row = proposed_row(choice, asked["plan_id"], asked["subject"], revision, preview if views else None,
                            asked["do_not_sum"], **remarks)
@@ -650,11 +655,14 @@ def readback(args):
                                              and row["markup_id"] in ids and name not in against)}))
     job.keep(register)
     why, lines = {item["markup_id"]: item["why"] for item in still_open}, []
+    doubts = {plan_name(row): [text.split(": ", 1)[1] for text in validate(register)[1] if text.startswith(f"markups[{index}]: ")]
+              for index, row in enumerate(register["markups"]) if row["markup_id"] in measured}
     for op in receipt["operations"]:
         number, row = (op["native_readback"] or {}).get("quantity"), after.get(plan_name(op))
         lines.append(f"{WORDS[status_of(row)] if row else 'GONE':<9} {op['plan_id']}: read back "
                      f"{amount(number, op['unit'])}, computed {amount(op['expected_quantity'], op['unit'])}")
         lines += [f"          not taken: {why[op['markup_id']]}"] if op["markup_id"] in why else []
+        lines += [f"          recorded, and still open: {text}" for text in doubts.get(plan_name(op), [])]
     lines += [f"{WORDS[status_of(before[plan_name(item)])]:<9} {item['plan_id']}: {item['why']}" for item in changed]
     lines += [f"not planned: {item['subject']}" for item in extra]
     waiting = any(row and status_of(row) == "MEASURED" for row in after.values())
@@ -662,7 +670,7 @@ def readback(args):
     return lines + [f"Taken as: {drew}. If that is wrong, say so with --created-by.",
                     f"{len(measured)} row(s) became MEASURED. {receipt['warning']}",
                     "Next: look at the pictures saved-*.png, then: takeoff.py look JOB --plan-id ID --by NAME" if waiting else
-                    "Next: takeoff.py report JOB"], bool(still_open or changed or extra)
+                    "Next: takeoff.py report JOB"], bool(still_open or changed or extra or any(doubts.values()))
 
 
 def adopt(args):
@@ -844,7 +852,8 @@ def overview(job, dropped=()):
         if status == "MEASURED" and not row["do_not_sum"] and not part(row, "location_check"):
             problems.append((row["plan_id"], "nobody has looked at the picture of the saved markup yet"))
     if job.register:
-        totals = total_quantities(job.register, job.source, earlier(job.lineage, job.registers), dropped)
+        totals = total_quantities(job.register, job.source, earlier(job.lineage, job.registers), dropped,
+                                  files_read_before(job.lineage, job.folder))
         for text in totals["open"] + totals["open_in_excluded"] + [CONFIRM + text for text in totals["unconfirmed_decisions"]]:
             index = re.match(r"(?:confirm: )?markups\[(\d+)\]: ", text)
             row = job.rows()[int(index[1])] if index else None
@@ -859,7 +868,8 @@ def overview(job, dropped=()):
     problems += [(None, f"measured in {file}, but in no plan: {subject}. Plan it, or delete it there, save under the same "
                          "name and read the file again") for file, subject in extra]
     problems += quiet_changes(job)
-    problems += [(None, text) for text in job.missing] + [(None, NOTE + text) for text in lineage_notes(job.lineage)]
+    problems += [(None, text) for text in job.missing] + [
+        (None, NOTE + text) for text in lineage_notes(job.lineage) + not_attached(job.lineage, job.registers, job.folder)]
     order = {plan_name(asked): number for number, asked in enumerate(plan["rows"])}
     rows.sort(key=lambda row: order.get(plan_name(row), len(order)))
     return rows, list(dict.fromkeys(problems)), totals
@@ -929,7 +939,8 @@ def report(args):
     if totals and totals["result"] == "TOTALS" and not done:
         text += "\nNo export was written: the register alone would give totals, but the open points above belong to it.\n"
     elif job.register:
-        export = build_export(job.register, job.source["register_sha256"], job.lineage, job.registers, args.dropped)
+        export = build_export(job.register, job.source["register_sha256"], job.lineage, job.registers, args.dropped,
+                              files_read_before(job.lineage, job.folder))
         result = verify_export(export)
         if result["result"] == "CHANGED":
             raise ValueError("the export does not pass its own check: " + "; ".join(result["problems"]))
