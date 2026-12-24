@@ -198,7 +198,7 @@ def execute_synthetic(operations, app_factory):
         saved.close(save=False)
     if hashlib.sha256(source.read_bytes()).hexdigest() != operations["source_sha256"]:
         raise AdapterRefusal("original changed unexpectedly; investigate immediately")
-    return {"status": "MEASURED", "review_required": True,
+    return {"status": "MEASURED" if numeric_complete else "AI_PROPOSED", "review_required": True,
             "source_sha256": operations["source_sha256"],
             "output_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
             "readback": readback, "scale_verified": False, "feature_targeting_verified": False,
