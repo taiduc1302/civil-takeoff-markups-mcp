@@ -867,7 +867,10 @@ class ViewTests(PathCase):
         """Sloping line in a view that was tested along the stations only. Each note has one scale across and one up."""
         for note in ("1:500H/100V", "1:500 (H) / 100 (V)", "1:500 / V 100", "1:500 & 100", "1:500 AND 100", "1:500 HORIZ. 100 VERT.",
                      "1:500 HORIZONTAL", "H 1:500, V AS NOTED", "HORIZONTAL SCALE 1:500", "HOR. 1:500", "1 cm = 5 m H",
-                     "1 cm = 5 m / 1 m"):
+                     "1 cm = 5 m / 1 m", "1:500 @ A1 HORIZONTAL", "1:500 @ A1 (H)", "1:500 @A1 HORIZ., VERT. AS NOTED", "1:500 HORIZONTALLY",
+                     "HORIZONTAL SCALE (A1) 1:500", "HORIZONTAL SCALE A1 1:500", "H @ A1 1:500", "1:500, 100 VERT", "1:500 - 100 (V)",
+                     "1:500; 100 V", "1:500 24x36 HORIZ", "1:500 STATIONS (HORIZ.)", "1:500 HORIZ. & VERT. AS NOTED", "1:500 H & V 100",
+                     "HORIZ. & VERT. 100, 1:500"):
             with self.subTest(note):
                 printed = note.replace("(", r"\(").replace(")", r"\)")
                 found = self.length(self.drawing(plan="PROFILE  SCALE " + printed), [PLAN, DETAIL])
@@ -875,7 +878,8 @@ class ViewTests(PathCase):
                 self.assertIn("as in a profile: 'PROFILE SCALE", " ".join(" ".join(found["blocked"]).split()))
         view = changed(PLAN, resolved={"ratio": 480, "read_from": "title under the view"}, verified=dict(PLAN["verified"], known_m=19.2))
         for note, expected in (("1\"=40'", 28.8), ("1\"=40'/4'", None), ("1\"=40'H/4'V", None), ("1\"=40'-0\" & 4'-0\"", None),
-                               ("1 INCH = 40 FEET HORIZ", None)):
+                               ("1 INCH = 40 FEET HORIZ", None), ("1\"=40' (A1) HORIZ", None), ("1\"=40' HORIZ & VERT 4'", None),
+                               ("HORIZ & VERT 1\"=40'", 28.8), ("1\"=40' H&V", 28.8)):
             with self.subTest(note):
                 found = self.length(self.drawing(plan="SCALE " + note), [view, DETAIL])["length_m"]
                 self.assertEqual(found and round(found, 3), expected)
@@ -884,6 +888,7 @@ class ViewTests(PathCase):
         """The profile has only its name, and its known length lies along the stations. The scales stand in the title block."""
         views = [changed(PLAN, box=[20, 20, 290, 290])]
         cases = {"SCALE H 1:500 V 1:100": None, "HORIZ. 1:500  VERT. 1:100": None, "SCALE 1:500/100": None, "HORIZONTAL SCALE 1:500": None,
+                 "HORIZONTAL SCALE": None, "SCALE VERT.": None, "HORIZONTAL AND VERTICAL SCALE 1:500": 30,
                  "SCALE 1:500 VERTICAL EXAGGERATION 5X": None, "SCALE 1:500 N.T.S.": None, "SCALE 1:500": 30, "SCALES 1:500": 30}
         for note, expected in cases.items():
             with self.subTest(note):
@@ -891,10 +896,12 @@ class ViewTests(PathCase):
                 found = self.length(report, views)
                 self.assertEqual((found["length_m"] and round(found["length_m"], 3), found["printed_scale_agrees"]), (expected, bool(expected)))
                 if not expected:
-                    self.assertIn("no scale is printed at this view, and elsewhere the sheet has", found["blocked"][0])
+                    self.assertIn("no scale is printed at this view, and elsewhere the sheet has", " / ".join(found["blocked"]))
 
     def test_letters_beside_a_scale_that_name_no_direction(self):
-        for note in ("H 1:500 V 1:500", "SECTION H-H 1:500", "DETAIL V 1:500", "1:500 V-DITCH", "HORIZONTAL CONTROL PLAN 1:500", "1:500 @ A1"):
+        for note in ("H 1:500 V 1:500", "SECTION H-H 1:500", "DETAIL V 1:500", "1:500 V-DITCH", "HORIZONTAL CONTROL PLAN 1:500", "1:500 @ A1",
+                     "HORIZ. AND VERT. SCALE 1:500", "HORIZONTAL & VERTICAL SCALE 1:500", "SCALE 1:500 HORIZ. & VERT.", r"SCALE 1:500 \(H&V\)",
+                     "SCALE 1:500 H/V", "HORIZONTAL AND VERTICAL CONTROL PLAN 1:500", "VERTICAL CURVE PLAN 1:500", "SCALE 1:500 VER 2"):
             with self.subTest(note):
                 self.assertAlmostEqual(self.length(self.drawing(plan=note), [PLAN, DETAIL])["length_m"], 30, places=3)
 

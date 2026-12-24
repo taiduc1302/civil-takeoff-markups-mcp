@@ -730,10 +730,19 @@ METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\
 FOOT = r"\s*(?:['\u2019](?!')|FT\b|FEET\b)(?:\s*-?\s*\d+\s*(?:\"|\u201d|''))?"  # 4' and 4'-0"
 FEET = re.compile(r"(?<![\d.])(?<!\d/)(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
                   r"(\d+(?:\.\d+)?)" + FOOT + "((?:" + AND + r"\d+(?:\.\d+)?" + FOOT + ")*)", re.I)
-AXIS = r"HZ|HOR|HORZ|HORIZ|HORIZONTAL|VER|VERT|VERTICAL"
-AXIS_BEHIND = re.compile(rf"\W*(?:H|V|{AXIS})(?![A-Z]|-[A-Z]{{2}})", re.I)
+AXIS = r"HZ|HOR|HORZ|HORIZ|HORIZONTAL(?:LY)?|VER|VERT|VERTICAL(?:LY)?"
+# Between a scale and the word for its direction: a paper size, another number, the word SCALE.
+BETWEEN = r"(?:\W|\d|(?<=\d)X(?=\W*\d)|\b(?:SCALES?|ON|AT|IN|FOR|WHEN|PLOT(?:TED)?|PRINT(?:ED)?|PAPER|SHEET|SIZE|FULL|HALF|ISO|ANSI|ARCH|[A-E]\d?)\b)*"
+AXIS_BEHIND = re.compile(rf"{BETWEEN}(?:H|V|{AXIS})(?![A-Z]|-[A-Z]{{2}})", re.I)
 # DETAIL H 1:20 and SECTION V-V 1:20 are titles, so a single letter counts only at the start or behind SCALE or PROFILE.
-AXIS_BEFORE = re.compile(rf"(?:(?:^|\bSCALE|\bPROFILE|[,;/(])\W*[HV]|\b(?:{AXIS}))\W*(?:SCALE\W*)?$", re.I)
+AXIS_BEFORE = re.compile(rf"(?:(?:^|\bSCALE|\bPROFILE|[,;/(])\W*[HV]|\b(?:{AXIS})){BETWEEN}$", re.I)
+# Anywhere else, the word counts unless it describes the next one, as in HORIZONTAL CONTROL PLAN.
+AXIS_NAMED = re.compile(rf"\b(?:{AXIS})(?![A-Z]|\W*(?!(?:{AXIS}|SCALES?|DIRECTIONS?|AXIS|RATIO|AS|IS|ONLY|AND|OR|AT|ON|IN)\b)[A-Z]{{2}})", re.I)
+# One scale for both directions, unless it goes on with AS NOTED or with a number that is not the scale itself.
+BOTH_AXES = re.compile(rf"\b(?:[HV]|{AXIS})\b\.?\s*(?:\bAND\b|[&+/])\s*\b(?:[HV]|{AXIS})\b(?!\W*(?:SCALES?\b\W*)?(?:AS|NOT|NTS|N\.T|SEE|VAR|"
+                       r"(?!1\s*[:\u2236]|[\d ./-]+(?:\"|\u201d|''|IN\b|INCH\b|[MC]M\b)\s*=)\d))", re.I)
+AXIS_LABEL = re.compile(rf"\b(?:{AXIS})\W*SCALES?\b|\bSCALES?\W*(?:{AXIS})(?![A-Z]|\W*[A-Z])", re.I)  # its number is a text of its own
+VERSION = re.compile(r"\bVER\W*(\d+(?:\.\d+)?)(?![\d.]|\s*[:\u2236])", re.I)
 NO_SCALE = re.compile(r"\bN\.?[\s-]?T\.?[\s-]?S\b|\bNOT[\s-]+(?:DRAWN[\s-]+)?TO[\s-]+SCALE\b|\bNO[\s-]+SCALE\b|"
                       r"\bSCALE\s*[:=]?\s*(?:NONE|N/?A)\b", re.I)
 NUMBER_BY_SCALE = re.compile(r"\bSCALES?\b\D{0,12}[1-9]", re.I)  # a scale bar starts with 0
@@ -767,10 +776,15 @@ def printed_ratios(text):
 
 
 def _one_direction(text):
-    """Does the only scale in this text say that it is the one across, or the one up? Then the other one is not known."""
+    """Does the text speak of the scale across or the one up, and give no second one? Then the other one is not known."""
+    ratios, text = printed_ratios(text), BOTH_AXES.sub("  ", text)
+    if not ratios:
+        return bool(AXIS_LABEL.search(text))
+    if RATIO.search(text):  # nobody draws a hundred times higher than wide, so the 2 in 1:500 VER 2 is a version
+        text = VERSION.sub(lambda match: match[0] if ratios[0] <= 100 * float(match[1]) else "  ", text)
     found = [match for pattern in (RATIO, METRIC, FEET) for match in pattern.finditer(text)]
-    return len(printed_ratios(text)) == 1 and any(
-        AXIS_BEHIND.match(text, match.end()) or AXIS_BEFORE.search(text[:match.start()]) for match in found)
+    return len(ratios) == 1 and (bool(AXIS_NAMED.search(text)) or any(
+        AXIS_BEHIND.match(text, match.end()) or AXIS_BEFORE.search(text[:match.start()]) for match in found))
 
 
 def _over_lines(lines):
@@ -808,12 +822,14 @@ def scale_notes(report):
             and not re.search(r"\w", WITH_A_SLOPE.sub(" ", RISE.sub(" ", RATIO.sub(" ", text)))) \
             or ratios and max(ratios) < STEEP and BESIDE_A_SLOPE.search(WITH_A_SLOPE.sub(" ", text)) and not DRAWING.search(text)
         exaggerated = bool(EXAGGERATED.search(text))
+        one_direction = _one_direction(text)
         unread = not ratios and not never and bool(NUMBER_BY_SCALE.search(text)
                                                    or DRAWING.search(text) and LIKE_A_SCALE.search(text))
-        if ratios or never or unread or exaggerated:
+        if ratios or never or unread or exaggerated or one_direction:
             a, b = to_user_space(report, [line["bbox"][:2], line["bbox"][2:]])
             notes.append({"text": text, "box": [a[0], b[1], b[0], a[1]], "ratios": ratios, "not_to_scale": never,
-                          "exaggerated": exaggerated, "one_direction": _one_direction(text), "is": "maybe a slope" if slope and not never and not exaggerated else "scale",
+                          "exaggerated": exaggerated, "one_direction": one_direction,
+                          "is": "maybe a slope" if slope and not never and not exaggerated else "scale",
                           **({"hidden": line["hidden"]} if "hidden" in line else {})})
     return notes
 
