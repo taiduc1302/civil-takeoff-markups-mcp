@@ -117,6 +117,7 @@ class RegisterTests(RegisterCase):
                 with_scale(verified=dict(verified, points=[[100, 300], [622.425, 300]])),
             "outside the box": with_scale(box=[0, 0, 300, 500]),
             "known length lies outside": with_scale(verified=dict(verified, points=[[100, 900], [638.5827, 900]])),
+            "geometry lies outside": with_scale(box=[0, 250, 1000, 500]),  # in another view than the known length
             "SCALE_VERIFIED missing: a known length, its two ends": with_scale(verified=dict(verified, points=KNOWN[:1])),
             "viewport and the box": with_scale(box=None),
         }
