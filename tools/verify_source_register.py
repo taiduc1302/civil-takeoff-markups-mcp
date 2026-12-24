@@ -92,6 +92,8 @@ def main(argv=None):
     try:
         from validate_evidence_register import load_json, validate
         register = load_json(argv[0])
+        if isinstance(register, dict) and register.get("schema_version") == 2:
+            from markup_register import validate  # every version is judged by its own rules
         invalid, pending = validate(register)
         if invalid:
             print(json.dumps({"invalid": invalid, "pending": pending}, indent=2))

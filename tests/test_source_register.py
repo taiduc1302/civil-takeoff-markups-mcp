@@ -95,6 +95,18 @@ class SourceRegisterTests(unittest.TestCase):
         self.assertEqual(self.run_cli(good)[0], 0)
         self.assertEqual(self.run_cli(good, revision="B")[0], 1)
 
+    def test_version_2_register_is_judged_by_its_own_rules(self):
+        root = Path(__file__).resolve().parents[1]
+        example = json.loads((root / "examples/markup_register_synthetic.json").read_text(encoding="utf-8"))
+        code, text = self.run_cli(example, root / "examples/synthetic_sheet.pdf")
+        report = json.loads(text)
+        self.assertEqual((code, report["source_match"], len(report["evidence_gaps"])), (1, True, 1))  # the CHECK of S-M1
+        example["markups"].pop(0)
+        self.assertEqual(self.run_cli(example, root / "examples/synthetic_sheet.pdf")[0], 0)
+        self.assertEqual(self.run_cli(example)[0], 1)  # another PDF
+        example["markups"][0]["status"] = "APPROVED"
+        self.assertEqual(self.run_cli(example, root / "examples/synthetic_sheet.pdf")[0], 2)
+
     def test_empty_register_proves_nothing(self):
         empty = {"schema_version": 1, "markups": []}
         r = verify_pdf_source(empty, self.pdf, "A")
