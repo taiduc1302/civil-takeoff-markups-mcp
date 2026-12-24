@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read vector geometry and text from a SAVED PDF, independent of fixture source.
 
-Markups saved in the file are left out: a markup cannot confirm itself. A line or
-a text that is in the file but does not show on the sheet is marked as hidden.
+Markups saved in the file are left out: a markup cannot confirm itself. A line, a
+curve or a text that is in the file but does not show on the sheet is marked as hidden.
 
 Local-only inspection; does NOT identify the intended civil drawing feature or
 calibrate a scale. PyMuPDF coordinates are returned in its page coordinate
@@ -21,6 +21,9 @@ EDGE = 0.01  # points; a line drawn exactly on the edge of the page or of a clip
 SHOWN = 0.25  # part of a line that must show, of all of it and of either end: a label may cover a stretch
 END = 10  # points, 3.5 mm on paper: the end of a line; a symbol such as a manhole may cover the very tip
 EVERYWHERE = (-math.inf, -math.inf, math.inf, math.inf)
+CUT_OFF = "is cut off by a clip: a part of it is in the file but never on the sheet"
+LONGEST = 20000  # points, 7 m on paper; what is longer is not looked at piece by piece
+FLAT = 0.02  # points; how far a curve may lie from the short lines that stand for it, 4 mm on the ground at 1:500
 
 
 def _point(point):
@@ -49,6 +52,55 @@ def _visible_rect(page):
     if page.rotation % 180:
         width, height = height, width
     return _bbox((0, 0, width, height))
+
+
+def along(path, distance):
+    """(point, direction) at this distance from the start of a list of points; None beyond a path without length."""
+    found = None
+    for (x, y), (u, v) in zip(path, path[1:]):
+        length = math.dist((x, y), (u, v))
+        if length:
+            dx, dy = (u - x) / length, (v - y) / length
+            step = min(distance, length)
+            found = (x + step * dx, y + step * dy), (dx, dy)
+            if distance <= length:
+                break
+            distance -= length
+    return found
+
+
+def path_length(path):
+    return math.fsum(math.dist(p, q) for p, q in zip(path, path[1:]))
+
+
+def flat_curve(points):
+    """(points of short lines that stand for a cubic curve, the most by which they are shorter than it).
+
+    A curve lies within the hull of its four points and is no longer than the way over them. So the curve is
+    halved until the two inner points lie within FLAT of the straight line between the ends, and the way over
+    all inner points less the way over the ends is a limit for the length that is lost.
+    """
+    def beside(p, a, b):
+        length = math.dist(a, b)
+        part = length and ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / length ** 2
+        part = min(1, max(0, part))
+        return math.dist(p, (a[0] + part * (b[0] - a[0]), a[1] + part * (b[1] - a[1])))
+
+    def middle(p, q):
+        return (p[0] + q[0]) / 2, (p[1] + q[1]) / 2
+
+    flat, lost, todo = [list(points[0])], [], [(*points, 0)]
+    while todo:
+        a, b, c, d, depth = todo.pop()
+        if depth < 16 and max(beside(b, a, d), beside(c, a, d)) > FLAT:
+            ab, bc, cd = middle(a, b), middle(b, c), middle(c, d)
+            abc, bcd = middle(ab, bc), middle(bc, cd)
+            half = middle(abc, bcd)
+            todo += [(half, bcd, cd, d, depth + 1), (a, ab, abc, half, depth + 1)]
+        else:
+            flat.append(list(d))
+            lost.append(math.dist(a, b) + math.dist(b, c) + math.dist(c, d) - math.dist(a, d))
+    return flat, math.fsum(lost)
 
 
 def _clip_box(clip):
@@ -103,50 +155,87 @@ def _clips_are_known(page, listed):
     return not count.masks and count.clips == listed
 
 
-def _shows(painted, start, end, width, pixel, ink):
-    """Is enough of this stretch of a line on the rendered sheet? ink: the part that its dash pattern paints.
+def dash_ink(dashes):
+    """(part of a line that its dash pattern paints, its longest gap), from a pattern like "[ 5 3 ] 0"."""
+    lengths = [float(number) for number in dashes.split("]")[0].strip("[ ").split()]
+    lengths *= 2  # with an odd number of them, dash and gap change places in the second round
+    return (sum(lengths[::2]) / sum(lengths), max(lengths[1::2])) if any(lengths) else (1, 0)
+
+
+def _paint_seen(painted, path, distance, width, pixel):
+    """Is there paint on the rendered sheet at this distance along a line?
 
     Looks half a pixel to either side of the line, because its ink can fall on one side only, and beside
     the line: a white line shows when it has paint on both sides.
     """
-    length = math.dist(start, end)
-    if not length:
-        return False
-    dx, dy = (end[0] - start[0]) / length, (end[1] - start[1]) / length
+    (x, y), (dx, dy) = along(path, distance)
     near, beside = pixel / 2, width / 2 + 1
+    return (painted(x - near * dy, y + near * dx) or painted(x + near * dy, y - near * dx)
+            or (painted(x - beside * dy, y + beside * dx) and painted(x + beside * dy, y - beside * dx)))
+
+
+def _shows(painted, path, start, end, width, pixel, ink):
+    """Is enough of the path between these two distances on the rendered sheet? ink: the part that its dashes paint."""
+    length = end - start
+    if length <= 0:
+        return False
     steps = math.ceil(2 * length) if ink < 1 else min(200, math.ceil(2 * length))  # wider steps can miss every dash
     missing = max(1, SHOWN * ink * steps)
     for step in range(steps):
-        along = (step + 0.5) * length / steps
-        x, y = start[0] + along * dx, start[1] + along * dy
-        missing -= (painted(x - near * dy, y + near * dx) or painted(x + near * dy, y - near * dx)
-                    or (painted(x - beside * dy, y + beside * dx) and painted(x + beside * dy, y - beside * dx)))
+        missing -= _paint_seen(painted, path, start + (step + 0.5) * length / steps, width, pixel)
         if missing <= 0:
             return True
     return False
 
 
-def _why_hidden(drawing, clips, painted, pixel, start, end):
-    """Reason why a line in the file does not show in full on the sheet, or None."""
+def unpainted(painted, path, width, pixel, gap):
+    """[from, to] along the path for every stretch without paint, to half a point.
+
+    A gap between two dashes is left out. At an end of the path nobody can tell yet whether it is one:
+    the line can go on in the next item of the file.
+    """
+    length, bare = path_length(path), []
+    if length > LONGEST:
+        return [[0, length]]
+    steps = math.ceil(2 * length)
+    for step in range(steps):
+        if not _paint_seen(painted, path, (step + 0.5) * length / steps, width, pixel):
+            if bare and bare[-1][1] == step:
+                bare[-1][1] = step + 1
+            else:
+                bare.append([step, step + 1])
+    return [[round(number * length / steps, 2) for number in (start, end)] for start, end in bare
+            if start == 0 or end == steps or (end - start) * length / steps > gap + 1]
+
+
+def _left_by(clips):
+    """What several clips together leave visible."""
+    boxes = [EVERYWHERE, *clips]
+    return [*(max(box[i] for box in boxes) for i in (0, 1)), *(min(box[i] for box in boxes) for i in (2, 3))]
+
+
+def _never_whole(drawing, clips, path):
+    """Reason why a line in the file cannot show in full, whatever is painted around it, or None."""
     if "s" not in drawing["type"]:
         return "is the edge of a filled area, not a drawn line"
     if drawing["stroke_opacity"] == 0:
         return "is transparent"
     if None in clips:
         return "may be cut off by a clip that the reader cannot judge, so how much of it shows is unknown"
-    if any(not (box[i] - EDGE <= end_point[i] <= box[i + 2] + EDGE)
-           for box in clips for end_point in (start, end) for i in (0, 1)):
-        return "is cut off by a clip: a part of it is in the file but never on the sheet"
-    dashes = [float(number) for number in drawing["dashes"].split("]")[0].strip("[ ").split()]
-    dashes *= 2  # with an odd number of them, dash and gap change places in the second round
-    ink = sum(dashes[::2]) / sum(dashes) if any(dashes) else 1
-    if not _shows(painted, start, end, drawing["width"], pixel, ink):
+    left = _left_by(clips)
+    if any(not (left[i] - EDGE <= point[i] <= left[i + 2] + EDGE) for point in path for i in (0, 1)):
+        return CUT_OFF
+    return None
+
+
+def _why_blank(drawing, painted, pixel, path):
+    """Reason why too little of a line is seen on the rendered sheet, or None."""
+    width, length, (ink, gap) = drawing["width"], path_length(path), dash_ink(drawing["dashes"])
+    if not _shows(painted, path, 0, length, width, pixel, ink):
         return "does not show on the rendered sheet: blank, or painted over"
-    reach = min(1, (END + max(dashes[1::2], default=0)) / math.dist(start, end))
-    for tip, other in ((start, end), (end, start)):
-        inner = [a + reach * (b - a) for a, b in zip(tip, other)]
-        if not _shows(painted, tip, inner, drawing["width"], pixel, ink):
-            return "does not show near both of its ends on the rendered sheet: blank there, or painted over"
+    reach = min(length, END + gap)
+    if not all(_shows(painted, path, *stretch, width, pixel, ink) for stretch in ((0, reach), (length - reach, length))):
+        return "does not show near both of its ends on the rendered sheet: blank there, or painted over"
     return None
 
 
@@ -195,7 +284,7 @@ def inspect_pdf(path, page_index=0, max_items=10000):
 
         drawings = page.get_drawings(extended=True)
         known = _clips_are_known(page, sum(drawing["type"] == "clip" for drawing in drawings))
-        vectors, clips, drawing_index, hidden_lines = [], [], -1, 0
+        vectors, styles, clips, drawing_index, hidden_lines = [], [], [], -1, 0
         for drawing in drawings:
             level = drawing["level"]
             del clips[level:]
@@ -204,17 +293,15 @@ def inspect_pdf(path, page_index=0, max_items=10000):
                 clips.append(_clip_box(drawing))
                 continue
             drawing_index += 1
+            styles.append({"color": drawing.get("color") and [round(part, 3) for part in drawing["color"]],
+                           "width": drawing.get("width") and round(drawing["width"], 3),
+                           "dashes": drawing.get("dashes"), "layer": drawing.get("layer") or None})
             for item_index, item in enumerate(drawing["items"]):
                 if len(vectors) >= max_items:
                     raise ValueError("vector item limit exceeded; inspect a smaller page")
                 kind = item[0]
                 if kind == "l":
                     shape = {"type": "line", "start": _point(item[1]), "end": _point(item[2])}
-                    hidden = _why_hidden(drawing, clips if known else [None], painted, 1 / zoom,
-                                         shape["start"], shape["end"])
-                    if hidden:
-                        shape["hidden"] = hidden
-                        hidden_lines += 1
                 elif kind == "re":
                     shape = {"type": "rectangle", "rect": _bbox(item[1])}
                 elif kind == "c":
@@ -225,9 +312,22 @@ def inspect_pdf(path, page_index=0, max_items=10000):
                                                       ("ul", "ur", "ll", "lr")]}
                 else:
                     shape = {"type": "unsupported", "operator": str(kind)}
+                if kind in "lc":
+                    path = [shape["start"], shape["end"]] if kind == "l" else flat_curve(shape["points"])[0]
+                    hidden = _never_whole(drawing, clips if known else [None], path)
+                    if hidden in (None, CUT_OFF):
+                        bare = unpainted(painted, path, drawing["width"], 1 / zoom, dash_ink(drawing["dashes"])[1])
+                        if bare:
+                            shape["unpainted"] = bare
+                    if hidden == CUT_OFF:
+                        shape["shown_in"] = [round(max(-1e7, min(1e7, float(side))), 5) for side in _left_by(clips)]
+                    hidden = hidden or _why_blank(drawing, painted, 1 / zoom, path)
+                    if hidden:
+                        shape["hidden"] = hidden
+                        hidden_lines += 1
                 shape.update({"drawing_index": drawing_index, "item_index": item_index})
                 vectors.append(shape)
-        texts = []
+        texts, texts_hidden = [], "nothing shows in its box: the text is invisible, white, or painted over"
         for block in page.get_text("blocks"):
             if len(texts) >= max_items:
                 raise ValueError("text block limit exceeded; inspect a smaller page")
@@ -237,7 +337,16 @@ def inspect_pdf(path, page_index=0, max_items=10000):
             if value:
                 texts.append({"bbox": _bbox(block[:4]), "text": value})
                 if blank(block[:4]):
-                    texts[-1]["hidden"] = "nothing shows in its box: the text is invisible, white, or painted over"
+                    texts[-1]["hidden"] = texts_hidden
+        lines = []
+        for block in page.get_text("dict")["blocks"]:
+            for line in block.get("lines", ()):
+                value = "".join(span["text"] for span in line["spans"]).strip()
+                if value:
+                    lines.append({"bbox": _bbox(line["bbox"]), "text": value})
+                    if blank(line["bbox"]):
+                        lines[-1]["hidden"] = texts_hidden
+        images = [_bbox(image["bbox"]) for image in page.get_image_info()]
         return {
             "schema_version": 1,
             "source_sha256": raw_hash,
@@ -255,7 +364,10 @@ def inspect_pdf(path, page_index=0, max_items=10000):
             "feature_targeting_verified": False,
             "scale_verified": False,
             "vectors": vectors,
+            "drawing_styles": styles,
             "text_blocks": texts,
+            "text_lines": lines,
+            "images": images,
         }
 
 

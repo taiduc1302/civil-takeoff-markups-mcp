@@ -1,0 +1,707 @@
+"""Choosing a whole line of a saved sheet: several segments, curves, neighbours, frames and views.
+
+Every drawing is written as PDF operators in PDF user space (y up) and saved; the tool sees only the
+file. The expected points and lengths are the numbers in those operators, or arithmetic done here.
+"""
+import contextlib
+import functools
+import io
+import itertools
+import json
+import math
+import random
+import re
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+import fitz
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import target_paths  # noqa: E402
+from markup_register import add_event, check, proposal_key, row_errors  # noqa: E402
+from target_paths import (TargetRefusal, choose_path, list_lines, main, nearby_text, preview_length, preview_path,  # noqa: E402
+                          printed_ratios, proposed_row, scale_notes, to_reader, to_user_space, whole_lines)
+from vector_readback import flat_curve, inspect_pdf  # noqa: E402
+
+SHEET = ROOT / "examples" / "synthetic_sheet.pdf"
+M = 72 / 25.4  # points per millimetre on paper
+
+
+def text(x, y, words, size=8):
+    return f" BT /F0 {size} Tf {x} {y} Td ({words}) Tj ET "
+
+
+def way(*points):
+    """Operators that draw one line over these points."""
+    return " " + " ".join(f"{x} {y} {'l' if n else 'm'}" for n, (x, y) in enumerate(points)) + " S "
+
+
+def length(points):
+    return sum(math.hypot(u - x, v - y) for (x, y), (u, v) in zip(points, points[1:]))
+
+
+@functools.lru_cache(maxsize=None)
+def repository_sheet():
+    return inspect_pdf(SHEET)
+
+
+class PathCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def save(self, content, name="sheet.pdf", keys=(), size=(600, 400), image=None):
+        path = Path(self.tmp.name) / name
+        doc = fitz.open()
+        page = doc.new_page(width=size[0], height=size[1])
+        if image:
+            pixels = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 60, 40))
+            pixels.clear_with(200)
+            page.insert_image(fitz.Rect(image), pixmap=pixels)
+            before = b"".join(doc.xref_stream(x) for x in page.get_contents())
+        else:
+            before = b""
+        stream = doc.get_new_xref()
+        doc.update_object(stream, "<<>>")
+        doc.update_stream(stream, before + b"\n" + content.encode())
+        page.set_contents(stream)
+        if not image:
+            doc.xref_set_key(page.xref, "Resources", "<</Font<</F0<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>"
+                                                     "/ExtGState<</CLEAR<</CA 0>>>>>>")
+        for key, value in keys:
+            doc.xref_set_key(page.xref, key, value)
+        doc.save(path)
+        doc.close()
+        return path
+
+    SEEN = {}  # what was read from a drawing, so that several tests can use one saved file
+
+    def report(self, content, name="sheet.pdf", **how):
+        key = content, repr(how)
+        if key not in self.SEEN:
+            self.SEEN[key] = inspect_pdf(self.save(content, name, **how))
+        return self.SEEN[key]
+
+    def refused(self, words, report, near, **how):
+        with self.assertRaisesRegex(TargetRefusal, words) as caught:
+            choose_path(report, near, **how)
+        return caught.exception
+
+    def assertPoints(self, found, expected, within=0.001):
+        self.assertEqual(len(found), len(expected), found)
+        for p, q in zip(found, expected):
+            self.assertLessEqual(math.dist(p, q), within, (found, expected))
+
+
+BEND = [(50, 50), (200, 50), (260, 130), (260, 300)]  # 150 + 100 + 170 = 420 pt
+
+
+class JoinTests(PathCase):
+    def test_line_of_several_segments_drawn_at_once_or_piece_by_piece(self):
+        at_once = way(*BEND)
+        pieces = "".join(way(*ends) for ends in zip(BEND, BEND[1:]))
+        mixed = way(BEND[2], BEND[1], BEND[0]) + way(BEND[3], BEND[2])  # the ends meet, the directions do not
+        other = way((50, 60), (200, 60), (250, 130), (250, 300))
+        for name, content in (("at once", at_once), ("pieces", pieces), ("mixed", mixed),
+                              ("point repeated", way(BEND[0], BEND[1], BEND[1], *BEND[2:]))):
+            for near in ([BEND[0], BEND[-1]], [BEND[-1], BEND[0]]):
+                with self.subTest(name, near=near):
+                    found = choose_path(self.report(content + other), near)
+                    self.assertAlmostEqual(found["length_pt"], 420, places=3)
+                    self.assertPoints(found["points"], BEND if near[0] == BEND[0] else BEND[::-1])
+                    self.assertEqual((found["status"], found["part_of_a_longer_line"]), ("AI_PROPOSED", False))
+
+    def test_one_line_has_one_hash_from_either_end(self):
+        report = self.report(way(*BEND) + way((50, 60), (200, 60)))
+        hashes = {choose_path(report, near)["geometry_hash"] for near in (BEND, BEND[::-1], [BEND[0], BEND[-1]])}
+        self.assertEqual(len(hashes), 1)
+        self.assertNotIn(choose_path(report, [(50, 60), (200, 60)])["geometry_hash"], hashes)
+
+    def test_at_a_branch_nobody_guesses(self):
+        """Three lines of one style meet. No way over the branch is offered, whichever two ends are asked for."""
+        ends = [(50, 200), (400, 200), (225, 350)]
+        report = self.report("".join(way(end, (225, 200)) for end in ends))
+        for pair in itertools.combinations(ends, 2):
+            with self.subTest(pair=pair):
+                error = self.refused("0 fit", report, pair)
+                self.assertEqual(len(error.nearby), 2)
+        self.assertAlmostEqual(choose_path(report, [ends[0], (225, 200)])["length_pt"], 175, places=3)
+
+    def test_two_lines_that_meet_on_a_third_one_are_not_joined(self):
+        """A third line of the same style runs through the joint, so there are three ways on."""
+        two = way((50, 200), (225, 200)) + way((225, 200), (400, 260))
+        self.refused("0 fit", self.report(two + way((225, 100), (225, 300))), [(50, 200), (400, 260)])
+        other_style = " q 0.3 w " + way((225, 100), (225, 300)) + " Q "
+        found = choose_path(self.report(two + other_style), [(50, 200), (400, 260)])
+        self.assertAlmostEqual(found["length_pt"], 175 + math.hypot(175, 60), places=3)
+
+    def test_a_line_that_runs_straight_through_a_crossing_goes_on(self):
+        report = self.report(way((50, 200), (400, 200)) + way((225, 100), (225, 300)))
+        self.assertAlmostEqual(choose_path(report, [(50, 200), (400, 200)])["length_pt"], 350, places=3)
+        self.refused("0 fit", report, [(50, 200), (225, 300)])
+
+    def test_another_style_is_not_joined(self):
+        for style in ("1 0 0 RG", "0.5 w", "[5 3] 0 d"):
+            with self.subTest(style=style):
+                report = self.report(way((50, 200), (225, 200)) + f" q {style} " + way((225, 200), (400, 200)) + " Q ")
+                self.refused("0 fit", report, [(50, 200), (400, 200)])
+
+    def test_a_gap_ends_the_line(self):
+        report = self.report(way((50, 200), (225, 200)) + way((225.3, 200), (400, 200)))
+        error = self.refused("0 fit", report, [(50, 200), (400, 200)])
+        self.assertEqual(len(error.nearby), 2)
+        rounded = self.report(way((50, 200), (225, 200)) + way((225.02, 200), (400, 200)))
+        self.assertAlmostEqual(choose_path(rounded, [(50, 200), (400, 200)])["length_pt"], 350, places=3)
+
+    def test_ring_and_line_that_passes_a_point_twice_are_refused(self):
+        square = [(100, 100), (200, 100), (200, 200), (100, 200)]
+        for name, content in (("rectangle", " 100 100 100 100 re S "), ("closed", way(*square, square[0])),
+                              ("four lines", "".join(way(*ends) for ends in zip(square, square[1:] + square[:1]))),
+                              ("ring of five", way((100, 100), (200, 100), (200, 200), (150, 250), (100, 200), (100, 100)))):
+            with self.subTest(name):
+                self.refused("two ways between two points", self.report(content), [(100, 100), (200, 200)], part=True)
+        tail = way((100, 100), (200, 100), (200, 200), (150, 250), (100, 200), (100, 100), (40, 40))
+        # Length of ring and tail: over 500 pt. The tail that was asked for: 85 pt.
+        self.refused("comes past point 1 more than once", self.report(tail), [(100, 100), (40, 40)])
+
+
+class CurveTests(PathCase):
+    ARC = (300, 100), (300, 100 + 55.2284749831), (200 + 55.2284749831, 200), (200, 200)  # a quarter of a circle, r = 100
+
+    @staticmethod
+    def on_curve(p, t):
+        return tuple((1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * b + 3 * (1 - t) * t * t * c + t ** 3 * d for a, b, c, d in zip(*p))
+
+    @classmethod
+    def true_length(cls, p, steps=1000):
+        """Simpson's rule on the speed of the curve; nothing is taken from the tool."""
+        def speed(t):
+            return math.hypot(*(3 * (1 - t) ** 2 * (b - a) + 6 * (1 - t) * t * (c - b) + 3 * t * t * (d - c)
+                                for a, b, c, d in zip(*p)))
+        return sum((1 if n in (0, steps) else 4 if n % 2 else 2) * speed(n / steps) for n in range(steps + 1)) / steps / 3
+
+    def test_curve_between_two_lines(self):
+        (a, b, c, d) = self.ARC
+        content = f" 300 20 m 300 100 l {b[0]} {b[1]} {c[0]} {c[1]} {d[0]} {d[1]} c 80 200 l S "
+        for near in ([(300, 20), (80, 200)], [(80, 200), (300, 20)]):
+            found = choose_path(self.report(content), near)
+            expected, lost = 80 + self.true_length(self.ARC) + 120, found["curves_shorten_by_at_most_pt"]
+            self.assertAlmostEqual(expected, 200 + 50 * math.pi, delta=0.05)  # the textbook curve is 0.03 percent off
+            self.assertLessEqual(found["length_pt"], expected + 0.001)
+            self.assertGreaterEqual(found["length_pt"] + lost, expected - 0.001)
+            self.assertLess(lost, 0.1)
+
+    def test_short_lines_stay_close_to_any_curve_and_say_how_much_they_lose(self):
+        chance = random.Random(4)
+        curves = [[(chance.uniform(0, 500), chance.uniform(0, 500)) for _ in range(4)] for _ in range(25)]
+        curves += [[(0, 0), (300, 0), (-200, 0), (100, 0)],  # runs back over itself on one straight line
+                   [(0, 0), (100, 100), (0, 100), (100, 0)], [(0, 0), (0, 0), (100, 0), (100, 0)], [(5, 5)] * 3 + [(80, 9)]]
+        for curve in curves:
+            with self.subTest(curve=curve):
+                flat, lost = flat_curve([list(p) for p in curve])
+                exact, short = self.true_length(curve, 1000), length(flat)
+                self.assertLessEqual(short, exact + 0.01)
+                self.assertGreaterEqual(short + lost, exact - 0.01)
+                self.assertLess(lost, 0.003 * exact + 0.5)
+                for n in range(31):
+                    x, y = self.on_curve(curve, n / 30)
+                    self.assertLessEqual(min(target_paths._nearest((x, y), a, b)[0] for a, b in zip(flat, flat[1:])), 0.021)
+
+    def test_curve_and_its_chord_need_a_point_between(self):
+        a, b, c, d = self.ARC
+        curve = f" 300 100 m {b[0]} {b[1]} {c[0]} {c[1]} 200 200 c S "
+        report = self.report(curve + " 0.4 w" + way(a, d))
+        error = self.refused("2 fit", report, [a, d])
+        self.assertEqual({round(line["length_pt"]) for line in error.nearby}, {157, 141})
+        middle = self.on_curve(self.ARC, 0.5)
+        self.assertGreater(choose_path(report, [a, middle, d])["length_pt"], 157)
+        self.assertAlmostEqual(choose_path(report, [a, (250, 150), d])["length_pt"], 100 * math.sqrt(2), places=3)
+
+    def test_curve_that_does_not_show_is_refused(self):
+        a, b, c, d = self.ARC
+        curve = f" 300 100 m {b[0]} {b[1]} {c[0]} {c[1]} 200 200 c S "
+        for reason, content in (("cut off by a clip", "q 0 0 280 400 re W n" + curve + " Q"),
+                                ("transparent", "q /CLEAR gs" + curve + "Q"),
+                                ("does not show", curve + "1 g 180 90 140 140 re f"),
+                                ("near both of its ends", curve + "1 g 180 170 90 60 re f")):
+            with self.subTest(reason):
+                self.refused(reason, self.report(content), [a, d])
+
+
+class NeighbourTests(PathCase):
+    def test_neighbour_within_the_tolerance_is_refused_whatever_it_is(self):
+        """The wanted line is black, 1 pt wide, from (50, 200) to (400, 200)."""
+        wanted, ends = way((50, 200), (400, 200)), [(50, 200), (400, 200)]
+        neighbours = {
+            "duplicate on top": wanted,
+            "existing service beside it": " q 0.6 G 0.6 w [10 3 2 3] 0 d" + way((50, 200.8), (400, 200.8)) + " Q",
+            "leader along it": " q 0.4 w" + way((50, 200.5), (400, 200.5), (430, 230)) + " Q",
+            "restoration edge": " q 1 0 0 RG 50 200.9 350 40 re S Q",
+            "longer line": " q 0.4 w" + way((20, 200.9), (450, 200.9)) + " Q",
+            "curve back to the other end, a ring": " 50 200 m 150 300 300 300 400 200 c S",
+        }
+        for name, content in neighbours.items():
+            with self.subTest(name):
+                error = self.refused("expected one line", self.report(wanted + content), ends)
+                self.assertGreaterEqual(len(error.nearby), 1 if "ring" in name else 2)  # line and curve form one ring
+                self.assertTrue(all(line["style"] and line["why_not"] for line in error.nearby))
+        far = "".join(content.replace("200.", "206.") for name, content in neighbours.items() if "200." in content)
+        found = choose_path(self.report(wanted + far), ends, tolerance_pt=2)
+        self.assertEqual((found["length_pt"], found["points"]), (350, [[50, 200], [400, 200]]))
+
+    def test_line_drawn_again_from_the_same_end_is_no_continuation(self):
+        """The second line starts where the first one ends and runs back over it. It does not lead anywhere."""
+        report = self.report(way((50, 200), (400, 200)) + way((400, 200), (250, 200)))
+        found = choose_path(report, [(50, 200), (400, 200)])
+        self.assertEqual((found["length_pt"], len(found["runs_along"])), (350, 1))
+        self.refused("2 fit", self.report(way((50, 200), (400, 200)) + way((400, 200), (50, 200))), [(50, 200), (400, 200)])
+
+    def test_neighbour_on_a_part_of_the_line_is_named(self):
+        report = self.report(way((50, 200), (400, 200)) + " q 0.6 G" + way((100, 200.5), (220, 200.5)) + " Q")
+        found = choose_path(report, [(50, 200), (400, 200)])
+        self.assertEqual([round(line["length_pt"] / 5) * 5 for line in found["runs_along"]], [120])
+        self.assertEqual(found["runs_along"][0]["style"]["color"], [0.6, 0.6, 0.6])
+
+    def test_wrong_feature_is_not_offered(self):
+        """The points lie on the duct, but the only line there is a leader that ends on it."""
+        leader = way((225, 200), (260, 260))
+        error = self.refused("0 fit", self.report(leader + text(262, 262, "V-01")), [(50, 200), (400, 200)])
+        self.assertEqual(error.nearby, [])
+        error = self.refused("0 fit", self.report(leader + text(262, 262, "V-01")), [(225, 200), (400, 200)])
+        self.assertEqual([entry["text"] for entry in error.nearby[0]["nearby_text"]], ["V-01"])
+        self.assertIn("does not come within", error.nearby[0]["why_not"])
+
+    def test_nearby_text_and_style_are_shown(self):
+        report = self.report(" 0 0 1 RG 0.8 w [6 2] 0 d" + way((50, 200), (400, 200)) + text(200, 206, "EX. 250 W")
+                             + text(200, 300, "FAR AWAY") + " 1 g" + text(100, 206, "WHITE"))
+        found = choose_path(report, [(50, 200), (400, 200)])
+        self.assertEqual((found["style"]["color"], found["style"]["width"]), ([0, 0, 1], 0.8))
+        self.assertEqual([entry["text"] for entry in found["nearby_text"]], ["EX. 250 W"])
+        self.assertEqual(nearby_text(report, to_reader(report, [(500, 20), (560, 20)])), [])
+
+    def test_list_shows_every_line_near_the_points(self):
+        report = self.report(way((50, 200), (400, 200)) + way((50, 210), (400, 210)) + way((50, 300), (400, 300)))
+        found = list_lines(report, [(60, 203)], within=12)
+        self.assertEqual([(line["from"][1], line["distance_pt"]) for line in found], [(200, 3), (210, 7)])
+        with self.assertRaisesRegex(TargetRefusal, "no line within 12 pt"):
+            list_lines(report, [(60, 100)], within=12)
+
+
+class HiddenTests(PathCase):
+    def test_line_that_does_not_show_in_full_is_refused(self):
+        three = [(50, 200), (200, 200), (350, 200), (500, 200)]
+        steps = [(50 + 2 * n, 200) for n in range(226)]
+        for name, content, reason in (
+                ("middle segment painted over", way(*three) + "1 g 195 190 160 20 re f", "160 pt|159 pt|161 pt"),
+                ("the same with short segments", way(*steps) + "1 g 195 190 160 20 re f", "more than a label"),
+                ("most of it painted over", way(*three) + "1 g 80 190 390 20 re f", "blank, or painted over"),
+                ("an end painted over", way(*three) + "1 g 40 190 40 20 re f", "near both of its ends"),
+                ("a short last segment painted over", way((50, 200), (490, 200), (500, 200)) + "1 g 485 190 20 20 re f",
+                 "near both of its ends"),
+                ("one segment cut off by a clip", way((50, 200), (200, 200)) + "q 0 0 300 400 re W n"
+                 + way((200, 200), (500, 200)) + "Q", "cut off by a clip"),
+                ("one segment transparent", way((50, 200), (200, 200)) + "q /CLEAR gs" + way((200, 200), (500, 200)) + "Q",
+                 "transparent")):
+            with self.subTest(name):
+                self.refused(reason, self.report(content), [(50, 200), (500, 200)])
+
+    def test_label_on_a_line_of_short_segments_is_allowed_and_shown(self):
+        """A label may cover a stretch of a line. It must not matter in how many segments the line was drawn."""
+        steps = [(50 + 2 * n, 200) for n in range(226)]
+        for name, content in (("one segment", way(steps[0], steps[-1])), ("225 segments", way(*steps)),
+                              ("dashed, 225 segments", "q [12 6] 0 d" + way(*steps) + " Q ")):
+            with self.subTest(name):
+                found = choose_path(self.report(content + "1 g 250 190 40 20 re f"), [steps[0], steps[-1]])
+                self.assertEqual(found["length_pt"], 450)
+                self.assertEqual(len(found["covered"]), 1)
+                self.assertAlmostEqual(found["covered"][0][0], 200, delta=8)
+                self.assertAlmostEqual(found["covered"][0][1], 240, delta=8)
+        self.assertEqual(choose_path(self.report("[12 6] 0 d" + way(*steps)), [steps[0], steps[-1]])["covered"], [])
+
+    def test_line_that_leaves_the_visible_page_is_refused(self):
+        report = self.report(way((50, 200), (200, 200), (350, 200)), keys=[("CropBox", "[100 100 500 300]")])
+        self.refused("outside the visible page", report, [(50, 200), (350, 200)])
+        found = choose_path(report, [(120, 200), (350, 200)], part=True)
+        self.assertEqual((found["length_pt"], found["points"][0]), (230, [120, 200]))
+
+    def test_scan_is_called_a_scan(self):
+        for name, content, words in (("picture only", "", "An image covers 100% of this page: it is a scan"),
+                                     ("picture and frame", " 10 10 580 380 re S", "it is a scan"),
+                                     ("empty page", None, "no vector line on this page")):
+            with self.subTest(name):
+                report = self.report(content or "", image=None if content is None else (0, 0, 600, 400), name=f"{name}.pdf")
+                self.refused(words + ".*Measure by hand", report, [(50, 200), (400, 200)])
+                with self.assertRaisesRegex(TargetRefusal, "Measure by hand"):
+                    list_lines(report, [(300, 200)])
+
+
+class PartTests(PathCase):
+    def test_part_only_when_it_is_asked_for(self):
+        report = self.report(way(*BEND))
+        near = [(100, 50), (260, 200)]
+        error = self.refused("0 fit", report, near)
+        self.assertIn("goes on beyond the points, by 50.0 pt and 100.0 pt", error.nearby[0]["why_not"])
+        found = choose_path(report, near, part=True)
+        self.assertPoints(found["points"], [(100, 50), (200, 50), (260, 130), (260, 200)])
+        self.assertAlmostEqual(found["length_pt"], 100 + 100 + 70, places=3)
+        self.assertTrue(found["part_of_a_longer_line"])
+
+    def test_points_beside_the_line_are_put_on_it_and_the_distance_is_shown(self):
+        found = choose_path(self.report(way(*BEND)), [(100, 50.6), (260.8, 200)], part=True)
+        self.assertPoints(found["points"], [(100, 50), (200, 50), (260, 130), (260, 200)])
+        self.assertEqual([(place["distance_pt"], place["is"]) for place in found["at_the_points"]],
+                         [(0.6, "on the line"), (0.8, "on the line")])
+        near_the_end = choose_path(self.report(way(*BEND)), [(50.7, 50), (260, 200)], part=True)
+        self.assertEqual((near_the_end["points"][0], near_the_end["at_the_points"][0]["is"]), ([50, 50], "end of the line"))
+
+    def test_part_of_a_curve(self):
+        a, b, c, d = CurveTests.ARC
+        report = self.report(f" 300 100 m {b[0]} {b[1]} {c[0]} {c[1]} 200 200 c S")
+        half = CurveTests.on_curve(CurveTests.ARC, 0.5)  # by symmetry the middle of the arc
+        found = choose_path(report, [a, half], part=True)
+        self.assertAlmostEqual(found["length_pt"], CurveTests.true_length(CurveTests.ARC) / 2, delta=0.05)
+
+    def test_line_that_comes_back_past_a_point_is_refused(self):
+        hairpin = way((50, 200), (400, 200), (400, 201.2), (50, 201.2))
+        self.refused("more than once", self.report(hairpin), [(100, 200.6), (300, 200.6)], part=True)
+        self.assertAlmostEqual(choose_path(self.report(hairpin), [(100, 200), (300, 200)], tolerance_pt=0.5, part=True)["length_pt"],
+                               200, places=3)
+
+    def test_points_in_another_order_are_refused(self):
+        error = self.refused("0 fit", self.report(way(*BEND)), [(50, 50), (260, 300), (260, 130)], part=True)
+        self.assertIn("another order", error.nearby[0]["why_not"])
+
+    def test_covered_part_of_a_line_that_shows_elsewhere(self):
+        report = self.report(way((50, 200), (550, 200)) + "1 g 95 190 60 20 re f")
+        self.assertEqual(choose_path(report, [(50, 200), (550, 200)])["covered"], [[45, 105]])
+        self.refused("does not show", report, [(100, 200), (150, 200)], part=True)
+
+    def test_runs_on_the_repository_sheet_agree_with_its_printed_stations(self):
+        """Stations come from the texts of the sheet, the plan coordinates of 0+000 and the scale from it as well."""
+        report = repository_sheet()
+        runs = {"S-M1": ((238.35, 1024), (654.47, 1024)), "S-M2": ((686.22, 1024), (1054.41, 1084.78)),
+                "S-RCE1": ((1054.41, 1084.78), (1132.26, 1100.26)), "S-M3": ((1171.18, 1107.99), (1588.21, 1037.34))}
+        schedule = {name: (float(a[0]) * 1000 + float(a[1:].replace("+", "")), float(b[0]) * 1000 + float(b[1:].replace("+", "")))
+                    for name, a, b in re.findall(r"(S-\w+)\s+(\d\+[\d.]+)\s+(\d\+[\d.]+)",
+                                                 "\n".join(line["text"] for line in report["text_lines"]))}
+        self.assertEqual(set(schedule), set(runs))
+        with fitz.open(ROOT / "examples" / "synthetic_sheet_marked.pdf") as marked:  # the same runs, saved by the PDF tool
+            saved = {marked.xref_get_key(xref, "Subj")[1].split(" | ")[1]:
+                     [float(n) for n in marked.xref_get_key(xref, "Vertices")[1].strip("[]").split()]
+                     for xref, kind, _ in marked[0].annot_xrefs() if kind == fitz.PDF_ANNOT_POLY_LINE}
+        for name, near in runs.items():
+            with self.subTest(name):
+                found = choose_path(report, near, part=True)
+                start, end = schedule[name]
+                self.assertAlmostEqual(found["length_pt"] / 72 * 0.0254 * 500, end - start, delta=0.01)
+                self.assertPoints(found["points"], list(zip(saved[name][::2], saved[name][1::2])), within=0.02)
+                self.assertEqual(found["style"]["dashes"], "[ 5 3 ] 0")
+        whole = choose_path(report, [(210, 1024), (1627.32, 1029.556)])
+        self.assertAlmostEqual(whole["length_pt"] / 72 * 0.0254 * 500, 253.03, delta=0.05)
+
+
+class FrameTests(PathCase):
+    PAGES = [(rotation, crop, media) for rotation in (0, 90, 180, 270)
+             for crop in (None, "[40 60 520 340]", "[-30 -30 520 340]") for media in (None, "[-50 -40 550 360]", "[550 360 -50 -40]")]
+
+    def keys(self, rotation, crop, media):
+        return [(key, value) for key, value in (("Rotate", str(rotation)), ("CropBox", crop), ("MediaBox", media)) if value]
+
+    def test_points_come_back_as_they_are_written_in_the_file(self):
+        """The operators are in PDF user space whatever the page boxes and the rotation are."""
+        line = [(100, 100), (300, 100), (420, 250)]
+        for number, page in enumerate(self.PAGES):
+            with self.subTest(page=page):
+                report = self.report(way(*line) + way((100, 300), (300, 300)), name=f"{number}.pdf", keys=self.keys(*page))
+                self.assertPoints(choose_path(report, [line[0], line[-1]])["points"], line)
+                shown = to_reader(report, line)
+                self.assertPoints(to_user_space(report, shown), line)
+                self.assertPoints(choose_path(report, [shown[0], shown[-1]], frame="reader")["points"], line)
+
+    def test_y_that_was_not_turned_around_is_noticed(self):
+        report = self.report(way((50, 120), (200, 120), (300, 180)))
+        shown = to_reader(report, [(50, 120), (300, 180)])
+        self.assertEqual(shown, [[50, 280], [300, 220]])
+        self.refused("A line fits if the points are read in the frame 'reader'", report, shown)
+        self.refused("A line fits if the points are read in the frame 'pdf'", report, [(50, 120), (300, 180)], frame="reader")
+        self.refused("frame: expected", report, shown, frame="up")
+
+    def test_user_unit_is_refused(self):
+        report = self.report(way((50, 120), (200, 120)), keys=[("UserUnit", "2")])
+        self.refused("UserUnit", report, [(50, 120), (200, 120)])
+
+    def test_malformed_points(self):
+        report = self.report(way((50, 120), (200, 120)))
+        for near in ([], [(50, 120)], None, [(50, 120), (200, float("nan"))], [(50, 120), (200,)], [(50, 120), "200"],
+                     [(50, 120), (50, 120)], [(50, 120), (55, 120)]):
+            with self.subTest(near=near), self.assertRaises(TargetRefusal):
+                choose_path(report, near)
+        for tolerance in (0, -1, 6, True, None):
+            with self.subTest(tolerance=tolerance), self.assertRaises(TargetRefusal):
+                choose_path(report, [(50, 120), (200, 120)], tolerance_pt=tolerance)
+
+
+# Two views on one sheet, 600 x 400 pt. Plan 1:500 at the left, detail 1:50 at the right. 100 mm on paper are 283.46 pt.
+KNOWN = 40 * M  # 40 mm on paper: 20 m in the plan, 2 m in the detail
+PLAN = {"viewport": "plan", "page_index": 0, "box": [20, 20, 290, 380],
+        "resolved": {"ratio": 500, "read_from": "title under the view"},
+        "verified": {"basis": "scale bar 0 to 20 m", "known_m": 20, "points": [[40, 40], [40 + KNOWN, 40]]}}
+DETAIL = {"viewport": "detail A", "page_index": 0, "box": [310, 20, 580, 380],
+          "resolved": {"ratio": 50, "read_from": "title under the detail"},
+          "verified": {"basis": "scale bar 0 to 2 m", "known_m": 2, "points": [[330, 40], [330 + KNOWN, 40]]}}
+RUN = [(50, 200), (50 + 60 * M, 200)]  # 60 mm on paper
+SAME_IN_DETAIL = [(340, 200), (340 + 60 * M, 200)]
+
+
+def changed(view, **changes):
+    return {**json.loads(json.dumps(view)), **changes}
+
+
+class ViewTests(PathCase):
+    def drawing(self, extra="", plan="SCALE 1:500", detail="SCALE 1:50"):
+        return self.report(way(*RUN) + way(*SAME_IN_DETAIL) + text(40, 60, plan) + text(330, 60, detail) + extra)
+
+    def length(self, report, views, near=RUN, **how):
+        return preview_length(report, choose_path(report, near, **how), views)
+
+    def test_two_views_with_two_scales_on_one_page(self):
+        """The same 60 mm on paper: 30 m in the plan, 3 m in the detail."""
+        report = self.drawing()
+        for near, expected, name in ((RUN, 30, "plan"), (SAME_IN_DETAIL, 3, "detail A")):
+            found = self.length(report, [PLAN, DETAIL], near)
+            self.assertEqual((found["blocked"], found["view"], found["printed_scale_agrees"]), ([], name, True))
+            self.assertAlmostEqual(found["length_m"], expected, places=3)
+        wrong = [changed(PLAN, resolved=DETAIL["resolved"]), DETAIL]
+        found = self.length(report, wrong)
+        self.assertIsNone(found["length_m"])
+        self.assertRegex(" ".join(found["blocked"]), "1:50 was given, but the sheet prints another scale")
+        self.assertRegex(" ".join(found["blocked"]), "a known 20 m measures 2.00 m")
+
+    def test_no_length_without_one_clear_and_tested_scale(self):
+        across = way((200, 300), (400, 300))
+        cases = {
+            "no view lies under this line": (self.drawing(), [DETAIL], RUN),
+            "several views lie under this line: plan, inset": (self.drawing(), [PLAN, changed(PLAN, viewport="inset")], RUN),
+            "several views lie under this line: plan, detail A": (self.drawing(across), [PLAN, DETAIL], [(200, 300), (400, 300)]),
+            "leaves the view plan": (self.drawing(), [changed(PLAN, box=[20, 20, 200, 380])], RUN),
+            "SCALE_RESOLVED missing": (self.drawing(), [changed(PLAN, resolved=None, verified=None)], RUN),
+            "SCALE_VERIFIED missing": (self.drawing(), [changed(PLAN, verified=None)], RUN),
+            "was compared with the place it was read from":
+                (self.drawing(), [changed(PLAN, verified=dict(PLAN["verified"], basis="Title under the view"))], RUN),
+            "a known 20 m measures 16.00 m": (self.drawing(plan="SCALE 1:400"), [changed(
+                PLAN, resolved={"ratio": 400, "read_from": "title under the view"})], RUN),
+            "known length lies outside the box":
+                (self.drawing(), [changed(PLAN, box=[20, 150, 290, 380])], RUN),
+            "the known length lies in several views":
+                (self.drawing(), [PLAN, changed(DETAIL, box=[30, 30, 60, 50])], RUN),
+            "NOT TO SCALE: 'N.T.S.' in the view": (self.drawing(text(200, 350, "N.T.S.")), [PLAN, DETAIL], RUN),
+            "NOT TO SCALE: 'DETAIL NTS' 2 pt beside": (self.drawing(text(40, 9, "DETAIL NTS")), [PLAN, DETAIL], RUN),
+            "does not show": (self.drawing(" 1 g" + text(200, 350, "NOT TO SCALE")), [PLAN], RUN),
+            "prints another scale: 'SCALE 1:250'": (self.drawing(plan="SCALE 1:250"), [PLAN, DETAIL], RUN),
+            "prints another scale: '1:250'": (self.drawing(text(200, 350, "1:250")), [PLAN, DETAIL], RUN),
+            "cannot read: 'SCALE 1/500'": (self.drawing(plan="SCALE 1/500"), [PLAN, DETAIL], RUN),
+            "no scale is printed at this view, and elsewhere the sheet only has 'SCALE 1:250'":
+                (self.drawing(text(520, 380, "SCALE 1:250"), plan="PLAN"),
+                 [changed(PLAN, box=[20, 20, 290, 250]), changed(DETAIL, box=[310, 20, 580, 250])], RUN),
+            "as in a profile: 'H 1:500   V 1:100'": (self.drawing(plan="H 1:500   V 1:100"), [PLAN, DETAIL], RUN),
+        }
+        for words, (report, views, near) in cases.items():
+            with self.subTest(words):
+                found = self.length(report, views, near)
+                self.assertIsNone(found["length_m"])
+                self.assertIsNone(found["scale"])
+                self.assertFalse(found["printed_scale_agrees"])
+                self.assertIn(words, " / ".join(found["blocked"]))
+
+    def test_notes_that_do_not_speak_against_a_scale(self):
+        for name, extra, plan in (("slope", text(200, 350, "SLOPE 1:3"), "SCALE 1:500"),
+                                  ("title block", text(200, 350, "DO NOT SCALE DRAWING"), "SCALE 1:500"),
+                                  ("title block for a view without a note", text(520, 390, "SCALE 1:500"), "PLAN"),
+                                  ("in the other view", text(400, 350, "DETAIL B NTS"), "SCALE 1:500"),
+                                  ("other words for it", "", "SCALE 1 mm = 0.5 m"), ("nothing printed", "", "PLAN")):
+            with self.subTest(name):
+                views = [changed(PLAN, box=[20, 20, 290, 370]), changed(DETAIL, box=[310, 20, 580, 370])]
+                if "title block for" in name:
+                    views = [changed(view, box=[*view["box"][:3], 250]) for view in views]
+                found = self.length(self.drawing(extra, plan), views)
+                self.assertAlmostEqual(found["length_m"], 30, places=3)
+                self.assertEqual(found["printed_scale_agrees"], name != "nothing printed")
+
+    def test_profile_on_the_repository_sheet_gives_no_length(self):
+        """Along the profile 1:500 even passes the test with its own grid. Only the printed note tells."""
+        report = repository_sheet()
+        view = {"viewport": "profile", "page_index": 0, "box": [150, 150, 1700, 600],
+                "resolved": {"ratio": 500, "read_from": "H 1:500"},
+                "verified": {"basis": "grid stations 0+000 to 0+240", "known_m": 240, "points": [[210, 204], [1570.63, 204]]}}
+        surface = next(line for line in list_lines(report, [(210, 1584 - 1164.57)], within=3) if line["segments"] > 100)
+        chosen = choose_path(report, [surface["from"], surface["to"]])
+        found = preview_length(report, chosen, [view])
+        self.assertIsNone(found["length_m"])
+        self.assertEqual(len(found["blocked"]), 1)
+        self.assertIn("different scales, for example across and up", found["blocked"][0])
+
+    def test_printed_ratios(self):
+        for words, expected in (("SCALE 1:500", [500]), ("H 1:500 V 1:100", [500, 100]), ("1:1,000", [1000]), ("1:1 000", [1000]),
+                                ("1 : 250 @ A1", [250]), ("1:1.5", [1.5]), ("1\"=20'", [240]), ("SCALE: 1/8\" = 1'-0\"", [96]),
+                                ("1 1/2\" = 1'-0\"", [8]), ("1 mm = 0.5 m", [500]), ("1 INCH = 40 FEET", [480]),
+                                ("STA 11:500", []), ("1:2:4 MIX", []), ("10:30", []), ("SCALE 1:0", [])):
+            with self.subTest(words):
+                self.assertEqual(printed_ratios(words), expected)
+
+    def test_unusable_views_are_refused(self):
+        report = self.drawing()
+        chosen = choose_path(report, RUN)
+        for name, views in (("no list", PLAN), ("empty", []), ("unknown field", [changed(PLAN, cutouts=1)]),
+                            ("box upside down", [changed(PLAN, box=[20, 380, 290, 20])]), ("no name", [changed(PLAN, viewport=" ")]),
+                            ("page as text", [changed(PLAN, page_index="0")]), ("same name", [PLAN, changed(DETAIL, viewport="Plan")]),
+                            ("scale as a list", [changed(PLAN, resolved=[500])])):
+            with self.subTest(name), self.assertRaisesRegex(TargetRefusal, "views"):
+                preview_length(report, chosen, views)
+        self.assertIn("no view lies", preview_length(report, chosen, [changed(PLAN, page_index=1)])["blocked"][0])
+
+
+class RowTests(PathCase):
+    def setUp(self):
+        super().setUp()
+        self.report_ = self.report(way(*RUN) + text(40, 60, "SCALE 1:500"))
+        self.chosen = choose_path(self.report_, RUN)
+        self.preview = preview_length(self.report_, self.chosen, [PLAN])
+
+    def row(self, **changes):
+        fields = {"plan_id": "S-M1", "subject": "DUCT | S-M1 | synthetic run", "source_revision": "A", "preview": self.preview}
+        return proposed_row(self.chosen, **{**fields, **changes})
+
+    def test_row_is_a_proposal_and_cannot_become_a_measurement(self):
+        item = self.row(bid_item_id="SYN-1")
+        self.assertEqual(row_errors(item), [])
+        self.assertFalse({"computed_quantity", "native_readback", "location_check", "independent_evidence"} & set(item))
+        self.assertEqual((item["geometry"]["points"], item["created_by"]), (self.chosen["points"], "agent"))
+        self.assertEqual(item["markup_id"], "OP-" + proposal_key(item)[:12].upper())
+        self.assertEqual(self.row(bid_item_id="SYN-1"), item)
+        proposed = add_event(item, "AI_PROPOSED", "agent", "2026-12-23T20:00:00Z")
+        report = check({"schema_version": 2, "markups": [proposed]})
+        self.assertEqual((report["result"], report["rows"][0]["scale_verified"]), ("RECORDED", True))
+        self.assertIsNone(report["rows"][0]["measured_quantity"])
+        with self.assertRaisesRegex(ValueError, "native readback absent"):
+            add_event(proposed, "MEASURED", "agent", "2026-12-23T20:00:00Z")
+
+    def test_scale_that_was_blocked_does_not_reach_the_register(self):
+        report = self.report(way(*RUN) + text(40, 60, "PLAN NTS"))
+        chosen = choose_path(report, RUN)
+        preview = preview_length(report, chosen, [PLAN])
+        item = proposed_row(chosen, "S-M1", "DUCT | S-M1 | synthetic run", "A", preview)
+        self.assertNotIn("scale", item)
+        self.assertIn("no scale: NOT TO SCALE", item["note"])
+
+    def test_edited_or_foreign_selection_is_refused(self):
+        moved = dict(self.chosen, points=[[50, 210], self.chosen["points"][1]])
+        with self.assertRaisesRegex(TargetRefusal, "was changed"):
+            preview_length(self.report_, moved, [PLAN])
+        with self.assertRaisesRegex(TargetRefusal, "was changed"):
+            proposed_row(moved, "S-M1", "DUCT", "A")
+        other = self.report(way(*RUN) + way((50, 300), (250, 300)), name="other.pdf")
+        with self.assertRaisesRegex(TargetRefusal, "another page"):
+            preview_length(other, self.chosen, [PLAN])
+        with self.assertRaisesRegex(TargetRefusal, "another page or line"):
+            proposed_row(choose_path(other, [(50, 300), (250, 300)]), "S-M2", "DUCT", "A", self.preview)
+
+    def test_row_that_the_register_would_refuse_is_not_made(self):
+        for changes, words in (({"plan_id": " S-M1"}, "plan_id"), ({"subject": "QA CHECK - DO NOT SUM | trace"}, "do_not_sum"),
+                               ({"source_revision": ""}, "source_revision"), ({"computed_quantity": 30}, "unknown field")):
+            with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, words):
+                self.row(**changes)
+        self.assertTrue(self.row(subject="QA CHECK - DO NOT SUM | trace", do_not_sum=True)["do_not_sum"])
+
+
+class PreviewTests(PathCase):
+    @staticmethod
+    def box_of(pixels, wanted):
+        rows = [pixels.samples[y * pixels.stride:(y + 1) * pixels.stride] for y in range(pixels.height)]
+        hits = [(n // 3, y) for y, row in enumerate(rows) if row.strip(b"\xff")
+                for n in range(0, len(row), 3) if wanted(*row[n:n + 3])]
+        return hits and [min(x for x, _ in hits), min(y for _, y in hits), max(x for x, _ in hits), max(y for _, y in hits)]
+
+    def test_overlay_lies_on_the_line_on_turned_cropped_and_shifted_pages(self):
+        line = [(100, 100), (300, 100), (420, 250)]
+        for number, page in enumerate(FrameTests.PAGES[::4]):
+            with self.subTest(page=page):
+                # Both lines belong to one drawing object, as in a file that puts all lines of a style into one path.
+                both = " 100 100 m 300 100 l 420 250 l 100 101.5 m 300 101.5 l S "
+                path = self.save(both, f"{number}.pdf", FrameTests.keys(self, *page))
+                before = path.read_bytes()
+                png = Path(self.tmp.name) / f"{number}.png"
+                chosen = choose_path(inspect_pdf(path), [line[0], line[-1]])
+                self.assertEqual(preview_path(path, chosen, png, dpi=72)["others_drawn"], 1)
+                self.assertEqual(path.read_bytes(), before)
+                with fitz.open(path) as doc:
+                    black = self.box_of(doc[0].get_pixmap(), lambda r, g, b: max(r, g, b) < 150)
+                red = self.box_of(fitz.Pixmap(str(png)), lambda r, g, b: r > 200 and g < 90 and b < 90)
+                self.assertLessEqual(max(abs(p - q) for p, q in zip(black, red)), 2, (black, red))
+                orange = self.box_of(fitz.Pixmap(str(png)), lambda r, g, b: r > 200 and 110 < g < 200 and b < 120)
+                self.assertTrue(orange)
+
+    def test_preview_draws_only_what_was_chosen_from_this_file(self):
+        path = self.save(way(*BEND) + way((50, 60), (200, 60)))
+        chosen, png = choose_path(inspect_pdf(path), [BEND[0], BEND[-1]]), Path(self.tmp.name) / "new.png"
+        for name, selection in (("moved", dict(chosen, points=[[50, 60], [200, 60]])),
+                                ("other request", dict(chosen, request=dict(chosen["request"], near=[(50, 60), (200, 60)]))),
+                                ("no hash", dict(chosen, geometry_hash=None)), ("other page", dict(chosen, page_index=1))):
+            with self.subTest(name), self.assertRaises(TargetRefusal):
+                preview_path(path, selection, png)
+        path.write_bytes(path.read_bytes() + b"\n% changed")
+        with self.assertRaisesRegex(TargetRefusal, "SHA changed"):
+            preview_path(path, chosen, png)
+        self.assertFalse(png.exists())
+
+
+class CommandTests(PathCase):
+    def run_main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main([str(arg) for arg in args])
+        return code, out.getvalue()
+
+    def test_exit_codes(self):
+        path = self.save(way(*RUN) + way((50, 230), (200, 230)) + text(40, 60, "SCALE 1:500"))
+        views, png = Path(self.tmp.name) / "views.json", Path(self.tmp.name) / "new.png"
+        views.write_text(json.dumps([PLAN]), encoding="utf-8")
+        near = ("--near", " ".join(f"{x},{y}" for x, y in RUN))
+        code, words = self.run_main(path, *near, "--views", views, "--preview-png", png)
+        found = json.loads(words)
+        self.assertEqual((code, found["length"]["length_m"], found["preview"]["status"]), (0, 30, "PREVIEW_ONLY_REVIEW_REQUIRED"))
+        self.assertTrue(png.read_bytes().startswith(b"\x89PNG"))
+        views.write_text(json.dumps([changed(PLAN, verified=None)]), encoding="utf-8")
+        code, words = self.run_main(path, *near, "--views", views)
+        self.assertEqual((code, json.loads(words)["length"]["length_m"]), (1, None))
+        code, words = self.run_main(path, *near, "--preview-png", png)
+        self.assertEqual((code, words[:15]), (2, "REVIEW REQUIRED"))
+        code, words = self.run_main(path, "--near", "50,200 50,300")
+        self.assertEqual((code, words[:15]), (2, "REVIEW REQUIRED"))
+        code, words = self.run_main(path, "--near", "60,215", "--list")
+        self.assertEqual((code, len(json.loads(words))), (0, 2))
+        code, words = self.run_main(path, "--near=-50,-20 -10,30")  # a page can start below zero
+        self.assertEqual((code, words[:15]), (2, "REVIEW REQUIRED"))
+
+    def test_every_line_of_the_repository_sheet_is_either_whole_or_alone(self):
+        """Nothing is lost on the way from items to lines: the lengths of both add up to the same."""
+        report = repository_sheet()
+        items = 0
+        for item in report["vectors"]:
+            if item["type"] == "line":
+                items += math.dist(item["start"], item["end"])
+            elif item["type"] == "bezier":
+                items += length(flat_curve(item["points"])[0])
+            elif item["type"] == "rectangle":
+                items += 2 * (item["rect"][2] - item["rect"][0] + item["rect"][3] - item["rect"][1])
+            else:
+                a, b, d, c = item["points"]
+                items += length([a, b, c, d, a])
+        self.assertAlmostEqual(sum(length(line["points"]) for line in whole_lines(report)), items, places=4)
+        self.assertEqual([note["text"] for note in scale_notes(report)], ["SCALE 1:500", "H 1:500   V 1:100"])
+
+
+if __name__ == "__main__":
+    unittest.main()
