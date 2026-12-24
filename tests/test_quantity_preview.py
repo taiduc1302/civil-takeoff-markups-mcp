@@ -85,6 +85,15 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(r["result"], "BLOCKED")
         self.assertIn("mixed units", " ".join(r["unresolved"]))
 
+    def test_type_in_the_unit_of_another_type_blocks(self):
+        """Version 1 looks at the unit of a Count only, so 10 m of pipe written as 10 m2 would be added to an area."""
+        area = as_type(line("A-1", 25), "Area", "m2")
+        for kind in ("Length", "Volume"):
+            with self.subTest(kind):
+                r = preview_quantities(doc(area, as_type(line("L-1"), kind, "m2")), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+                self.assertIn("incompatible measurement type/unit", " ".join(r["unresolved"]))
+
     def test_bool_native_receipt_no_longer_suffices(self):
         bad = line("L-1")
         bad["native_readback"] = True
@@ -152,6 +161,15 @@ class PreviewTests(unittest.TestCase):
         r = preview_quantities(doc(line("L-1", subject="QA CHECK - sample trace")), SOURCE)
         self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
         self.assertIn("QA CHECK", " ".join(r["unresolved"]))
+
+    def test_row_that_does_not_say_whether_it_is_summed_blocks(self):
+        """Version 1 reads a missing do_not_sum as false, so a check line of 99 m would be added as quantity."""
+        silent = line("L-2", 99)
+        del silent["do_not_sum"]
+        self.assertEqual(validate(doc(silent)), ([], []))
+        r = preview_quantities(doc(line("L-1"), silent), SOURCE)
+        self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+        self.assertIn("do_not_sum must be explicit", " ".join(r["unresolved"]))
 
     def test_nothing_to_total_is_not_a_clean_preview(self):
         qa = line("QA", do_not_sum=True, subject="QA CHECK - DO NOT SUM")

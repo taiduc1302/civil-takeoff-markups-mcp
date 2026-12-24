@@ -190,6 +190,9 @@ class TargetVectorTests(unittest.TestCase):
                 ("clip given as four lines", "q 0 0 m 60 0 l 60 180 l 0 180 l h W n" + line + "Q", clipped),
                 ("triangular clip", "q 0 0 m 130 0 l 0 360 l h W n" + line + "Q", unknown),
                 ("two rectangles as one clip", "q 0 0 60 180 re 70 0 90 180 re W n" + line + "Q", unknown),
+                # All its edges are upright, and the grey in its notch looks like the part of the line that is cut off.
+                ("clip in the shape of an L", "0.9 g 60 60 80 120 re f q 0 0 m 130 0 l 130 60 l 60 60 l 60 180 l 0 180 l h"
+                 " W n" + line + "Q", unknown),
                 ("clipped by letters", "q BT /F0 40 Tf 7 Tr 20 150 Td (HH) Tj ET" + line + "Q", unknown),
                 ("empty clip", "q 10 10 m W n" + line + "Q", unknown),
                 ("soft mask", "q /MASK gs" + line + "Q", unknown),
@@ -205,6 +208,8 @@ class TargetVectorTests(unittest.TestCase):
                 ("transparent", "/CLEAR gs" + line, "transparent"),
                 ("transparent, on a longer line that shows", "20 160 m 280 160 l S q /CLEAR gs" + line + "Q", "transparent"),
                 ("painted over", line + "1 g 10 150 120 20 re f", blank),
+                ("painted over, drawn again 1.5 pt beside it",
+                 line + "1 g 10 150 120 20 re f 20 158.5 m 120 158.5 l S", blank),
                 ("last 70 of 100 pt painted over", line + "1 g 50 150 75 20 re f", end),
                 ("first 10 pt painted over", line + "1 g 15 150 15 20 re f", end),
                 ("another line crosses the covered end", line + "1 g 50 150 75 20 re f 115 150 m 115 170 l S", end)):
