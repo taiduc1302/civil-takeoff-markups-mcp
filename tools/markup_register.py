@@ -597,8 +597,8 @@ def main(argv=None):
         if args.command == "check":
             if bool(args.pdf) != bool(args.revision):
                 raise ValueError("--pdf and --revision belong together")
-            report = check(register, load_json(args.since) if args.since else None,
-                           (args.pdf, args.revision) if args.pdf else None)
+            report = check(register, load_json(args.since) if args.since is not None else None,
+                           (args.pdf, args.revision) if args.pdf is not None else None)
             print(json.dumps(report, indent=2, ensure_ascii=False))
             return {"RECORDED": 0, "REVIEW_REQUIRED": 1}.get(report["result"], 2)
 
