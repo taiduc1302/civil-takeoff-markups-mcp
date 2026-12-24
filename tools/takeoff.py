@@ -481,7 +481,7 @@ def take_in(job, wanted, by, after, plan):
             index, row = twins[0]
             register["markups"][index] = add_event(dict(copy.deepcopy(proposal), events=copy.deepcopy(row["events"])),
                                                    "AI_PROPOSED", by, at)
-            lines.append(f"still open  {proposal['plan_id']}: this is what was sent back, drawn another way; a person has to confirm it"
+            lines.append(f"still open  {proposal['plan_id']}: the geometry is still the one that was sent back; a person has to confirm it"
                          if not_moved(register["markups"][index]) else
                          f"proposed    {proposal['plan_id']}: another row than the one that was sent back")
     if new:

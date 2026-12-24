@@ -749,7 +749,7 @@ class SentBackTests(JobCase):
             loop = [*SQUARE[start:], *SQUARE[:start], SQUARE[start]]
             file = self.saved(("DUCT | F-1 | synthetic", loop, "100.00 m"))
             text = self.run_it("adopt", "--saved", file, "--by", "agent", code=start)
-            self.assertEqual("still open  F-1: this is what was sent back, drawn another way" in text, bool(start), text)
+            self.assertEqual("still open  F-1: the geometry is still the one that was sent back; a person has to confirm it" in text, bool(start), text)
             self.run_it("dry-run")
             self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=start)
             self.run_it("look", "--plan-id", "F-1", "--by", "agent")
@@ -758,6 +758,14 @@ class SentBackTests(JobCase):
         text = self.run_it("report", code=1)
         self.assertNotIn("| 33.01 | 100 m | F-1 |", text)
         self.assertIn("sent back: that is the old fence; the geometry is still the one that was sent back", text)
+
+    def test_the_same_line_with_a_corrected_printed_number(self):
+        """Only the number was misread. The line is the same one and was not drawn in another way."""
+        self.measured()
+        self.run_it("send-back", "--plan-id", "S-1", "--by", "agent", "--reason", "number misread", code=1)
+        self.run_it("candidates", "--plan", self.plan(asked(printed={"kind": "schedule", "ref": "schedule, row 1", "value": 50.2})))
+        text = self.run_it("propose", "--by", "agent", code=1)
+        self.assertIn("still open  S-1: the geometry is still the one that was sent back; a person has to confirm it", text)
 
     def test_a_decision_on_another_line_does_not_settle_what_was_sent_back(self):
         """The gas main was sent back on A, a person decided on the right line. The uncorrected plan leads to the main again on B."""
