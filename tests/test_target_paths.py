@@ -361,6 +361,26 @@ class NeighbourTests(PathCase):
         found = choose_path(self.report(main + lateral + beside), [(50, 200.8), (400, 200.8)], tolerance_pt=0.5)
         self.assertEqual(found["style"]["color"], [0.6, 0.6, 0.6])
 
+    def test_wanted_line_in_pieces_between_the_same_two_ends(self):
+        """The main runs 400 pt straight on, in pieces. A grey line leads from one end to the other in one piece, around."""
+        a, m, n, b, lateral = (50, 200), (250, 200), (300, 200), (450, 200), way((250, 200), (250, 100))
+        main, grey = way(a, m) + way(m, b) + lateral, " q 0.6 G 0.6 w{} Q"
+        around = way(a, (150, 320), (350, 320), b)
+        beside = way((50, 200.5), (50, 320), (450, 320), (450, 200.5))
+        cases = {
+            "the same end points": (main + grey.format(around), [a, b]),
+            "a piece that ends on a corner of the lateral": (way(a, m, (250, 100)) + way(m, b) + grey.format(around), [a, b]),
+            "a detour that starts beside it, points between the two": (main + grey.format(beside), [(50, 200.3), (450, 200.3)]),
+            "a main that changes its width twice": (way(a, m) + " 1.5 w" + way(m, n) + " 2 w" + way(n, b) + " 1 w" + lateral
+                                                    + grey.format(around), [a, b]),
+        }
+        for name, (content, near) in cases.items():
+            with self.subTest(name):
+                error = self.refused("others that meet end to end come past all points", self.report(content), near)
+                self.assertGreaterEqual(len(error.nearby), 3)
+        found = choose_path(self.report(cases["the same end points"][0]), [a, (250, 320), b])
+        self.assertEqual(found["style"]["color"], [0.6, 0.6, 0.6])
+
     def test_lines_that_only_cross_are_no_rivals(self):
         """A hatch over the line, steeper than 18 degrees, and a tick at its end."""
         hatch = " q 0.3 w" + "".join(way((x, 190), (x + 20, 210)) for x in range(40, 400, 5)) + " Q "

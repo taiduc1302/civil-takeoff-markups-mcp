@@ -481,9 +481,13 @@ def _nodes(line):
                                       if tuple(q) in drawn and not _straight(p, q, r)]
 
 
-def _groups(lines, index):
-    """For every line the number of its group: lines of one style that touch at an end or a corner, one after the other."""
-    group = list(range(len(lines)))
+def _groups(lines, index, without=None, any_style=False):
+    """For every line the number of its group: lines of one style that touch at an end or a corner, one after the other.
+
+    any_style: lines of two styles belong together as well where one ends at an end or a corner of the other, as in a
+    main that changes its width at a lateral.
+    """
+    group, nodes = list(range(len(lines))), [_nodes(line) for line in lines]
 
     def first(number):
         while group[number] != number:
@@ -491,11 +495,25 @@ def _groups(lines, index):
         return number
 
     for number, line in enumerate(lines):
-        for node in _nodes(line):
+        for place, node in enumerate(nodes[number]):  # the two ends come first
             for other, _ in index.at(node, JOIN):
-                if other != number and lines[other]["style"] == line["style"]:
+                there = lines[other]
+                if other != number and line is not without and there is not without and (
+                        there["style"] == line["style"] or any_style and place < 2
+                        and any(math.dist(end, node) <= JOIN for end in nodes[other])):
                     group[first(other)] = first(number)
     return [first(number) for number in range(len(lines))]
+
+
+def _in_pieces(line, near, index, tolerance):
+    """The lines at the points if others that meet end to end come past all of them, though no single one does."""
+    lines = index.lines
+    at_points = [{number for number, _ in index.at(point, tolerance) if lines[number] is not line} for point in near]
+    if not all(at_points):
+        return []
+    group = _groups(lines, index, without=line, any_style=True)
+    past_all = set.intersection(*({group[number] for number in there} for there in at_points))
+    return [lines[number] for number in sorted(set.union(*at_points)) if group[number] in past_all]
 
 
 def _places(index, point):
@@ -602,6 +620,12 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
                        + ". It may be the wanted one, drawn in pieces. Give the points more exactly.",
                        [_describe(report, line, near, "fits all points")]
                        + [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer])
+    pieces = _in_pieces(line, near, index, tolerance_pt)
+    if pieces:
+        raise _refusal("a line fits, but others that meet end to end come past all points as well. They may be the wanted one, "
+                       "drawn in pieces. Give a point between that only the wanted one passes.",
+                       [_describe(report, line, near, "fits all points")]
+                       + [_describe(report, other, near, "is a part of another way past all points") for other in pieces])
     turned = places[0] > places[-1]
     if turned:
         whole, line = path_length(line["points"]), _turned(line)
