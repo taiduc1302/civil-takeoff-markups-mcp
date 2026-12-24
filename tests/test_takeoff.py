@@ -1,0 +1,430 @@
+"""One folder from the drawing to the report: the way itself, and every way found so far to get a wrong report out of it.
+
+Offline and synthetic. Files "saved by a person" are written key by key here or are the saved example of this
+repository; the version of the program is invented. No test shows that Revu did anything.
+"""
+import contextlib
+import copy
+import io
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import fitz
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+import takeoff  # noqa: E402
+from markup_register import add_event  # noqa: E402
+from quantity_export import verify_export  # noqa: E402
+
+VERSION = "0.0"  # invented
+RUN = [[100, 200], [383.4646, 200]]  # 100 mm on paper: 50 m at 1:500
+OTHER = [[100, 260], [383.4646, 260]]  # a line beside it, as long
+SQUARE = [[500, 100], [641.7323, 100], [641.7323, 241.7323], [500, 241.7323]]  # 50 mm: 25 m x 25 m = 625 m2
+VIEW = {"viewport": "plan", "page_index": 0, "box": [50, 50, 950, 650], "resolved": {"ratio": 500, "read_from": "title block"},
+        "verified": {"basis": "printed stations", "known_m": 95, "points": [[100, 300], [638.5827, 300]]}}
+
+
+def asked(name="S-1", scope="DUCT", **changes):
+    row = {"plan_id": name, "subject": f"{scope} | {name} | synthetic", "measurement_type": "Length", "page_index": 0,
+           "near": RUN, "bid_item_id": "33.01", "do_not_sum": False,
+           "printed": {"kind": "schedule", "ref": "schedule, row 1", "value": 50}}
+    row.update(changes)
+    return {key: value for key, value in copy.deepcopy(row).items() if value is not None}
+
+
+def area(name="R-1", **changes):
+    return asked(name, "RESTO", **{"measurement_type": "Area", "near": None, "points": SQUARE, "bid_item_id": "02.01",
+                                   "printed": {"kind": "schedule", "ref": "schedule, row 2", "value": 625}, **changes})
+
+
+def annotation(subject, pts, text, closed=False):
+    """A native measurement as raw PDF keys, in the form of the saved example of this repository."""
+    kind = "/Subtype /Polygon /IT /PolygonDimension /MeasurementTypes 129" if closed else \
+        "/Subtype /PolyLine /IT /PolyLineDimension /MeasurementTypes 130"
+    return (f"<< /Type /Annot {kind} /Rect [ 1 2 3 4 ] /Subj ({subject}) /Contents (Label\\r{text}) /Label (Label) "
+            f"/Vertices [ {' '.join(f'{x} {y}' for x, y in pts)} ] /Measure << /Subtype /RL /R (scale) "
+            f"/X [ << /U (m) /C {500 * 0.0254 / 72:.7f} >> ] /D [ << /U (m) /C 1 >> ] /A [ << /U (sq m) /C 1 >> ] >> ")
+
+
+class JobCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.dir = Path(self.tmp.name)
+        self.job, self.sheet = self.dir / "job", self.draw_sheet("sheet.pdf")
+
+    def draw_sheet(self, name, lines=(RUN, OTHER), title="SYNTHETIC SHEET", scan=False):
+        path = self.dir / name
+        with fitz.open() as doc:
+            page = doc.new_page(width=1000, height=700)
+            for (x0, y0), (x1, y1) in lines:
+                page.draw_line((x0, 700 - y0), (x1, 700 - y1))  # y counted down here, up in the plan
+            page.insert_text((100, 90), title)
+            if scan:
+                picture = page.get_pixmap(dpi=72)
+                doc.delete_page(0)
+                doc.new_page(width=1000, height=700).insert_image(fitz.Rect(0, 0, 1000, 700), pixmap=picture)
+            doc.save(path)
+        return path
+
+    def run_it(self, *words, code=0):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            got = takeoff.main([words[0], str(self.job), *map(str, words[1:])])
+        self.assertEqual(got, code, out.getvalue())
+        return out.getvalue()
+
+    def plan(self, *rows, **changes):
+        path = self.dir / f"plan{len(list(self.dir.glob('plan*.json')))}.json"
+        path.write_text(json.dumps({"schema_version": 1, "views": [VIEW], "rows": list(rows), **changes}), encoding="utf-8")
+        return path
+
+    def files(self, pattern):
+        return sorted(path.name for path in self.job.glob(pattern))
+
+    def register(self):
+        return json.loads(takeoff.latest(self.job, "register").read_text(encoding="utf-8"))
+
+    def statuses(self):
+        return {row["plan_id"]: row["events"][-1]["to"] for row in self.register()["markups"]}
+
+    def proposed(self, *rows, code=0):
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("candidates", "--plan", self.plan(*(rows or [asked()])), code=code)
+        self.run_it("propose", "--by", "agent")
+
+    def saved(self, *marks, source=None):
+        """A copy in which a person drew: (subject, points, text, closed) each."""
+        path = self.dir / f"saved{len(list(self.dir.glob('saved*.pdf')))}.pdf"
+        with fitz.open(source or self.sheet) as doc:
+            names = []
+            for number, mark in enumerate(marks, 1):
+                xref = doc.get_new_xref()
+                doc.update_object(xref, annotation(*mark) + f"/NM (NATIVE{number}) >>")
+                names.append(f"{xref} 0 R")
+            doc.xref_set_key(doc[0].xref, "Annots", f"[ {' '.join(names)} ]")
+            doc.save(path)
+        return path
+
+    def measured(self, *rows, marks=None, code=0):
+        self.proposed(*rows)
+        self.run_it("dry-run")
+        file = self.saved(*(marks or [("DUCT | S-1 | synthetic", RUN, "50.00 m")]))
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=code)
+        return file
+
+
+class WholeWayTests(JobCase):
+    def test_from_the_drawing_to_a_total(self):
+        file = self.measured(asked(), area(), marks=[("DUCT | S-1 | synthetic", RUN, "50.00 m"),
+                                                    ("RESTO | R-1 | synthetic", SQUARE, "625.00 sq m", True)])
+        self.assertEqual(self.statuses(), {"S-1": "MEASURED", "R-1": "MEASURED"})
+        self.assertIn("nobody has looked", self.run_it("exceptions", code=1))
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        text = self.run_it("report", code=1)
+        self.assertIn("None. One open point blocks every total", text)
+        self.run_it("look", "--plan-id", "R-1", "--by", "agent")
+        text = self.run_it("report")
+        self.assertIn("| 33.01 | 50 m | S-1 |", text)
+        self.assertIn("| 02.01 | 625 m2 | R-1 |", text)
+        self.assertEqual(text.count("evidence complete"), 2)
+        export = json.loads(takeoff.latest(self.job, "export").read_text(encoding="utf-8"))
+        self.assertEqual(verify_export(export)["result"], "INTACT")
+        self.assertEqual([item["quantity"] for item in export["parts"]["totals"]], [625, 50])
+        # Reading the same file again changes nothing.
+        before = self.files("register-*")
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
+        self.run_it("candidates")
+        self.assertIn("left alone", self.run_it("propose", "--by", "agent"))
+        self.assertEqual(self.files("register-*"), before)
+
+    def test_no_step_changes_an_older_file(self):
+        self.proposed()
+        old = {path.name: path.read_bytes() for path in self.job.iterdir()}
+        self.run_it("dry-run", "--simulate")
+        self.run_it("report", code=1)
+        for name, content in old.items():
+            self.assertEqual((self.job / name).read_bytes(), content, name)
+        self.assertEqual(takeoff.sha256(self.sheet), takeoff.sha256(self.job / "drawing-1.pdf"))
+
+    def test_without_the_program_everything_stays_proposed(self):
+        self.proposed()
+        text = self.run_it("dry-run", "--simulate")
+        self.assertIn("simulated 50.00 m", text)
+        self.assertIn("Nothing was drawn", text)
+        self.assertEqual(self.statuses(), {"S-1": "AI_PROPOSED"})
+        simulated = takeoff.latest(self.job, "simulated", ".pdf")
+        text = self.run_it("readback", "--saved", simulated, "--by", "agent", "--host-version", "21.10", code=1)
+        self.assertIn("simulated number moves no status", text)
+        self.assertEqual(self.statuses(), {"S-1": "AI_PROPOSED"})
+        text = self.run_it("report", code=1)
+        self.assertIn("| PROPOSED | 50.00 m, computed from the drawing | UNVERIFIED |", text)
+        self.assertNotIn("MEASURED |", text)
+
+    def test_example_of_the_readme(self):
+        """The marked example was saved by the real program, but nobody wrote its version down."""
+        self.sheet = ROOT / "examples/synthetic_sheet.pdf"
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        text = self.run_it("candidates", "--plan", ROOT / "examples/takeoff_plan_synthetic.json", code=1)
+        for words in ("S-M1: 73.40 m", "S-M2: 66.00 m", "R-S-M2: 125.48 m2", "Sample A: 14.00 m", "BY_HAND   VAULTS: no number",
+                      "CHECK: independent evidence says 75.0 m"):
+            self.assertIn(words, text)
+        self.run_it("propose", "--by", "agent")
+        self.run_it("dry-run")
+        marked = ROOT / "examples/synthetic_sheet_marked.pdf"
+        text = self.run_it("readback", "--saved", marked, "--by", "agent", code=1)
+        self.assertIn("exact version of the program", text)
+        self.assertEqual(set(self.statuses().values()), {"AI_PROPOSED"})
+        self.assertEqual(self.run_it("report", code=1).count("| UNVERIFIED |"), 5)
+        self.run_it("readback", "--saved", marked, "--by", "agent", "--host-version", VERSION, code=1)
+        self.assertIn("a person decides", self.run_it("look", "--plan-id", "S-M1", "--by", "agent", code=1))
+        self.run_it("look", "--plan-id", "S-M2", "--by", "agent")
+        self.assertIn("DO NOT SUM", self.run_it("look", "--plan-id", "Sample A", "--by", "agent", code=1))
+        self.assertEqual(self.statuses(), {"S-M1": "MEASURED", "S-M2": "QA_CHECKED", "R-S-M2": "MEASURED", "Sample A": "MEASURED"})
+        text = self.run_it("report", code=1)
+        self.assertRegex(text, r"\| S-M1 \|.*\| MEASURED \| none, see the open points \| UNVERIFIED \|")
+        self.assertRegex(text, r"\| S-M2 \|.*\| QA_CHECKED \| 66.00 m, measured \| evidence complete \|")
+        self.assertRegex(text, r"\| Sample A \|.*\| a check, not a quantity \| UNVERIFIED \|")
+        self.assertRegex(text, r"\| VAULTS \|.*\| NOT PROPOSED \| none \| UNVERIFIED \|")
+
+
+class ByHandTests(JobCase):
+    def test_scan_goes_by_hand(self):
+        self.sheet = self.draw_sheet("scan.pdf", scan=True)
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        text = self.run_it("candidates", "--plan", self.plan(asked(), asked("S-2", near=None)), code=1)
+        self.assertRegex(text, "REFUSED +S-1: no number\n.*scan")
+        self.assertRegex(text, "BY_HAND +S-2: no number")
+        self.run_it("propose", "--by", "agent", code=2)
+        file = self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m"))
+        self.run_it("adopt", "--saved", file, "--by", "agent")
+        self.assertEqual(self.statuses(), {"S-1": "AI_PROPOSED", "S-2": "AI_PROPOSED"})
+        self.assertEqual({row["created_by"] for row in self.register()["markups"]}, {"GUI"})
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
+        self.assertEqual([row["computed_quantity"] for row in self.register()["markups"]], [50, 50])
+
+    def test_adopt_takes_only_what_the_plan_asks_for(self):
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("candidates", "--plan", self.plan(asked(near=None), asked("S-2", near=None), asked("S-3", near=None)), code=1)
+        file = self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", SQUARE, "625.00 sq m", True),
+                          ("DUCT | S-3 | synthetic", RUN, "50.00 m"), ("DUCT | S-3 | synthetic", OTHER, "50.00 m"),
+                          ("DUCT | S-9 | synthetic", OTHER, "50.00 m"))
+        text = self.run_it("adopt", "--saved", file, "--by", "agent", code=1)
+        self.assertIn("S-2: the plan asks for Length, the file has Area", text)
+        self.assertIn("S-3: 2 measurements in the file have this subject", text)
+        self.assertEqual(self.statuses(), {"S-1": "AI_PROPOSED"})
+        self.run_it("adopt", "--saved", self.sheet, "--by", "agent", code=2)
+
+
+class NotQuietlyTests(JobCase):
+    """A report must not look finished while something is open."""
+
+    def test_row_of_the_plan_that_is_missing_blocks_the_total(self):
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("candidates", "--plan", self.plan(asked(), asked("V-1", "VAULT", measurement_type="Count", near=None)), code=1)
+        self.run_it("propose", "--by", "agent")
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m")), "--by", "agent",
+                    "--host-version", VERSION)
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        text = self.run_it("report", code=1)
+        self.assertRegex(text, r"\| V-1 \|.*\| NOT PROPOSED \| none \| UNVERIFIED \|")
+        self.assertIn("None. One open point blocks every total", text)
+        self.assertIn("No export was written", text)
+        self.assertEqual(self.files("export-*"), [])
+
+    def test_measurement_that_nobody_planned_blocks_the_total(self):
+        self.measured(marks=[("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-9 | synthetic", OTHER, "50.00 m")], code=1)
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        text = self.run_it("report", code=1)
+        self.assertIn("in no plan: DUCT \\| S-9", text)
+        self.assertNotIn("| 33.01 |", text)
+
+    def test_plan_that_changed_makes_the_candidates_old(self):
+        self.proposed()
+        shutil.copy(self.plan(asked(), asked("S-2", near=OTHER)), self.job / "plan-2.json")
+        self.assertIn("run candidates again", self.run_it("propose", "--by", "agent", code=2))
+        text = self.run_it("exceptions", code=1)
+        self.assertIn("the plan was changed", text)
+        self.assertIn("S-2: nobody has looked for it", text)
+
+    def test_markup_changed_after_it_was_measured(self):
+        right = self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        shorter = self.saved(("DUCT | S-1 | synthetic", [RUN[0], [370, 200]], "47.63 m"))
+        for file, number in ((shorter, "47.63 m"), (self.saved(("DUCT | S-9 | synthetic", RUN, "50.00 m")), "no number")):
+            text = self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=1)
+            self.assertRegex(text, f"QA_CHECKED +S-1: read back {number}")
+            text = self.run_it("report", code=1)
+            self.assertIn("it is QA_CHECKED with 50.00 m, but the file that was read last says something else", text)
+            self.assertRegex(text, r"\| QA_CHECKED \| none, see the open points \| UNVERIFIED \|")
+            self.assertNotIn("| 33.01 |", text)
+        self.run_it("readback", "--saved", right, "--by", "agent", "--host-version", VERSION)
+        self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
+
+    def test_decision_of_a_person_is_shown_as_one_to_confirm(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        register = self.register()
+        at = register["markups"][0]["events"][-1]["at"]
+        review = {"reviewer": "Fictional Estimator", "decision_ref": "SYN-1", "decided_on": at[:10]}
+        register["markups"][0] = add_event(register["markups"][0], "ESTIMATOR_REVIEWED", "agent", at, review=review)
+        number = len(self.files("register-*")) + 1
+        (self.job / f"register-{number}.json").write_text(json.dumps(register), encoding="utf-8")
+        text = self.run_it("report", code=1)
+        self.assertRegex(text, r"\| HUMAN REVIEW, reviewed \| 50.00 m, measured \|")
+        self.assertIn("confirm it with that person", text)
+        self.assertIn("| 33.01 | 50 m | S-1 |", text)
+
+    def test_new_revision_ends_the_old_quantities(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
+        moved = [[100, 200], [241.7323, 200]]  # 50 mm: 25 m
+        sheet = self.draw_sheet("b.pdf", lines=(moved, OTHER))
+        self.assertRegex(self.run_it("revise", "--pdf", sheet, "--revision", "B", code=1), "STALE +S-1")
+        text = self.run_it("report", code=1)
+        self.assertIn("S-1 was in the register of revision A", text)
+        self.assertNotIn("| 33.01 |", text)
+        self.assertNotIn("50.00 m", text)
+        self.run_it("propose", "--by", "agent", code=2)
+        self.assertRegex(self.run_it("candidates", code=1), "REFUSED +S-1")
+        self.run_it("candidates", "--plan", self.plan(asked("S-2", near=OTHER)))
+        self.run_it("propose", "--by", "agent")
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", self.saved(("DUCT | S-2 | synthetic", OTHER, "50.00 m"), source=sheet), "--by", "agent",
+                    "--host-version", VERSION)
+        self.run_it("look", "--plan-id", "S-2", "--by", "agent")
+        self.assertIn("S-1 was in the register of revision A", self.run_it("report", code=1))
+        self.assertIn("| 33.01 | 50 m | S-2 |", self.run_it("report", "--dropped", "S-1"))
+
+
+class SentBackTests(JobCase):
+    def test_another_line_after_a_row_was_sent_back(self):
+        self.measured()
+        self.run_it("send-back", "--plan-id", "S-1", "--by", "agent", "--reason", "this is the kerb", code=1)
+        self.assertIn("SENT BACK", self.run_it("report", code=1))
+        self.assertIn("same line again", self.run_it("propose", "--by", "agent", code=1))
+        self.assertEqual(self.statuses(), {"S-1": "REJECTED-REWORK"})
+        self.run_it("candidates", "--plan", self.plan(asked(near=OTHER)))
+        self.run_it("propose", "--by", "agent")
+        row = self.register()["markups"][0]
+        self.assertEqual([event["to"] for event in row["events"]], ["AI_PROPOSED", "MEASURED", "REJECTED-REWORK", "AI_PROPOSED"])
+        self.assertEqual(row["geometry"]["points"][0], [100, 260])
+        self.assertNotIn("computed_quantity", row)
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", self.saved(("DUCT | S-1 | synthetic", OTHER, "50.00 m")), "--by", "agent",
+                    "--host-version", VERSION)
+        self.assertEqual(self.statuses(), {"S-1": "MEASURED"})
+
+    def test_changed_plan_does_not_exchange_a_proposal_quietly(self):
+        self.proposed()
+        self.run_it("candidates", "--plan", self.plan(asked(near=OTHER)))
+        before = self.files("register-*")
+        self.assertIn("nothing was written", self.run_it("propose", "--by", "agent", code=2))
+        self.assertEqual(self.files("register-*"), before)
+
+
+class BrokenAndEditedTests(JobCase):
+    def test_run_broken_between_register_and_lineage(self):
+        self.proposed()
+        takeoff.latest(self.job, "lineage").unlink()  # the register was written, the run ended there
+        self.assertIn("proposed before", self.run_it("propose", "--by", "agent"))
+        self.assertEqual((self.files("register-*"), len(self.files("lineage-*"))), (["register-1.json"], 2))
+        self.assertEqual(len(self.register()["markups"]), 1)
+
+    def test_run_broken_at_any_new_file_can_be_repeated(self):
+        self.proposed()
+        self.run_it("dry-run")
+        file, real = self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m")), takeoff.write_new
+        for broken_at in ("readback", "register", "lineage"):
+            def broken(path, text):
+                if Path(path).name.startswith(broken_at):
+                    raise OSError("the disk is full")
+                real(path, text)
+            with self.subTest(broken_at=broken_at), mock.patch.object(takeoff, "write_new", broken):
+                self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=2)
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
+
+    def test_changed_files_are_refused(self):
+        self.measured()
+        for name in ("drawing-1.pdf", "register-1.json"):
+            content = (self.job / name).read_bytes()
+            (self.job / name).write_bytes(content + b"\n")
+            with self.subTest(name=name):
+                self.run_it("report", code=2)
+            (self.job / name).write_bytes(content)
+        register = self.register()
+        register["markups"][0]["events"].pop()
+        (self.job / "register-3.json").write_text(json.dumps(register), encoding="utf-8")
+        self.assertIn("does not follow", self.run_it("report", code=2))
+        (self.job / "register-3.json").unlink()
+        path = takeoff.latest(self.job, "candidates")
+        path.write_text(path.read_text(encoding="utf-8").replace("383.4646", "390"), encoding="utf-8")
+        self.assertIn("edited", self.run_it("propose", "--by", "agent", code=2))
+
+    def test_look_needs_the_picture_of_this_markup(self):
+        self.proposed()
+        self.assertIn("only a MEASURED row", self.run_it("look", "--plan-id", "S-1", "--by", "agent", code=2))
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m")), "--by", "agent",
+                    "--host-version", VERSION)
+        picture = self.job / self.files("saved-*.png")[0]
+        content = picture.read_bytes()
+        picture.write_bytes(content[:-1])
+        self.assertIn("gone or was changed", self.run_it("look", "--plan-id", "S-1", "--by", "agent", code=2))
+        picture.write_bytes(content)
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+
+    def test_folder_and_plan_are_checked_first(self):
+        self.assertIn("no job folder", self.run_it("report", code=2))
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.assertIn("not empty", self.run_it("start", "--pdf", self.sheet, "--revision", "A", code=2))
+        self.assertIn("--plan", self.run_it("candidates", code=2))
+        wrong = {
+            "each one once": [asked(), asked()], "with the same plan_id": [asked(subject="DUCT | S-2 | x")],
+            "true or false": [asked(do_not_sum="no")], "for a length only": [area(points=None, near=RUN)],
+            "not together": [asked(points=RUN)], "measurement_type": [asked(measurement_type="Depth")],
+            "counted from zero": [asked(page_index=-1)], "may have": [asked(cutout=5)], "at least one row": [],
+            "a list of x, y": [asked(near=None, points=[[1, "2"]])], "added later": [asked(subject="DUCT | S-1 | OP-0123456789AB")]}
+        for words, rows in wrong.items():
+            with self.subTest(words=words):
+                self.assertIn(words, self.run_it("candidates", "--plan", self.plan(*rows), code=2))
+        self.assertEqual(self.files("plan-*"), [])
+        self.assertIn("has no page_index 7", self.run_it("candidates", "--plan", self.plan(asked(page_index=7)), code=1))
+
+    def test_line_without_a_usable_scale_is_not_proposed(self):
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        untested = {key: value for key, value in VIEW.items() if key != "verified"}
+        for number, views in enumerate(([untested], [dict(VIEW, box=[50, 220, 950, 650])], None)):
+            changes = {"views": views} if views else {}
+            path = self.plan(asked(), area(), **changes)
+            if not views:
+                path.write_text(json.dumps({"schema_version": 1, "rows": [asked(), area()]}), encoding="utf-8")
+            with self.subTest(number=number):
+                text = self.run_it("candidates", "--plan", path, code=1)
+                self.assertRegex(text, "NO_SCALE +S-1: no number")
+                self.assertRegex(text, "NO_SCALE +R-1: no number")
+                self.run_it("propose", "--by", "agent", code=2)
+
+    def test_report_and_export_hold_no_path_of_this_computer(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "Somebody Fictional")
+        self.run_it("report")
+        for path in (takeoff.latest(self.job, "report", ".md"), takeoff.latest(self.job, "export")):
+            text = path.read_text(encoding="utf-8")
+            for word in (self.dir.name, "Users", ":\\", "Somebody"):
+                self.assertNotIn(word, text)
+
+
+if __name__ == "__main__":
+    unittest.main()

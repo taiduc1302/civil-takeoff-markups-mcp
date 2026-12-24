@@ -29,8 +29,8 @@ import re
 import sys
 from pathlib import Path
 
-from markup_register import (add_event, check, contradiction, drawn_quantity, fingerprint, part, points, proposal_key,
-                             status_of, validate)
+from markup_register import (WITH_QUANTITY, add_event, check, contradiction, drawn_quantity, fingerprint, part, points,
+                             proposal_key, scale_problems, status_of, validate)
 from quantity_export import build_export, total_quantities, verify_export
 from reconcile_quantity_preview import TYPES, good_text
 from register_proposals import add_proposals, as_text, now, plan_name, same_shape, write_new
@@ -50,6 +50,7 @@ WORDS = {None: "NOT PROPOSED", "AI_PROPOSED": "PROPOSED", "MEASURED": "MEASURED"
          "ESTIMATOR_REVIEWED": "HUMAN REVIEW, reviewed", "APPROVED": "HUMAN REVIEW, approved",
          "REJECTED-REWORK": "SENT BACK"}
 AROUND = 60  # points of the sheet shown around a line in a picture
+NOTE, CONFIRM = "note: ", "confirm: "  # neither blocks a total: a remark, and a decision that the file ascribes to a person
 
 
 # ---- the folder ----
@@ -253,11 +254,11 @@ def candidate(asked, report, revision, views):
     row = add_event(dict(row, events=[]), "AI_PROPOSED", "check", now())  # refuses a row that the register would refuse
     del row["events"]
     found.update(state="FOUND", proposal=row, quantity=drawn_quantity(row))
-    return dict(found, reasons=contradiction(dict(row, computed_quantity=found["quantity"])))
+    return dict(found, reasons=contradiction(dict(row, computed_quantity=round(found["quantity"], 2))))
 
 
-def picture(pdf, page_index, spots, out, closed=False, draw=True):
-    """The part of the sheet around these points as a new PNG. With draw the shape is painted on it, in memory only."""
+def picture(pdf, page_index, spots, out, closed=False, width=3):
+    """The part of the sheet around these points as a new PNG. The shape is painted on it in red, in memory only."""
     import fitz
     from verify_source_register import page_boxes
     with fitz.open(pdf) as doc:
@@ -266,12 +267,11 @@ def picture(pdf, page_index, spots, out, closed=False, draw=True):
         left, top, turned = max(media[0], crop[0]), min(media[3], crop[3]), page.rotation
         page.set_rotation(0)
         path = [fitz.Point(x - left, top - y) for x, y in spots]
-        if draw:
-            ink = (page.add_polygon_annot if closed else page.add_polyline_annot)(path)
-            ink.set_colors(stroke=(1, 0, 0))
-            ink.set_border(width=3)
-            ink.set_opacity(0.5)  # the line below has to stay visible
-            ink.update()
+        ink = (page.add_polygon_annot if closed else page.add_polyline_annot)(path)
+        ink.set_colors(stroke=(1, 0, 0))
+        ink.set_border(width=width)
+        ink.set_opacity(0.5 if width > 1 else 1)  # the line below has to stay visible
+        ink.update()
         xs, ys = [p.x for p in path], [p.y for p in path]
         box = fitz.Rect(min(xs) - AROUND, min(ys) - AROUND, max(xs) + AROUND, max(ys) + AROUND) & page.rect
         zoom = min(3, 1800 / max(box.width, box.height))
@@ -432,6 +432,18 @@ def dry_run(args):
                     "the rows stay PROPOSED. Next: takeoff.py readback JOB --saved FILE --by NAME --host-version VERSION"], False
 
 
+def measured_before(op, row, why):
+    """The reason, or None if this row has been measured already and the file still says the same."""
+    if row is None or status_of(row) not in WITH_QUANTITY:
+        return why
+    found, said = op["native_readback"] or {}, "; ".join(op["problems"])
+    if op["state"] == "RECONCILED" and (found["native_markup_id"], found["quantity"], found["points"]) == \
+            (row["markup_id"], row.get("computed_quantity"), part(row, "geometry").get("points")):
+        return None
+    return (f"it is {status_of(row)} with {amount(row.get('computed_quantity'), row['unit'])}, but the file that was read "
+            f"last says something else: {said or 'another markup, number or path'}. Send the row back, or read the right file")
+
+
 def readback(args):
     job = Job(args.job)
     path = latest(job.folder, "bridge")
@@ -450,14 +462,18 @@ def readback(args):
             page = next(item["page_index"] for item in plan["operations"] if item["operation_id"] == op["operation_id"])
             name = picture_name(job.folder, "saved", int(out.stem.split("-")[1]), index, op["plan_id"])
             pictures.append({"plan_id": op["plan_id"], "markup_id": found["native_markup_id"],
-                             **picture(args.saved, page, found["points"], name, draw=False)})
+                             **picture(args.saved, page, found["points"], name, op["unit"] == "m2", width=1)})
+    before, after = ({plan_name(row): row for row in rows} for rows in (job.rows(), register["markups"]))
+    still_open = [item for item in ({**item, "why": measured_before(op, before.get(plan_name(op)), item["why"])}
+                                    for op in receipt["operations"] for item in still_open
+                                    if item["markup_id"] == op["markup_id"]) if item["why"]]
     write_new(out, as_text({"schema_version": 1, "source_sha256": receipt["source_sha256"], "receipt": receipt,
                             "measured": measured, "open": still_open, "pictures": pictures}))
     job.keep(register)
     why, lines = {item["markup_id"]: item["why"] for item in still_open}, []
     for op in receipt["operations"]:
-        number = (op["native_readback"] or {}).get("quantity")
-        lines.append(f"{'PROPOSED' if op['markup_id'] in why else 'MEASURED':<9} {op['plan_id']}: read back "
+        number, row = (op["native_readback"] or {}).get("quantity"), after.get(plan_name(op))
+        lines.append(f"{WORDS[status_of(row)] if row else 'GONE':<9} {op['plan_id']}: read back "
                      f"{amount(number, op['unit'])}, computed {amount(op['expected_quantity'], op['unit'])}")
         lines += [f"          not taken: {why[op['markup_id']]}"] if op["markup_id"] in why else []
     extra = receipt["measurements_not_in_the_plan"]
@@ -507,18 +523,20 @@ def adopt(args):
         wanted.append(row)
     if not wanted:
         raise ValueError("no measurement to take over" + "".join(f"; {line}" for line in lines))
-    more, still = take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB, then readback with the same file")
-    return lines + more, bool(lines) or still
+    more, same_again = take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB, then readback with the same file")
+    return lines + more, bool(lines) or same_again
 
 
 def look(args):
     """Somebody looked at the picture of the saved markup and found it on the intended feature."""
     job = Job(args.job)
-    row, made = job.row(args.plan_id), job.record_of("readback")
+    row = job.row(args.plan_id)
     if status_of(row) != "MEASURED":
         raise ValueError(f"{args.plan_id} is {WORDS[status_of(row)]}; only a MEASURED row can be checked")
-    shown = [item for item in (made or {}).get("pictures", []) if item["markup_id"] == row["markup_id"]]
-    if not shown or made["receipt"]["saved_pdf_sha256"] != row["native_readback"]["saved_pdf_sha256"]:
+    shown = [item for _, path in reversed(numbered(job.folder, "readback")) for made in [load_json(path)]
+             if made["receipt"]["saved_pdf_sha256"] == row["native_readback"]["saved_pdf_sha256"]
+             for item in made["pictures"] if item["markup_id"] == row["markup_id"]]
+    if not shown:
         raise ValueError(f"there is no picture of {args.plan_id} from the file that its number comes from; run readback")
     file = job.folder / shown[0]["file"]
     if not file.is_file() or sha256(file) != shown[0]["sha256"]:
@@ -530,18 +548,18 @@ def look(args):
         if part(row, "independent_evidence") and part(row, "independent_evidence") != given:
             raise ValueError("the row has other independent evidence already; it is not exchanged here. Send the row back")
         row["independent_evidence"] = given
-    lines, still = [f"QA_CHECKED  {args.plan_id}: {amount(row['computed_quantity'], row['unit'])}. This is not a person's review"], False
+    lines, unmoved = [f"QA_CHECKED  {args.plan_id}: {amount(row['computed_quantity'], row['unit'])}. This is not a person's review"], False
     try:
         row = add_event(row, "QA_CHECKED", args.by, now())
     except ValueError as exc:
-        lines, still = [f"MEASURED  {args.plan_id}: the look is recorded, the status does not move. {exc}"], True
+        lines, unmoved = [f"MEASURED  {args.plan_id}: the look is recorded, the status does not move. {exc}"], True
     register = copy.deepcopy(job.register)
     register["markups"][[item["markup_id"] for item in job.rows()].index(row["markup_id"])] = row
     errors = validate(register)[0]
     if errors:
         raise ValueError("; ".join(errors))
     job.keep(register)
-    return lines + [f"looked at: {file.name}"], still
+    return lines + [f"looked at: {file.name}"], unmoved
 
 
 def send_back(args):
@@ -583,8 +601,9 @@ def overview(job, dropped=()):
     if made and path and made["plan"] != {"file": path.name, "sha256": sha256(path)}:
         problems.append((None, "the plan was changed after the candidates were read; run candidates again"))
     looked = {plan_name(row): row for row in (made or {}).get("rows", [])}
-    unread = {item["markup_id"]: item["why"] for item in (read or {}).get("open", [])}
-    numbers = {op["markup_id"]: op["native_readback"] for op in (read or {"receipt": {"operations": []}})["receipt"]["operations"]}
+    why = {item["markup_id"]: item["why"] for item in (read or {}).get("open", [])}
+    unread = {plan_name(op): (why[op["markup_id"]], (op["native_readback"] or {}).get("quantity"))
+              for op in (read or {"receipt": {"operations": []}})["receipt"]["operations"] if op["markup_id"] in why}
     report = check(job.register) if job.register else {"rows": []}
     here = {plan_name(row): (row, seen) for row, seen in zip(job.rows(), report["rows"])}
     rows = []
@@ -598,48 +617,55 @@ def overview(job, dropped=()):
     asked_for = {plan_name(asked) for asked in plan["rows"]}
     for name, (row, seen) in here.items():
         status, unit = status_of(row), row["unit"]
-        if seen["measured_quantity"] is not None:
+        contradicted = status in WITH_QUANTITY and name in unread
+        if contradicted:
+            problems.append((row["plan_id"], unread[name][0]))
+        if seen["measured_quantity"] is not None and not contradicted:
             number = f"{amount(seen['measured_quantity'], unit)}, measured"
-        elif status == "AI_PROPOSED" and part(row, "scale"):
+        elif status == "AI_PROPOSED" and row["measurement_type"] in ("Length", "Area") and not scale_problems(row):
             number = f"{amount(drawn_quantity(row), unit)}, computed from the drawing"
             problems.append((row["plan_id"], "not measured yet"))
-            if row["markup_id"] in unread:
-                saved = (numbers.get(row["markup_id"]) or {}).get("quantity")
-                problems.append((row["plan_id"], f"read back {amount(saved, unit)}, not taken: {unread[row['markup_id']]}"))
-        elif row["do_not_sum"] and status == "MEASURED":
+            if name in unread:
+                problems.append((row["plan_id"], f"read back {amount(unread[name][1], unit)}, not taken: {unread[name][0]}"))
+        elif row["do_not_sum"] and status == "MEASURED" and not contradicted:
             number = "a check, not a quantity"
         else:
             number = "none, see the open points"
         rows.append({"plan_id": row["plan_id"], "what": row["subject"], "status": status, "number": number,
-                     "verified": status in ("QA_CHECKED", "ESTIMATOR_REVIEWED", "APPROVED") and seen["measured_quantity"] is not None})
+                     "verified": status in WITH_QUANTITY[1:] and seen["measured_quantity"] is not None and not contradicted})
         if name not in asked_for:
             problems.append((row["plan_id"], "it is in the register but not in the takeoff plan"))
         if status == "MEASURED" and not row["do_not_sum"] and not part(row, "location_check"):
             problems.append((row["plan_id"], "nobody has looked at the picture of the saved markup yet"))
     if job.register:
         totals = total_quantities(job.register, job.source, earlier(job.lineage, job.registers), dropped)
-        for text in totals["open"] + totals["open_in_excluded"] + totals["unconfirmed_decisions"]:
-            index = re.match(r"markups\[(\d+)\]: ", text)
+        for text in totals["open"] + totals["open_in_excluded"] + [CONFIRM + text for text in totals["unconfirmed_decisions"]]:
+            index = re.match(r"(?:confirm: )?markups\[(\d+)\]: ", text)
             row = job.rows()[int(index[1])] if index else None
             if not (row and status_of(row) == "AI_PROPOSED" and text.endswith("is not QA_CHECKED")):
-                problems.append((row and row["plan_id"], text[index.end():] if index else text))
-        problems += [(None, f"note: {text}") for text in totals["notes"]]
+                problems.append((row and row["plan_id"], (CONFIRM if text.startswith(CONFIRM) else "") + text[index.end():]
+                                 if index else text))
+        problems += [(None, NOTE + text) for text in totals["notes"]]
     else:
         problems += [(None, f"{row['plan_id']} was in the register of revision {name}; nothing is proposed on revision "
                       f"{job.source['revision']} yet") for name, register in earlier(job.lineage, job.registers)
                      for row in (register or {}).get("markups", [])]
     problems += [(None, f"measured in the saved file, but in no plan: {item['subject']}")
                  for item in (read or {"receipt": {"measurements_not_in_the_plan": []}})["receipt"]["measurements_not_in_the_plan"]]
-    problems += [(None, text) for text in job.missing] + [(None, f"note: {text}") for text in lineage_notes(job.lineage)]
+    problems += [(None, text) for text in job.missing] + [(None, NOTE + text) for text in lineage_notes(job.lineage)]
     order = {plan_name(asked): number for number, asked in enumerate(plan["rows"])}
     rows.sort(key=lambda row: order.get(plan_name(row), len(order)))
     return rows, list(dict.fromkeys(problems)), totals
 
 
+def still(problems, *aside):
+    return any(not text.startswith(aside) for _, text in problems)
+
+
 def exceptions(args):
     job = Job(args.job)
     problems = overview(job, args.dropped)[1]
-    return [f"{name or 'job'}: {text}" for name, text in problems] or ["nothing is open"], bool(problems)
+    return [f"{name or 'job'}: {text}" for name, text in problems] or ["nothing is open"], still(problems, NOTE)
 
 
 def cell(text):
@@ -648,8 +674,8 @@ def cell(text):
 
 def report_text(job, dropped=()):
     rows, problems, totals = overview(job, dropped)
-    done = totals is not None and totals["result"] == "TOTALS" and not any(name for name, _ in problems if name)
-    lines = ["# Takeoff report", "", "**NOT APPROVED / NOT FOR BID.** Made by `tools/takeoff.py` from the files of the job.", "",
+    done = totals is not None and totals["result"] == "TOTALS" and not still(problems, NOTE, CONFIRM)
+    lines = ["# Takeoff report", "", f"**NOT APPROVED / NOT FOR BID.** Made by `tools/takeoff.py` on {now()} from the files of the job.", "",
              f"- Drawing: revision {cell(job.source['revision'])}, SHA-256 `{job.source['sha256']}`",
              f"- Register: SHA-256 `{job.source['register_sha256']}`" if job.register else "- Register: none yet", "",
              "| Plan row | Description | Status | Quantity | |", "|---|---|---|---|---|"]
@@ -661,7 +687,7 @@ def report_text(job, dropped=()):
         lines += [f"| {cell(item['bid_item_id'])} | {item['quantity']} {item['unit']} | {cell(', '.join(item['plan_ids']))} |"
                   for item in totals["totals"]]
     else:
-        lines.append("None. One open row blocks every total, so that no part of a sum is taken for the whole.")
+        lines.append("None. One open point blocks every total, so that no part of a sum is taken for the whole.")
     lines += ["", "## Open points", ""]
     lines += [f"- {cell(name) if name else 'job'}: {cell(text)}" for name, text in problems] or ["Nothing."]
     lines += ["", "## How to read this", "",
@@ -670,14 +696,16 @@ def report_text(job, dropped=()):
               "- QA_CHECKED: somebody looked at the picture, and other evidence agrees. An agent can do that; it is no review.",
               "- HUMAN REVIEW: the file says that a person decided. Nothing here can prove it; ask that person.",
               "- UNVERIFIED: do not use the number.", ""]
-    return "\n".join(lines), done, bool(problems)
+    return "\n".join(lines), done, still(problems, NOTE), totals
 
 
 def report(args):
     job = Job(args.job)
-    text, done, still = report_text(job, args.dropped)
+    text, done, still_open, totals = report_text(job, args.dropped)
     job.keep()
-    if job.register:
+    if totals and totals["result"] == "TOTALS" and not done:
+        text += "\nNo export was written: the register alone would give totals, but the open points above belong to it.\n"
+    elif job.register:
         export = build_export(job.register, job.source["register_sha256"], job.lineage, job.registers, args.dropped)
         result = verify_export(export)
         if result["result"] == "CHANGED":
@@ -688,7 +716,7 @@ def report(args):
                 f"Check it with `python tools/quantity_export.py verify {path.name}`.\n"
     out = next_file(job.folder, "report", ".md")
     write_new(out, text)
-    return [text, f"written to {out.name}"], still or not done
+    return [text, f"written to {out.name}"], still_open or not done
 
 
 def parser():
