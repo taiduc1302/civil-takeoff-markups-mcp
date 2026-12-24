@@ -510,7 +510,13 @@ def sent_back(row):
 def lies_on(row, then):
     """Is the geometry of the row the one of then, however it was drawn?"""
     pts, kind = points(part(row, "geometry")), row["measurement_type"]
-    return bool(pts) and (same_path(pts, then, ONE_SPOT) or kind != "Count" and same_shape(pts, then, kind != "Length", ONE_SPOT))
+    if not pts or not then:
+        return False
+    if same_path(pts, then, ONE_SPOT) or kind == "Count":
+        return same_path(pts, then, ONE_SPOT)
+    # A fence around a yard starts at any corner. Both ends of a loop may lie one spot beside where they belong.
+    loop = kind != "Length" or all(math.dist(way[0], way[-1]) <= 2 * ONE_SPOT for way in (pts, then))
+    return same_shape(pts, then, loop, ONE_SPOT)
 
 
 def not_moved(row):
