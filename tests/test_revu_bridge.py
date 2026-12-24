@@ -7,6 +7,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -19,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from bridge_host import HostError, HostTimeout, Refused, capability_tier, count_route  # noqa: E402
 from markup_register import add_event, check, proposal_key  # noqa: E402
-from revu_bridge import (approve, checklist, main, make_plan, preflight, read_back, read_journal, record,  # noqa: E402
-                         write)
+from revu_bridge import (approve, checklist, crosses_itself, main, make_plan, preflight, read_back, read_journal,  # noqa: E402
+                         record, same_shape, write)
 from revu_stand_in import StandIn, main as stand_in_main, make_copy  # noqa: E402
 
 AT = "2026-12-23T20:00:00Z"
@@ -40,6 +41,11 @@ def by_hand(subject, pts, text, closed=False, more="", ratio=500):
 
 
 class BridgeCase(unittest.TestCase):
+    def fresh_copy(self):
+        path = self.dir / "fresh.pdf"
+        shutil.copy(self.source, path)
+        return path
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
@@ -187,6 +193,25 @@ class DocumentTests(BridgeCase):
         for kind, target in (("NO_COPY", "none.pdf"), ("IS_THE_SOURCE", "sheet.pdf"), ("WRONG_CONTENT", "revised.pdf")):
             with self.subTest(kind=kind):
                 self.refused(kind, make_plan, register, self.source, "A", self.dir / target)
+
+    def test_second_name_of_the_source_is_the_source(self):
+        """A hard link: another name, the same file. What is written into it is written into the source."""
+        link = self.dir / "work.pdf"
+        os.link(self.source, link)
+        self.refused("IS_THE_SOURCE", make_plan, self.register(self.row()), self.source, "A", link)
+
+    def test_copy_that_became_the_source_after_the_approval_is_not_written(self):
+        make_copy(self.source, self.dir / "scaled.pdf", [(0, None, 500), (1, None, 500)])
+        self.source = self.dir / "scaled.pdf"  # a drawing with a scale in it, so that its copy has the same bytes
+        self.copy = self.fresh_copy()
+        register = self.register(self.row())
+        plan = self.plan(register, self.host())
+        approval = approve(plan, "Fictional Estimator", "SYN-1")
+        self.copy.unlink()
+        os.link(self.source, self.copy)
+        before = self.source.read_bytes()
+        self.refused("IS_THE_SOURCE", write, plan, approval, self.host())
+        self.assertEqual(self.source.read_bytes(), before)
 
     def test_source_or_revision_that_is_not_the_one_in_the_register(self):
         register = self.register(self.row())
@@ -483,6 +508,56 @@ class WriteTests(BridgeCase):
         self.refused("FILE_CHANGED", write, plan, approval, self.host())
 
 
+class ShapeTests(unittest.TestCase):
+    """Two shapes on each other, and outlines that cross themselves. The expected answers follow from drawing them."""
+    NOTCH = [[100, 100], [500, 100], [500, 500], [300, 300], [100, 500]]  # a square with a notch from the top
+
+    def test_same_corners_in_another_order_are_another_shape(self):
+        below = [[100, 100], [300, 300], [500, 100], [500, 500], [100, 500]]  # as long and as large, the notch from below
+        zigzag = [[100, 300], [300, 400], [300, 200], [500, 300]]
+        for reach in (0.05, 1):
+            self.assertFalse(same_shape(self.NOTCH, below, True, reach))
+            self.assertFalse(same_shape(zigzag, [zigzag[0], zigzag[2], zigzag[1], zigzag[3]], False, reach))
+
+    def test_same_way_from_any_corner_or_end_with_extra_clicks(self):
+        ring = self.NOTCH
+        clicked = [[100, 100], [250, 100.4], [251, 99.6], [500, 100], [500, 499.5], [400, 400.3], [300, 300], [100, 500], [100, 300]]
+        for start in range(len(ring)):
+            turned = ring[start:] + ring[:start]
+            for other in (turned, turned[::-1]):
+                self.assertTrue(same_shape(ring, other, True, 0.05), other)
+                self.assertTrue(same_shape(clicked, other, True, 1), other)
+                self.assertFalse(same_shape(clicked, other, True, 0.2), other)
+        line = [[100, 300], [300, 400], [300, 200], [500, 300]]
+        self.assertTrue(same_shape(line, line[::-1], False, 0.05))
+        self.assertTrue(same_shape(line, [line[0], [200, 350.5], *line[1:]], False, 1))
+        self.assertFalse(same_shape(line, line[:3], False, 1))
+        self.assertFalse(same_shape(line, [*line, [500, 302]], False, 1))
+        self.assertFalse(same_shape([*line[:2], [200, 350], [300, 400], *line[2:]], line, False, 1))  # goes back and forth
+
+    def test_outline_that_crosses_itself_anywhere(self):
+        crossing = {
+            "between corners": [[0, 0], [100, 100], [100, 0], [0, 100]],
+            "at a corner of both sides": [[100, 100], [200, 200], [400, 400], [400, 0], [200, 200], [100, 300]],
+            "a corner on another side": [[100, 100], [400, 400], [400, 0], [200, 200], [100, 300]],
+            "twice around": [[0, 0], [100, 0], [100, 100], [0, 100], [0, 0], [100, 0], [100, 100], [0, 100]],
+            "a loop within": [[0, 0], [300, 0], [300, 200], [100, 200], [100, 100], [200, 100], [200, 300], [0, 300]]}
+        for name, ring in crossing.items():
+            for turned in (ring, ring[::-1], ring[2:] + ring[:2]):
+                with self.subTest(name=name, turned=turned):
+                    self.assertTrue(crosses_itself(turned))
+        fine = {
+            "notch": self.NOTCH,
+            "cut-out over a bridge": [[0, 0], [300, 0], [300, 300], [0, 300], [0, 0], [100, 100], [100, 200], [200, 200], [200, 100],
+                                      [100, 100]],
+            "two parts that meet in a point": [[0, 0], [100, 0], [100, 100], [200, 100], [200, 200], [100, 200], [100, 100], [0, 100]],
+            "an extra click": [[0, 0], [50, 0], [100, 0], [100, 100], [0, 100]]}
+        for name, ring in fine.items():
+            with self.subTest(name=name):
+                self.assertFalse(crosses_itself(ring))
+                self.assertFalse(crosses_itself(ring[::-1]))
+
+
 class ReadbackTests(BridgeCase):
     def drawn(self, *rows, distort=None):
         """(register, receipt) of one run whose markups are changed on the way into the file."""
@@ -507,11 +582,6 @@ class ReadbackTests(BridgeCase):
         receipt = read_back(by_hand_plan, self.copy, host={"host": "Revu", "host_version": "21.10", "created_by": "GUI"})
         self.assertTrue(receipt["stand_in"])
         self.assertEqual(record(register, receipt, "agent")[1], [])
-
-    def fresh_copy(self):
-        path = self.dir / "fresh.pdf"
-        shutil.copy(self.source, path)
-        return path
 
     def test_saved_file_that_differs_from_the_plan(self):
         changes = {

@@ -37,7 +37,7 @@ from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, add_event, differs
                              fingerprint, moment, part, points, proposal_key, scale_problems, status_of, two_ratios,
                              validate)
 from reconcile_quantity_preview import good_text, not_summed
-from saved_markups import path_length, read_saved
+from saved_markups import read_saved
 from validate_candidates import parse_path
 from validate_evidence_register import load_json, utf8_output
 
@@ -68,12 +68,31 @@ def without_operation(subject):
 
 
 def crosses_itself(ring):
-    """Does the outline of an area cross itself? Its area would be wrong, and the host rejects the whole batch."""
+    """Does the outline of an area cross itself? Its area would be wrong, and the host rejects the whole batch.
+
+    Between two corners that is seen from the sides. Through a corner it is not, so the sheet is cut into strips
+    in which no side starts, ends or meets another one: everywhere the outline has to go around once or not at all.
+    A cut-out over a bridge and two parts that meet in a point are fine.
+    """
     def side(a, b, c):
         return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+
     edges = list(zip(ring, ring[1:] + ring[:1]))
-    return any(side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
-               for i, (a, b) in enumerate(edges) for c, d in edges[:i])
+    if any(side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
+           for i, (a, b) in enumerate(edges) for c, d in edges[:i]):
+        return True
+    levels = sorted({y for _, y in ring})  # sides that do not cross can only meet at a corner of one of them
+    right = wrong = 0
+    around = 1 if sum(a[0] * b[1] - b[0] * a[1] for a, b in edges) > 0 else -1
+    for bottom, top in zip(levels, levels[1:]):
+        middle, turns = (bottom + top) / 2, 0
+        cuts = sorted((a[0] + (middle - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), 1 if a[1] > b[1] else -1)
+                      for a, b in edges if min(a[1], b[1]) < middle < max(a[1], b[1]))
+        for (x, turn), (following, _) in zip(cuts, cuts[1:]):
+            turns += turn * around
+            piece = (following - x) * (top - bottom)
+            right, wrong = right + piece * (turns == 1), wrong + piece * (turns not in (0, 1))
+    return wrong > right / 1000  # less than that is rounding, where two sides lie on each other
 
 
 def payload_of(row):
@@ -166,7 +185,7 @@ def copy_refusals(source, target, register, rows, by_hand):
     """Is the target a working copy of the source, another file that shows the same drawing, without old versions in it?"""
     if not target.is_file():
         return [problem("document", "NO_COPY", "the working copy does not exist; copy the source PDF first")]
-    if target.resolve() == source.resolve():
+    if target.samefile(source):  # also under another name, as a link
         return [problem("document", "IS_THE_SOURCE", "the target is the source PDF itself; markups go into a copy")]
     if file_hash(target) == file_hash(source):
         return []
@@ -472,6 +491,8 @@ def write(plan, approval, transport, batch_size=BATCH):
     if refusals:
         raise Refused(refusals)
     target, operations = Path(plan["target_pdf"]), plan["operations"]
+    if Path(plan["source_pdf"]).is_file() and target.is_file() and target.samefile(plan["source_pdf"]):
+        raise Refused([problem("document", "IS_THE_SOURCE", "the target is the source PDF itself; markups go into a copy")])
     with Journal(target) as journal:
         if describe(transport) != plan["host"]:
             raise Refused([problem("approval", "HOST_CHANGED", "the host, or what it can do, is not what was approved")])
@@ -538,27 +559,69 @@ def finish(plan, approval, transport, journal, before, states):
 # --- read back and reconcile ------------------------------------------------------------------------------------
 
 
-def off_path(p, path):
-    """Distance of a point from a path."""
-    best = math.inf
-    for a, b in zip(path, path[1:]):
-        dx, dy = b[0] - a[0], b[1] - a[1]
-        t = ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (dx * dx + dy * dy) if dx or dy else 0
-        t = max(0, min(1, t))
-        best = min(best, math.dist(p, (a[0] + t * dx, a[1] + t * dy)))
-    return best
+def near(p, a, b, within):
+    """[from, to] in 0..1: the part of the side a-b that lies within this distance of p, or None."""
+    length = math.dist(a, b)
+    if not length:
+        return [0, 1] if math.dist(p, a) <= within else None
+    along = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / length
+    off = math.dist(p, a) ** 2 - along ** 2
+    if off > within ** 2:
+        return None
+    half = math.sqrt(within ** 2 - max(0, off))
+    start, end = max(0, (along - half) / length), min(1, (along + half) / length)
+    return [start, end] if start <= end else None
+
+
+def side_by_side(a, b, within):
+    """Can two people walk along the two paths, from start to end and never back, and stay within this distance?
+
+    That is the Frechet distance. at_a[j]: where the second one can be on side j of b while the first one stands at
+    the corner of a that was reached last. at_b[j]: where the first one can be on this side of a, the second at corner j.
+    """
+    if math.dist(a[0], b[0]) > within or math.dist(a[-1], b[-1]) > within:
+        return False
+
+    def reach(p, side, straight, across):
+        free = near(p, *side, within)
+        if free is None or straight is None and across is None:
+            return None
+        start = free[0] if across is not None else max(free[0], straight[0])
+        return [start, free[1]] if start <= free[1] else None
+
+    sides, at_a, open_so_far = list(zip(b, b[1:])), [], True
+    for side in sides:
+        free = near(a[0], *side, within) if open_so_far else None
+        at_a.append(free if free and free[0] == 0 else None)
+        open_so_far = bool(at_a[-1]) and free[1] == 1
+    start_open = True
+    for p, q in zip(a, a[1:]):
+        free = near(b[0], p, q, within) if start_open else None
+        at_b = free if free and free[0] == 0 else None
+        start_open, following = bool(at_b) and free[1] == 1, []
+        for side, here in zip(sides, at_a):
+            following.append(reach(q, side, here, at_b))
+            at_b = reach(side[1], (p, q), at_b, here)
+        at_a = following
+    return at_a[-1] is not None and at_a[-1][1] == 1
 
 
 def same_shape(a, b, closed, within):
-    """Do two shapes lie on each other, whichever end or corner they start from and with whatever extra clicks?"""
+    """Do two shapes lie on each other all the way, whichever end or corner they start from and with whatever extra clicks?"""
     if min(len(a), len(b)) < (3 if closed else 2):
         return False
-    if closed:
-        a, b = a + a[:1], b + b[:1]
-    elif min(max(math.dist(a[0], p), math.dist(a[-1], q)) for p, q in ((b[0], b[-1]), (b[-1], b[0]))) > within:
-        return False
-    return max(off_path(p, b) for p in a) <= within and max(off_path(p, a) for p in b) <= within \
-        and abs(path_length(a) - path_length(b)) <= within * (len(a) + len(b))
+    if not closed:
+        return side_by_side(a, b, within) or side_by_side(a, b[::-1], within)
+    a = [*a, a[0]]
+    for ring in (b, b[::-1]):
+        for i, (p, q) in enumerate(zip(ring, ring[1:] + ring[:1])):
+            free = near(a[0], p, q, within)
+            if free:
+                part = sum(free) / 2  # the spot of this side that is closest to the first corner
+                start = [p[0] + part * (q[0] - p[0]), p[1] + part * (q[1] - p[1])]
+                if side_by_side(a, [start, *ring[i + 1:], *ring[:i + 1], start], within):
+                    return True
+    return False
 
 
 def find_saved(op, marks, by_hand):
