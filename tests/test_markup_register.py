@@ -648,6 +648,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--pdf and --revision belong together", text)
 
+    def test_an_option_with_an_empty_value_is_not_skipped(self):
+        """A script whose variables were empty got exit 0, although nothing had been compared."""
+        first = self.save(register(take(row(), "AI_PROPOSED", "MEASURED")))
+        for options in (("--pdf", "", "--revision", ""), ("--pdf", "", "--revision", "A"), ("--since", "")):
+            with self.subTest(options=options):
+                code, text = self.run_main("check", first, *options)
+                self.assertEqual((code, text.split(":")[0]), (2, "REFUSED"), text)
+
     def test_a_second_ratio_for_one_viewport_is_not_recorded(self):
         half = drawn("Length", [[100, 220], [383.4646, 220]], 25, markup_id="SYN-002", scale=scale_at(250, 47.5, KNOWN))
         half["native_readback"]["native_markup_id"] = "SYN-002"
