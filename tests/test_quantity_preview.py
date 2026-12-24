@@ -153,6 +153,15 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
         self.assertIn("QA CHECK", " ".join(r["unresolved"]))
 
+    def test_row_that_does_not_say_whether_it_is_summed_blocks(self):
+        """Version 1 reads a missing do_not_sum as false, so a check line of 99 m would be added as quantity."""
+        silent = line("L-2", 99)
+        del silent["do_not_sum"]
+        self.assertEqual(validate(doc(silent)), ([], []))
+        r = preview_quantities(doc(line("L-1"), silent), SOURCE)
+        self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+        self.assertIn("do_not_sum must be explicit", " ".join(r["unresolved"]))
+
     def test_nothing_to_total_is_not_a_clean_preview(self):
         qa = line("QA", do_not_sum=True, subject="QA CHECK - DO NOT SUM")
         for rows in ((), (qa,)):
