@@ -434,6 +434,30 @@ class NotQuietlyTests(JobCase):
         self.run_it("candidates", "--plan", self.plan(asked()))
         self.assertIn("V-1 was in an earlier takeoff plan and is not in this one", self.run_it("report", code=1))
 
+    def test_area_around_a_view_of_another_scale(self):
+        """No side of the outline crosses the detail, and still it must not be counted at the scale of the plan."""
+        detail = {"viewport": "detail", "page_index": 0, "box": [540, 140, 600, 200],
+                  "resolved": {"ratio": 50, "read_from": "under the detail"},
+                  "verified": {"basis": "printed size", "known_m": 0.882, "points": [[545, 150], [595, 150]]}}
+        words, file = "the view detail lies inside this area", self.saved(("RESTO | R-1 | synthetic", SQUARE, "625.00 sq m", True))
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("candidates", "--plan", self.plan(area(points=None), views=[VIEW, detail]), code=1)
+        self.assertIn(words, self.run_it("adopt", "--saved", file, "--by", "agent", code=2))
+        self.run_it("candidates", "--plan", self.plan(area()))
+        self.run_it("propose", "--by", "agent")
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
+        self.run_it("look", "--plan-id", "R-1", "--by", "agent")
+        self.assertIn("| 02.01 | 625 m2 | R-1 |", self.run_it("report"))
+        around = [*SQUARE, [500, 205], [605, 205], [605, 135], [500, 135]]  # past the detail on three sides
+        text = self.run_it("candidates", "--plan", self.plan(area(), area("R-2", points=around, printed=None),
+                                                             views=[VIEW, detail]), code=1)
+        self.assertRegex(text, "NO_SCALE +R-1: no number\n +" + words)
+        self.assertRegex(text, "FOUND +R-2")
+        text = self.run_it("report", code=1)
+        self.assertIn("R-1: the plan does not lead to it now: " + words, text)
+        self.assertNotIn("| 02.01 |", text)
+
     def test_plan_that_is_ambiguous_now(self):
         self.measured()
         self.run_it("look", "--plan-id", "S-1", "--by", "agent")

@@ -216,7 +216,19 @@ def given_shape(report, spots, kind, views):
     choice = {"source_sha256": report["source_sha256"], "page_index": report["page_index"], "points": ring,
               "curves_shorten_by_at_most_pt": 0, "geometry_hash": _hash(report["source_sha256"], report["page_index"], ring)}
     preview = preview_length(report, choice, views)
+    if kind == "Area" and not preview["blocked"]:  # no side touches another view, so each one lies inside or outside
+        inside = [view["viewport"] for view in views if view["viewport"] != preview["view"] and around(ring, view["box"])
+                  and (view["source_sha256"], view["page_index"]) == (report["source_sha256"], report["page_index"])]
+        if inside:
+            return None, [f"the view {', '.join(inside)} lies inside this area; draw the outline around it"]
     return preview["scale"], preview["blocked"]
+
+
+def around(ring, box):
+    """Does the closed outline go around the middle of this box?"""
+    x, y = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    return sum((a[1] > y) != (b[1] > y) and x < a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+               for a, b in zip(ring, ring[1:])) % 2 == 1
 
 
 def drawn_beside(asked, row, report, views):
