@@ -1,25 +1,39 @@
 """Guardrails for synthetic preview only, never actual bid quantities."""
-import copy
+import contextlib
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from reconcile_quantity_preview import preview_quantities
+from reconcile_quantity_preview import main, preview_quantities
+from validate_evidence_register import validate
 
 SOURCE = {"sha256": "a" * 64, "revision": "A"}
 
 
-def line(name, quantity=10.0):
-    return {"schema_version": 1, "markup_id": name, "plan_id": "SYN-PLAN",
-            "source_sha256": "a" * 64, "source_revision": "A",
-            "status": "QA_CHECKED", "measurement_type": "Length", "unit": "m",
-            "scale_verified": True, "scale_basis": "independent SYN dimension",
-            "visual_location_checked": True, "independent_evidence": "synthetic schedule and preview",
-            "computed_quantity": quantity, "bid_item_id": "SYN-PIPE",
-            "native_readback": {"saved_pdf_sha256": "b" * 64, "native_markup_id": name,
-                                "source_pdf_sha256": "a" * 64, "unit": "m", "quantity": quantity},
-            "do_not_sum": False}
+def line(name, quantity=10.0, **changes):
+    row = {"markup_id": name, "page_index": 0, "page_label": "SYN-C-101", "plan_id": "SYN-PLAN",
+           "source_sha256": "a" * 64, "source_revision": "A",
+           "status": "QA_CHECKED", "measurement_type": "Length", "unit": "m",
+           "scale_resolved": True, "scale_verified": True, "scale_basis": "independent SYN dimension",
+           "visual_location_checked": True, "independent_evidence": "synthetic schedule and preview",
+           "computed_quantity": quantity, "bid_item_id": "SYN-PIPE",
+           "native_readback": {"saved_pdf_sha256": "b" * 64, "native_markup_id": name,
+                               "source_pdf_sha256": "a" * 64, "measurement_type": "Length",
+                               "unit": "m", "quantity": quantity},
+           "do_not_sum": False}
+    row.update(changes)
+    return row
+
+
+def as_type(row, kind, unit):
+    """The same row measured as another type; the receipt follows."""
+    row.update(measurement_type=kind, unit=unit)
+    row["native_readback"].update(measurement_type=kind, unit=unit)
+    return row
 
 
 def doc(*rows):
@@ -63,9 +77,7 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("mapping", " ".join(r["unresolved"]))
 
     def test_mixed_units_same_bid_item_block(self):
-        area = line("A-1", 25)
-        area.update(measurement_type="Area", unit="m2")
-        area["native_readback"]["unit"] = "m2"
+        area = as_type(line("A-1", 25), "Area", "m2")
         r = preview_quantities(doc(line("L-1"), area), SOURCE)
         self.assertEqual(r["result"], "BLOCKED")
         self.assertIn("mixed units", " ".join(r["unresolved"]))
@@ -78,13 +90,38 @@ class PreviewTests(unittest.TestCase):
         self.assertIn("readback", " ".join(r["unresolved"]))
 
     def test_forged_approval_is_not_authentication(self):
-        approved = line("L-1")
-        approved["status"] = "APPROVED"
-        approved["human_review"] = {"reviewer": "Someone", "decision": "APPROVE"}
+        approved = line("L-1", status="APPROVED",
+                        human_review={"reviewer": "Someone", "decision": "APPROVE",
+                                      "decision_ref": "SYN-1", "reviewed_on": "2026-11-17"})
         r = preview_quantities(doc(approved), SOURCE)
         self.assertEqual(r["result"], "PREVIEW_ONLY")
         self.assertFalse(r["human_review_authenticated"])
         self.assertFalse(r["commercial_handoff_authorized"])
+
+    def test_approval_without_a_recorded_human_decision_blocks(self):
+        for status in ("ESTIMATOR_REVIEWED", "APPROVED"):
+            for review in (None, {"reviewer": "Someone", "decision": "APPROVE"}):
+                with self.subTest(status=status, review=review):
+                    row = line("L-1", status=status, human_review=review)
+                    r = preview_quantities(doc(line("L-2"), row), SOURCE)
+                    self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+                    self.assertIn("human decision", " ".join(r["unresolved"]))
+
+    def test_fixture_and_every_total_satisfy_the_v1_register_contract(self):
+        self.assertEqual(validate(doc(line("L-1"))), ([], []))
+        for field in ("page_index", "page_label", "scale_resolved"):
+            with self.subTest(missing=field):
+                row = line("L-1")
+                del row[field]
+                self.assertEqual(preview_quantities(doc(row), SOURCE)["result"], "BLOCKED")
+        self.assertEqual(preview_quantities(doc(line("L-1", scale_resolved=False)), SOURCE)["result"], "BLOCKED")
+
+    def test_one_native_markup_is_counted_once_whatever_plan_or_page_it_is_listed_under(self):
+        for changes in ({"plan_id": "SYN-PLAN-2"}, {"bid_item_id": "SYN-OTHER"}, {"page_index": 1}):
+            with self.subTest(changes):
+                r = preview_quantities(doc(line("L-1"), line("L-1", **changes)), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+                self.assertIn("duplicate", " ".join(r["unresolved"]))
 
     def test_nonfinite_quantities_fail_closed(self):
         for val in (float("nan"), float("inf"), -1, None, True):
@@ -110,6 +147,17 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(r["result"], "BLOCKED")
         self.assertEqual(r["preview_totals"], [])
         self.assertIn("identity", " ".join(r["unresolved"]))
+
+    def test_command_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            register, source = Path(tmp) / "register.json", Path(tmp) / "source.json"
+            source.write_text(json.dumps(SOURCE), encoding="utf-8")
+            for content, expected in ((json.dumps(doc(line("L-1"))), 0),
+                                      (json.dumps(doc(line("L-1", status="MEASURED"))), 1), ("{", 2)):
+                register.write_text(content, encoding="utf-8")
+                out = io.StringIO()
+                with self.subTest(expected=expected), contextlib.redirect_stdout(out):
+                    self.assertEqual(main([str(register), str(source)]), expected)
 
 
 if __name__ == "__main__":

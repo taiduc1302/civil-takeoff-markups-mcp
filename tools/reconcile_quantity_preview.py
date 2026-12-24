@@ -14,6 +14,8 @@ import sys
 from collections import defaultdict
 from pathlib import Path
 
+from validate_evidence_register import validate
+
 HASH = re.compile(r"[a-fA-F0-9]{64}\Z")
 TYPES = {"Length": "m", "Area": "m2", "Volume": "m3", "Count": "ea"}
 ELIGIBLE_FOR_PREVIEW = {"QA_CHECKED", "ESTIMATOR_REVIEWED", "APPROVED"}
@@ -45,28 +47,33 @@ def preview_quantities(register, source_control):
     if not isinstance(source_control, dict) or not good_hash(source_control.get("sha256")) or not good_text(source_control.get("revision")):
         raise ValueError("controlled source hash and revision required")
     rows = register["markups"]
-    errors, excluded = [], []
+    # The register contract comes first: structure, duplicates, scale, location,
+    # independent evidence and human decisions are judged there, not twice.
+    structural, gaps = validate(register)
+    errors, excluded = list(structural), []
     seen = set()
     buckets = defaultdict(list)
     units_by_item = defaultdict(set)
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
-            errors.append(f"row {idx}: invalid record")
-            continue
+            continue  # already reported as a structural error
         label = f"row {idx} ({row.get('markup_id', 'no-id')})"
         if row.get("do_not_sum") is True or "DO NOT SUM" in str(row.get("subject", "")).upper():
             excluded.append(f"{label}: QA-only DO NOT SUM excluded")
             continue
-        problems = []
+        prefix = f"markups[{idx}]: "
+        problems = [gap[len(prefix):] for gap in gaps if gap.startswith(prefix)]
         if not isinstance(row.get("do_not_sum"), bool):
             problems.append("do_not_sum must be explicit boolean")
-        identifier = (row.get("plan_id"), row.get("markup_id"))
-        if not all(good_text(v) for v in identifier):
+        # One native markup is one contribution, whatever plan row or page it is
+        # listed under: the same line under two plan ids is still one length.
+        markup_id = row.get("markup_id")
+        if not good_text(markup_id) or not good_text(row.get("plan_id")):
             problems.append("missing contribution identity")
-        elif identifier in seen:
+        elif markup_id in seen:
             problems.append("duplicate contribution")
         else:
-            seen.add(identifier)
+            seen.add(markup_id)
         if row.get("source_sha256") != source_control["sha256"] or row.get("source_revision") != source_control["revision"]:
             problems.append("stale or mismatched source revision/hash")
         if not isinstance(row.get("status"), str) or row["status"] not in ELIGIBLE_FOR_PREVIEW:
@@ -74,10 +81,6 @@ def preview_quantities(register, source_control):
         kind, unit = row.get("measurement_type"), row.get("unit")
         if not isinstance(kind, str) or kind not in TYPES or TYPES[kind] != unit:
             problems.append("incompatible measurement type/unit")
-        if unit != "ea" and (row.get("scale_verified") is not True or not good_text(row.get("scale_basis"))):
-            problems.append("independent scale evidence missing")
-        if row.get("visual_location_checked") is not True or not good_text(row.get("independent_evidence")):
-            problems.append("independent location/quantity evidence missing")
         bid_item = row.get("bid_item_id")
         if not good_text(bid_item):
             problems.append("bid-item mapping unresolved")
