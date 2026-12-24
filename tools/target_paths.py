@@ -39,7 +39,9 @@ BESIDE = 10  # points; another line that runs along the chosen one for longer th
 NEAR_TEXT = 40  # points; how far a text may stand from a line to be shown with it
 NEAR_BOX = 72  # points; a scale note is often printed just outside the box that somebody drew around a view
 FRAMES = ("pdf", "reader")
-VIEW_KEYS = {"viewport", "page_index", "box", "resolved", "verified"}
+NEEDED_KEYS = {"viewport", "source_sha256", "page_index", "box"}
+VIEW_KEYS = NEEDED_KEYS | {"resolved", "verified"}
+RIVAL = 0.5  # part of the way; what runs beside the chosen line for longer, in pieces, may be the wanted one
 
 
 # ---- frames ----
@@ -164,7 +166,8 @@ def _items(report):
             # Paint is judged later, for the line as a whole. What else hides an item hides all of it, or cuts it off
             # outside of a box.
             yield number, styles[number], kind, {"points": path, "lost": lost, "hidden": hidden, "bare": bare,
-                                                 "never": hidden if box or not bare else None, "shown_in": box}
+                                                 "never": hidden if box or not bare else None, "shown_in": box,
+                                                 "pen_lifted": bool(item.get("pen_lifted"))}
 
 
 def _points(pieces):
@@ -178,7 +181,17 @@ def _points(pieces):
 def _line(pieces, style, kind, drawings):
     points = _points(pieces)
     closed = kind in ("rectangle", "quad") or len(pieces) > 1 and math.dist(points[0], points[-1]) <= JOIN
-    return {"pieces": pieces, "points": points, "style": style, "kind": kind, "closed": closed, "drawings": drawings}
+    return {"pieces": pieces, "points": points, "style": style, "kind": kind, "closed": closed,
+            "drawings": list(dict.fromkeys(drawings))}
+
+
+def _placed(pieces):
+    """(piece, where it starts along the line). The small gaps between two pieces that were joined count as well."""
+    before, last = 0, None
+    for piece in pieces:
+        before += math.dist(last, piece["points"][0]) if last else 0
+        yield piece, before
+        before, last = before + path_length(piece["points"]), piece["points"][-1]
 
 
 def _turned(line):
@@ -222,13 +235,14 @@ def _doubles_back(line, end, other, side):
 def whole_lines(report):
     """Everything on the page that is drawn from one point to another, joined where nobody has to guess.
 
-    The items of one drawing object follow each other as the file says. Two objects are joined only where two
-    free ends of the same style meet and no third line of that style is near. Rectangles stay on their own.
+    The items of one drawing object follow each other as the file says, up to where the pen was lifted. Beyond that,
+    and from one object to the next, two lines are joined only where two free ends of the same style meet and no third
+    line of that style is near. Rectangles stay on their own.
     """
     lines, last = [], None
     for number, style, kind, piece in _items(report):
         outline = kind in ("rectangle", "quad")
-        if last == (number, piece["points"][0]) and not outline:
+        if last == (number, piece["points"][0]) and not outline and not piece["pen_lifted"]:
             lines[-1][0].append(piece)
         else:
             lines.append(([piece], style, kind if outline else "line", [number]))
@@ -333,12 +347,15 @@ def _check_request(report, near, tolerance, frame):
 def _nothing_found(report):
     """What to say about a page without the wanted line: a scan has none, however clear it looks."""
     page = report["visible_rect"][2] * report["visible_rect"][3]
-    share = max(((x1 - x0) * (y1 - y0) / page for x0, y0, x1, y1 in report["images"]), default=0)
+    share = sum((x1 - x0) * (y1 - y0) / page for x0, y0, x1, y1 in report["images"])  # a scan can come in strips
     by_hand = "Measure by hand in the PDF tool and read the saved markup back."
     if share >= 0.5:
         return (f" An image covers {min(share, 1):.0%} of this page: it is a scan or a flattened picture, "
                 f"and there is no geometry to read in it. {by_hand}")
-    return f" There is no vector line on this page. {by_hand}" if not report["vectors"] else ""
+    unread = " Layers that are switched off are not read: " + ", ".join(report["layers_off"]) + "." if report["layers_off"] else ""
+    if report["annotations_left_out"]:
+        unread += f" The {report['annotations_left_out']} markups saved on this page are not read here either."
+    return unread + (f" There is no {'other ' if unread else ''}vector line on this page. {by_hand}" if not report["vectors"] else "")
 
 
 def list_lines(report, near, tolerance_pt=1.0, within=20, part=False, frame="pdf"):
@@ -358,8 +375,8 @@ def list_lines(report, near, tolerance_pt=1.0, within=20, part=False, frame="pdf
 
 def _cut(line, start, end):
     """The pieces of a line between two distances along it."""
-    pieces, before = [], 0
-    for piece in line["pieces"]:
+    pieces = []
+    for piece, before in _placed(line["pieces"]):
         length = path_length(piece["points"])
         low, high = max(0, start - before), min(length, end - before)
         if high - low > 1e-9:
@@ -371,21 +388,19 @@ def _cut(line, start, end):
             points.append(piece["points"][-1] if high == length else list(along(piece["points"], high)[0]))
             bare = [[max(a, low) - low, min(b, high) - low] for a, b in piece["bare"] if min(b, high) > max(a, low)]
             pieces.append(dict(piece, points=points, bare=bare))
-        before += length
     return pieces
 
 
 def _covered(pieces, style):
     """[from, to] of every stretch where nothing shows for longer than a gap between dashes, and why that is too much."""
     ink, gap = dash_ink(style["dashes"] or "")
-    bare, before = [], 0
-    for piece in pieces:
+    bare, before = [], path_length(_points(pieces))
+    for piece, at in _placed(pieces):
         for start, end in piece["bare"]:
-            if bare and before + start - bare[-1][1] < 0.01:
-                bare[-1][1] = before + end
+            if bare and at + start - bare[-1][1] < JOIN + 0.01:
+                bare[-1][1] = at + end
             else:
-                bare.append([before + start, before + end])
-        before += path_length(piece["points"])
+                bare.append([at + start, at + end])
     covered = [stretch for stretch in bare if stretch[1] - stretch[0] > gap + 1]
     reach = min(before, END + gap)
 
@@ -402,16 +417,60 @@ def _covered(pieces, style):
     return covered, None
 
 
-def _alongside(line, chosen, lines, near, tolerance):
-    """Other lines that lie within the tolerance of the chosen one for more than a crossing."""
-    length, together = path_length(chosen), defaultdict(float)
+def _alongside(line, chosen, lines, near, tolerance, reach):
+    """Other lines that lie within the tolerance of the chosen one for more than a crossing.
+
+    Refuses if lines of one style go the same way within the reach, for a good part of it: the wanted line may be
+    drawn in pieces, and then no single one of them comes past all points.
+    """
+    length, together, pieces, styles = path_length(chosen), defaultdict(float), defaultdict(float), {}
     steps = min(2000, math.ceil(length / 2))
     for step in range(steps):
-        place = along(chosen, (step + 0.5) * length / steps)[0]
-        for number in {number for number, _ in near.at(place, tolerance) if lines[number] is not line}:
+        place, (x, y) = along(chosen, (step + 0.5) * length / steps)
+        close, same_way = set(), set()
+        for (number, segment), distance in near.at(place, max(tolerance, reach)).items():
+            if lines[number] is line:
+                continue
+            if distance <= tolerance:
+                close.add(number)
+            (a, b), (c, d) = lines[number]["points"][segment:segment + 2]
+            if distance <= reach and abs((c - a) * x + (d - b) * y) > 0.95 * math.dist((a, b), (c, d)):  # 18 degrees
+                styles[key := json.dumps(lines[number]["style"])] = lines[number]["style"]
+                same_way.add(key)
+        for number in close:
             together[number] += length / steps
+        for key in same_way:
+            pieces[key] += length / steps
+    for key, shared in pieces.items():
+        if shared >= RIVAL * length:
+            raise TargetRefusal(
+                f"a line fits, but others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
+                f"{styles[key]['color']} {styles[key]['width']} pt {styles[key]['dashes']}. They may be the wanted line, drawn "
+                "in pieces. Give the points more exactly, or a smaller tolerance")
     return [{"style": lines[number]["style"], "kind": lines[number]["kind"], "length_pt": round(shared, 1)}
             for number, shared in sorted(together.items()) if shared > max(BESIDE, 5 * tolerance)]
+
+
+def _nearer(line, near, index, lines, tolerance):
+    """[(number of the point, the line that lies nearer to it than the chosen one)]."""
+    found = []
+    for number, point in enumerate(near, 1):
+        there = [(distance, other) for (other, _), distance in index.at(point, 2 * tolerance).items()]
+        own = min(distance for distance, other in there if lines[other] is line)
+        distance, other = min(there)
+        if distance < own - JOIN:
+            found.append((number, lines[other]))
+    return found
+
+
+def _other_ways(line, chosen, lines):
+    """Lines that leave the chosen one and come back to it: another way between two of its points."""
+    on_it, found = Near([{"points": chosen}]), []
+    for other in lines:
+        ends = other["points"][0], other["points"][-1]
+        if other is not line and math.dist(*ends) > JOIN and all(on_it.at(end, JOIN) for end in ends):
+            found.append({"style": other["style"], "length_pt": round(path_length(other["points"]), 1)})
+    return found
 
 
 def _hash(sha, page, points):
@@ -460,6 +519,12 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
         hint = "" if fits or rivals else _nothing_found(report) or _hint(report, asked, tolerance_pt, part, frame, lines)
         raise _refusal(what + "." + hint, found)
     line, places = fits[0]
+    nearer = _nearer(line, near, index, lines, tolerance_pt)
+    if nearer:
+        raise _refusal("a line fits, but another one lies nearer to point " + ", ".join(str(number) for number, _ in nearer)
+                       + ". It may be the wanted one, drawn in pieces. Give the points more exactly.",
+                       [_describe(report, line, near, "fits all points")]
+                       + [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer])
     turned = places[0] > places[-1]
     if turned:
         whole, line = path_length(line["points"]), _turned(line)
@@ -480,6 +545,10 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
                   "is": "end of the line" if place in (0, path_length(line["points"])) else "on the line"}
                  for given, point, place in zip(asked, near, places)]
     saved = to_user_space(report, points)
+    if any(math.dist(place["taken"], end) > 2 * JOIN for place, end in zip((at_points[0], at_points[-1]), (saved[0], saved[-1]))):
+        raise TargetRefusal("the stretch that was cut out does not end at the points; this is an error of the tool")
+    alongside = _alongside(line, points, lines, index, tolerance_pt,
+                           tolerance_pt + max(place["distance_pt"] for place in at_points))
     return {"source_sha256": report["source_sha256"], "page_index": report["page_index"],
             "page_label": report["page_label"], "coordinate_system": report["page_box_coordinate_system"],
             "points": saved, "length_pt": round(path_length(points), 4),
@@ -487,7 +556,7 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
             "part_of_a_longer_line": places[0] > 0 or places[-1] < path_length(line["points"]),
             "at_the_points": at_points, "style": line["style"], "drawing_objects": line["drawings"],
             "covered": [[round(end, 1) for end in stretch] for stretch in covered],
-            "runs_along": _alongside(line, points, lines, index, tolerance_pt),
+            "runs_along": alongside, "other_ways": _other_ways(line, points, lines),
             "nearby_text": nearby_text(report, points),
             "not_taken": [_describe(report, other, near, reason, texts=False) for other, reason in others],
             "request": {"near": [list(p) for p in asked], "tolerance_pt": tolerance_pt, "part": part, "frame": frame},
@@ -511,9 +580,14 @@ RATIO = re.compile(r"(?<![\d:.,/])1\s*[:\u2236]\s*([1-9]\d{0,2}(?:[,. \u00a0]\d{
 METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\s*m\b", re.I)
 FEET = re.compile(r"(?<![\d./])(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
                   r"(\d+(?:\.\d+)?)\s*(?:['\u2019]|FT\b|FEET\b)", re.I)
-NO_SCALE = re.compile(r"\bN\.?\s?T\.?\s?S\b|\bNOT\s+(?:DRAWN\s+)?TO\s+SCALE\b|\bNO\s+SCALE\b|"
+NO_SCALE = re.compile(r"\bN\.?[\s-]?T\.?[\s-]?S\b|\bNOT[\s-]+(?:DRAWN[\s-]+)?TO[\s-]+SCALE\b|\bNO[\s-]+SCALE\b|"
                       r"\bSCALE\s*[:=]?\s*(?:NONE|N/?A)\b", re.I)
 NUMBER_BY_SCALE = re.compile(r"\bSCALES?\b\D{0,12}[1-9]", re.I)  # a scale bar starts with 0
+NO_SCALE_BEGINS = re.compile(r"\b(?:NO|NOT|NOT[\s-]+DRAWN|NOT[\s-]+(?:DRAWN[\s-]+)?TO)[\s-]*$", re.I)
+NO_SCALE_GOES_ON = re.compile(r"(?:DRAWN|TO|SCALE)\b", re.I)
+EXAGGERATED = re.compile(r"\bEXAG", re.I)  # the scale up is another one than the scale across
+SLOPE = re.compile(r"\b(?:SLOPE[SD]?|BATTER(?:ED)?|TAPER(?:ED)?|CROSSFALL|BEVEL|CHAMFER|SPLAY|H\s*:\s*V|V\s*:\s*H)\b", re.I)
+DRAWING = re.compile(r"\b(?:SCALES?|DETAILS?|SECTIONS?|PLANS?|PROFILES?|ELEVATIONS?|VIEWS?|INSETS?)\b", re.I)
 AXIS = re.compile(r"\b(?:H|V|HOR|HORIZ|HORIZONTAL|VER|VERT|VERTICAL)\b", re.I)
 
 
@@ -529,48 +603,71 @@ def printed_ratios(text):
     return [ratio for ratio in found if ratio > 0]
 
 
+def _over_lines(lines):
+    """[(text, box)] for every "not to scale" that is printed over two or three lines, or side by side as separate texts."""
+    found, todo = [], [(line["text"], line["bbox"], [n]) for n, line in enumerate(lines) if NO_SCALE_BEGINS.search(line["text"])]
+    while todo:
+        text, box, used = todo.pop()
+        for n, line in enumerate(lines):
+            other = line["bbox"]
+            height = min(box[2] - box[0], box[3] - box[1], other[2] - other[0], other[3] - other[1])
+            if n in used or not NO_SCALE_GOES_ON.match(line["text"]) or _apart(box, other) > height:
+                continue
+            both = f"{text} {line['text']}", [*map(min, box[:2], other[:2]), *map(max, box[2:], other[2:])]
+            if NO_SCALE.search(both[0]):
+                found.append(both)
+            elif len(used) < 3 and NO_SCALE_BEGINS.search(both[0]):
+                todo.append((*both, used + [n]))
+    return found
+
+
 def scale_notes(report):
     """What the page prints about scales: text, box in PDF user space, ratios, and whether it says "not to scale".
 
-    1:3 can also be a slope. A ratio counts as a scale if the text says so, if nothing else stands in it, or from
-    1:50 on. The others are listed as "maybe a slope" and do not block anything.
+    1:3 can also be a slope. A ratio below 1:50 is taken for one only if the text has a word for a slope and none for
+    a drawing. It is then listed as "maybe a slope" and does not block anything. Every other ratio is a scale.
     """
     notes = []
-    for line in report["text_lines"]:
+    split = [{"text": text, "bbox": box} for text, box in _over_lines(report["text_lines"])]
+    for line in report["text_lines"] + split:
         text, ratios = line["text"], printed_ratios(line["text"])
         never = bool(NO_SCALE.search(text))
         rest = FEET.sub("", METRIC.sub("", RATIO.sub("", text)))
-        says = bool(re.search(r"\bSCALES?\b", text, re.I)) or bool(ratios and AXIS.search(rest))
+        slope = ratios and max(ratios) < 50 and len(RATIO.findall(text)) == len(ratios) and SLOPE.search(rest) \
+            and not DRAWING.search(rest) and not AXIS.search(rest)
+        exaggerated = bool(EXAGGERATED.search(text))
         unread = not ratios and not never and bool(NUMBER_BY_SCALE.search(text))
-        if ratios or never or unread:
+        if ratios or never or unread or exaggerated:
             a, b = to_user_space(report, [line["bbox"][:2], line["bbox"][2:]])
             notes.append({"text": text, "box": [a[0], b[1], b[0], a[1]], "ratios": ratios, "not_to_scale": never,
-                          "is": "scale" if never or unread or says or max(ratios) >= 50 or not re.sub(r"[\W_]", "", rest)
-                          else "maybe a slope", **({"hidden": line["hidden"]} if "hidden" in line else {})})
+                          "exaggerated": exaggerated, "is": "maybe a slope" if slope and not never and not exaggerated else "scale",
+                          **({"hidden": line["hidden"]} if "hidden" in line else {})})
     return notes
 
 
 def check_views(views):
-    """Refuse a list of views that cannot be used. A view is the scale object of the register plus its page."""
+    """Refuse a list of views that cannot be used. A view is the scale object of the register plus its file and page."""
     if not isinstance(views, list) or not views:
         raise TargetRefusal("views: expected a list with at least one view")
     names = set()
     for number, view in enumerate(views):
         where = f"views[{number}]: "
-        if not isinstance(view, dict) or not {"viewport", "page_index", "box"} <= set(view) <= VIEW_KEYS:
+        if not isinstance(view, dict) or not NEEDED_KEYS <= set(view) <= VIEW_KEYS:
             raise TargetRefusal(where + f"expected the fields {', '.join(sorted(VIEW_KEYS))}")
+        if not isinstance(view["source_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", view["source_sha256"]):
+            raise TargetRefusal(where + "source_sha256: expected the SHA-256 of the PDF on which this scale was read and tested")
         page, name, box = view["page_index"], view["viewport"], view["box"]
         if type(page) is not int or page < 0 or not isinstance(name, str) or not name.strip():
             raise TargetRefusal(where + "a view needs a name in viewport and a zero-based page_index")
         corners = xy({"points": [box[:2], box[2:]]}) if isinstance(box, list) and len(box) == 4 else []
         if not corners or not all(corners[0][i] < corners[1][i] for i in (0, 1)):
             raise TargetRefusal(where + "box: expected left, bottom, right, top in PDF user space")
-        problems = inside_errors({"scale": {key: view[key] for key in view if key != "page_index"}})
+        problems = inside_errors({"scale": {key: view[key] for key in view if key not in ("page_index", "source_sha256")}})
         if problems:
             raise TargetRefusal(where + "; ".join(problems))
-        if (page, name.strip().casefold()) in names:
+        if (view["source_sha256"], page, name.strip().casefold()) in names:
             raise TargetRefusal(where + "two views of one page have the same name")
-        names.add((page, name.strip().casefold()))
+        names.add((view["source_sha256"], page, name.strip().casefold()))
     return views
 
 
@@ -605,6 +702,8 @@ def _printed_problems(view, notes, elsewhere):
         about = f"{note['text']!r} {note['where']}" + (", a text that does not show" if "hidden" in note else "")
         if note["not_to_scale"]:
             problems.append(f"NOT TO SCALE: {about}")
+        elif note["exaggerated"]:
+            problems.append(f"different scales, for example across and up as in a profile: {about}")
         elif not note["ratios"]:
             problems.append(f"a scale note that this tool cannot read: {about}")
         elif max(note["ratios"]) > min(note["ratios"]) * (1 + TOLERANCE):
@@ -621,8 +720,12 @@ def preview_length(report, selection, views):
     blocked) and scale_notes (what the sheet prints about scales at this view).
     """
     _unchanged(selection, report)
-    page_views = [view for view in check_views(views) if view["page_index"] == report["page_index"]]
+    mine = [view for view in check_views(views) if view["source_sha256"] == report["source_sha256"]]
+    page_views = [view for view in mine if view["page_index"] == report["page_index"]]
     path, blocked, notes = selection["points"], [], []
+    if not mine:
+        blocked.append("the views belong to another file; read the scale on this one, test it on a known length, and give "
+                       f"views with source_sha256 {report['source_sha256']}")
 
     def under(points):
         return [view for view in page_views if any(_crosses(view["box"], a, b) for a, b in _segments(points))]
@@ -685,8 +788,8 @@ def proposed_row(selection, plan_id, subject, source_revision, preview=None, do_
            **{key: value for key, value in remarks.items() if value is not None}, "events": []}
     if preview and preview["scale"]:
         row["scale"] = json.loads(json.dumps(preview["scale"]))
-    elif preview and "note" not in row:
-        row["note"] = "no scale: " + "; ".join(preview["blocked"])
+    elif preview:
+        row["note"] = "; ".join([*([row["note"]] if "note" in row else []), "no scale: " + "; ".join(preview["blocked"])])
     row["markup_id"] = "OP-" + proposal_key(row)[:12].upper()
     problems = row_errors(row)
     if problems:
@@ -696,7 +799,7 @@ def proposed_row(selection, plan_id, subject, source_revision, preview=None, do_
 
 # ---- preview ----
 
-def preview_path(pdf_path, selection, output_png, dpi=120):
+def preview_path(pdf_path, selection, output_png, dpi=120, max_items=10000):
     """Draw the chosen line in red and the ones that were not taken in orange into a new PNG.
 
     The line is read from the PDF once more and has to be the one that was chosen. The PDF is never saved.
@@ -709,7 +812,7 @@ def preview_path(pdf_path, selection, output_png, dpi=120):
     if not isinstance(dpi, int) or isinstance(dpi, bool) or not 72 <= dpi <= 300:
         raise TargetRefusal("DPI must be 72..300")
     try:
-        report = inspect_pdf(pdf, page_index=selection.get("page_index"))
+        report = inspect_pdf(pdf, page_index=selection.get("page_index"), max_items=max_items)
     except ValueError as exc:
         raise TargetRefusal(f"source cannot be previewed: {exc}") from exc
     if report["source_sha256"] != selection.get("source_sha256"):
@@ -761,11 +864,15 @@ def main(argv=None):
     parser.add_argument("--list", action="store_true", help="show every line near the points and choose none")
     parser.add_argument("--within", type=float, default=20, help="points; how far --list looks")
     parser.add_argument("--views", help="JSON list of views with their scales; adds the length or the reason for none")
+    parser.add_argument("--max-items", type=int, default=10000,
+                        help="refuse a page with more lines and shapes than that; at most 100000, which takes minutes")
     parser.add_argument("--preview-png", help="new file; the chosen line in red, others nearby in orange")
     args = parser.parse_args(argv)
+    if args.list and (args.views or args.preview_png):
+        parser.error("--list chooses no line, so it takes no --views and no --preview-png")
     utf8_output()
     try:
-        report = inspect_pdf(args.pdf, page_index=args.page)
+        report = inspect_pdf(args.pdf, page_index=args.page, max_items=args.max_items)
         if args.list:
             print(json.dumps(list_lines(report, args.near, args.tolerance, args.within, args.part, args.frame),
                              indent=2, ensure_ascii=False))
@@ -774,7 +881,7 @@ def main(argv=None):
         if args.views:
             choice["length"] = preview_length(report, choice, load_json(args.views))
         if args.preview_png:
-            choice["preview"] = preview_path(args.pdf, choice, args.preview_png)
+            choice["preview"] = preview_path(args.pdf, choice, args.preview_png, max_items=args.max_items)
         print(json.dumps(choice, indent=2, ensure_ascii=False))
         return 1 if args.views and choice["length"]["blocked"] else 0
     except (ValueError, OSError, RuntimeError) as exc:
