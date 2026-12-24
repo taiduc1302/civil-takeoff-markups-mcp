@@ -14,7 +14,15 @@ The repository is an MIT-licensed method + fixtures, not a complete native takeo
 |---|---|---|---|
 | [Open PDF Studio](https://github.com/OpenAEC-Foundation/open-pdf-studio) | Desktop MCP server, annotations, calibrate/measure/count, CSV quantities with IDs, XFDF, portable Windows ZIP. Desktop [Python client](https://github.com/OpenAEC-Foundation/open-pdf-studio/blob/main/docs/python-library.md) launches/connects to same app's MCP operations. | Browser viewer does not expose desktop MCP. Python client needs the app runtime; verify exact version and live tool schemas. XFDF/CSV != Bluebeam native markups or BAX. | LGPL-3.0-or-later |
 | [OpenTakeoff](https://github.com/Kentucky-ai/opentakeoff) | Browser canvas + MCP, scale gate, line/polygon/count, agent proposals, human acceptance, multi-sheet and revision workflows, Excel/CSV/DXF. | One-Click Area feature temporarily gated; building room/finish model is not civil trench/pipe quantity logic. Do not copy AGPL implementation into MIT core without legal decision. | AGPL-3.0 |
-| [MutinyBIM civil pack](https://github.com/permitzip/mutinybim/tree/main/packages/bim-pack-civil) | IFC 4.3 hints for storm structures/pipes/catchments and alignments/stations; 3D viewer packages; calculation hooks. | Its civil pack explicitly lacks terrain surfaces, grading, corridors and earthwork. The source 2D markup alone does not provide depth/elevation/CRS needed for defensible 3D. Follow #13 / PR #14. | Apache-2.0 |
+| [MutinyBIM civil pack](https://github.com/permitzip/mutinybim/tree/main/packages/bim-pack-civil) | IFC 4.3 hints for storm structures/pipes/catchments and alignments/stations; 3D viewer packages; calculation hooks. | On 2026-11-16 its civil pack had no terrain surfaces, grading, corridors or earthwork; see the re-check below. The source 2D markup alone does not provide depth/elevation/CRS needed for defensible 3D. Follow #13 / PR #14. | Apache-2.0 |
+
+### Re-check of the upstream documentation, 2026-12-23
+
+Read on GitHub, nothing was run.
+
+- MutinyBIM: since a commit of 2026-11-27 the civil pack reads LandXML 1.2 TIN surfaces for existing and proposed ground and reports cut, fill and net over the area where they overlap. Its README lists contours, corridors, mass haul and shrink or swell factors as not included. Whether its volumes are right has not been checked here.
+- OpenTakeoff: the README no longer mentions One-Click Area, so its gated status cannot be confirmed from there. The licence is still AGPL-3.0.
+- Open PDF Studio: the README lists CSV export with an ID column per markup, XFDF for annotations only, and a portable Windows zip. The licence is still LGPL-3.0.
 
 ## Proposed boundary
 
@@ -61,7 +69,7 @@ Keep this separate from civil geometry and payment/approval controls:
 
 ## MutinyBIM 2D -> 3D handoff (linked to #13)
 
-A 2D overlay can identify a pipe/path but cannot establish a trustworthy Z coordinate. Require external design profiles, elevation points, invert/rim schedule or LandXML/XYZ surfaces, with units/CRS and source revisions. Produce a clearly labeled **conceptual** visualization when data are incomplete; reject modeled engineering quantities and cut/fill until independent evidence is available. Proposed pilot: synthetic plan/profile of pipe run -> map station/offset + invert endpoints -> 3D cylinder/structures -> linked source IDs -> IFC 4.3 preview. Actual surface grading needs another civil/terrain backend or new pack; MutinyBIM does not advertise it today.
+A 2D overlay can identify a pipe/path but cannot establish a trustworthy Z coordinate. Require external design profiles, elevation points, invert/rim schedule or LandXML/XYZ surfaces, with units/CRS and source revisions. Produce a clearly labeled **conceptual** visualization when data are incomplete; reject modeled engineering quantities and cut/fill until independent evidence is available. Proposed pilot: synthetic plan/profile of pipe run -> map station/offset + invert endpoints -> 3D cylinder/structures -> linked source IDs -> IFC 4.3 preview. Corridors and mass haul still need another civil or terrain backend; for surfaces see the re-check above.
 
 ## Outcome
 
