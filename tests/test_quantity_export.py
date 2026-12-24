@@ -214,6 +214,17 @@ class TotalTests(unittest.TestCase):
                 self.assertEqual(report["notes"], ["S-M1R: S-M1, which was named as dropped, was this line on revision A, and there it was "
                                                    "sent back: the gas main; look whether that still holds"] if words else [])
 
+    def test_a_dropped_duplicate_of_a_row_that_stood_beside_it_is_no_note(self):
+        """S-M1 was on this line on revision A already, under its own name, and was not sent back."""
+        twin = add_event(row("S-M2", "Length", line(100, 200, 50), 50, markup_id="ID-twin"), "REJECTED-REWORK", "agent", AT,
+                         reason="the same as S-M1, listed twice")
+        for name, beside, notes in (("beside it", line(100, 200, 50), 0), ("on another line", line(100, 300, 50), 1)):
+            with self.subTest(name):
+                old = register(row("S-M1", "Length", beside, 50), twin)
+                report = total_quantities(register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B")),
+                                          current(lineage("A", "B")), [("A", old)], ["S-M2"])
+                self.assertEqual((report["result"], len(report["notes"])), ("TOTALS", notes), report["notes"])
+
     def test_what_an_earlier_revision_had_is_not_forgotten(self):
         now = register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B"))
         source = current(lineage("A", "B"))

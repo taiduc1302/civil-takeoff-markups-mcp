@@ -280,10 +280,18 @@ def sent_back_before(rows, before, dropped=()):
 
     The same line again is open until a person decides on it, as it would be on one revision. Another line is a note, if
     the row had not been corrected before the revision ended and no person has decided on any line of it since. So is a
-    row on the line of a dropped one: a new name for it, or what the line really is.
+    row on the line of a dropped one: a new name for it, or what the line really is. Not if the row lay on that line beside
+    it on that revision already and was not sent back there: then the dropped one was a duplicate.
     """
     def settled(item, then):
         return any(lies_on(dict(item, geometry=event["geometry"]), then) for event in item["events"] if event["to"] in HUMAN_ONLY_STATES)
+    names = {alike(name) for name in dropped}
+    gone = [(revision, older["markups"], other, sent_back(other)) for revision, older in before
+            for other in (older or {}).get("markups", ()) if alike(other["plan_id"]) in names]
+
+    def was_beside(row, there, then):
+        return any(alike(twin["plan_id"]) == alike(row["plan_id"]) and twin["page_label"] == row["page_label"] and not twin["do_not_sum"]
+                   and lies_on(twin, then) and not still_sent_back(twin) for twin in there)
     gaps, notes = defaultdict(list), []
     for index, row in enumerate(rows):
         if row["do_not_sum"]:
@@ -304,9 +312,8 @@ def sent_back_before(rows, before, dropped=()):
                 notes.append(f"{row['plan_id']}: {words}this is another line; look whether that was the reason")
         notes += [f"{row['plan_id']}: {other['plan_id']}, which was named as dropped, was this line on revision {revision}, and there it "
                   f"was sent back: {reason}; look whether that still holds"
-                  for revision, older in before for other in (older or {}).get("markups", ())
-                  if alike(other["plan_id"]) in map(alike, dropped) and other["page_label"] == row["page_label"]
-                  for reason, then in sent_back(other) if lies_on(row, then) and not settled(row, then)]
+                  for revision, there, other, reasons in gone if other["page_label"] == row["page_label"]
+                  for reason, then in reasons if lies_on(row, then) and not settled(row, then) and not was_beside(row, there, then)]
     return gaps, notes
 
 
