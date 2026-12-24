@@ -480,12 +480,14 @@ def _nodes(line):
                                       if tuple(q) in drawn and not _straight(p, q, r)]
 
 
-def _groups(lines, index, without=None, any_style=False):
-    """For every line the number of its group: lines of one style that touch at an end or a corner, one after the other.
+def _groups(lines, index, without=None):
+    """(for every line the number of its group, {pairs of groups that touch at the side}).
 
-    any_style: lines of two styles belong together as well where one ends at an end or a corner of the other.
+    A group: lines of one style that touch at an end or a corner, one after the other, and lines of two styles where one
+    ends at an end or a corner of the other, or runs on along it. Where one of another style ends or turns at the side of
+    a line, only the two groups are named: over ticks, match lines and property lines everything on a sheet hangs together.
     """
-    group, nodes = list(range(len(lines))), [_nodes(line) for line in lines]
+    group, nodes, sides = list(range(len(lines))), [_nodes(line) for line in lines], []
 
     def first(number):
         while group[number] != number:
@@ -494,23 +496,34 @@ def _groups(lines, index, without=None, any_style=False):
 
     for number, line in enumerate(lines):
         for place, node in enumerate(nodes[number]):  # the two ends come first
-            for other, _ in index.at(node, JOIN):
+            for other, step in index.at(node, JOIN):
                 there = lines[other]
-                if other != number and line is not without and there is not without and (
-                        there["style"] == line["style"] or any_style and place < 2
-                        and any(math.dist(end, node) <= JOIN for end in nodes[other])):
+                if other == number or line is without or there is without:
+                    continue
+                if there["style"] == line["style"] or place < 2 and (
+                        any(math.dist(end, node) <= JOIN for end in nodes[other])
+                        or _along(line["points"][:2] if place == 0 else line["points"][-2:], there["points"][step:step + 2])):
                     group[first(other)] = first(number)
-    return [first(number) for number in range(len(lines))]
+                else:
+                    sides.append((number, other))
+    return [first(number) for number in range(len(lines))], {(first(a), first(b)) for a, b in sides if first(a) != first(b)}
+
+
+def _along(side, other):
+    """Do two segments run the same way or the opposite one, within 18 degrees?"""
+    (x, y), (u, v) = ([q[i] - p[i] for i in (0, 1)] for p, q in (side, other))
+    return abs(x * u + y * v) > 0.95 * math.hypot(x, y) * math.hypot(u, v)
 
 
 def _in_pieces(line, near, index, tolerance):
-    """The lines at the points if others that meet end to end come past all of them, though no single one does."""
+    """The lines at the points if others that touch each other come past all of them, though no single one does."""
     lines = index.lines
     at_points = [{number for number, _ in index.at(point, tolerance) if lines[number] is not line} for point in near]
     if not all(at_points):
         return []
-    group = _groups(lines, index, without=line, any_style=True)
-    past_all = set.intersection(*({group[number] for number in there} for there in at_points))
+    group, sides = _groups(lines, index, without=line)
+    groups = [{group[number] for number in there} for there in at_points]
+    past_all = set.intersection(*groups).union(*(pair for pair in sides if all(there & set(pair) for there in groups)))
     return [lines[number] for number in sorted(set.union(*at_points)) if group[number] in past_all]
 
 
@@ -537,8 +550,8 @@ def _without(line, on_chosen, nodes):
 def _other_ways(pieces, line, places, near, lines, index, tolerance):
     """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
 
-    The lines of one way may have several styles, as in a main that changes its width at a lateral. from and to: how
-    far along the stretch. open: a line of the chosen style leaves it or comes back to it, and no given point between
+    The lines of one way may have several styles, as in a main that changes its width at a lateral, and at one place it
+    may go on from the side of a line of another style; see _groups. from and to: how far along the stretch. open: a line of the chosen style leaves it or comes back to it, and no given point between
     these two places tells which way is meant.
     The rest of the chosen line itself, before and after the stretch, counts as another line.
     """
@@ -549,7 +562,7 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     rest = [part for number, other in enumerate(lines)
             for part in (_without(other, on_it, nodes) if number in by else [other])]
     there = Near(rest)
-    group, touched, alike = _groups(rest, there, any_style=True), defaultdict(set), set()
+    (group, sides), touched, alike = _groups(rest, there), defaultdict(set), set()
     meets = [(number, node) for number, other in enumerate(rest) for node in _nodes(other)]
     meets += [(number, node) for node in nodes for number, _ in there.at(node, JOIN)]
     for number, node in meets:
@@ -558,8 +571,12 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
             alike.update({group[number]} if rest[number]["style"] == line["style"] else ())
     given = [place - places[0] for place in places]
     beside = [{group[number] for number, _ in there.at(point, tolerance)} for point in near[1:-1]]
-    ways = [(sorted(at), [at_point for at_point, passed in zip(given[1:-1], beside) if key not in passed],
-             [other for number, other in enumerate(rest) if group[number] == key], key in alike) for key, at in touched.items()]
+    alone = {key for key, at in touched.items() if max(at) - min(at) > 2 * JOIN}
+    pairs = [pair for pair in sides if set(pair) <= set(touched) and (alone.isdisjoint(pair) or not alike.isdisjoint(pair))]
+    ways = [(sorted(set().union(*(touched[key] for key in keys))),
+             [at_point for at_point, passed in zip(given[1:-1], beside) if passed.isdisjoint(keys)],
+             [other for number, other in enumerate(rest) if group[number] in keys], not alike.isdisjoint(keys))
+            for keys in [*((key,) for key in touched), *pairs]]
     ways += [(sorted(at), given[1:-1], [stretch], True) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
     found = []
     for at, decided, way, same_style in ways:

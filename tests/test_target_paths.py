@@ -223,6 +223,24 @@ class JoinTests(PathCase):
         self.assertEqual([(line["leaves_at"], line["comes_back_at"], line["style"]["width"], line["other_widths"])
                           for line in found["other_ways"]], [([150, 200], [450, 200], 1.5, [2])])
 
+    def test_another_way_whose_pieces_do_not_meet_end_to_end(self):
+        """400 pt straight on with two widths, or 640 pt around in one stroke. The end of one piece lies in the middle of the other."""
+        a, j, b = (50, 200), (150, 200), (450, 200)
+        around, thick = way(a, j, (150, 320), (450, 320), b), " 1.5 w"
+        for name, content in (("2 pt over each other", way(j, (251, 200)) + thick + way((249, 200), b)),
+                              ("0.2 pt over each other", way(j, (250.1, 200)) + thick + way((249.9, 200), b)),
+                              ("the main begins long before", way(j, (250, 200)) + thick + way((180, 200), b)),
+                              ("from the side", way(j, (250, 120)) + thick + way((250, 60), (250, 160), b)),
+                              ("a corner in the middle", way(j, (250, 120), (260, 60)) + thick + way((230, 120), (270, 120), b))):
+            with self.subTest(name):
+                self.refused("not the only way: at 150.00,200.00 .* at 450.00,200.00 ", self.report(around + content), [a, b])
+        with self.subTest("between the same two ends"):
+            content = way(a, (50, 320), (450, 320), b) + " 0.7 w" + way(a, (251, 200)) + thick + way((249, 200), b)
+            self.refused("others that meet end to end come past all points", self.report(content), [a, b])
+        with self.subTest("laterals that end on a property line are no way"):
+            content = way(a, b) + way(j, (150, 320)) + way((350, 200), (350, 320)) + " 0.3 w" + way((60, 320), (440, 320))
+            self.assertEqual(choose_path(self.report(content), [a, b])["length_pt"], 400)
+
     def test_another_way_that_the_chosen_one_crosses(self):
         """The detour goes up, down over the straight way and up again, 800 pt; the straight way has 400 pt."""
         a, j, k, b = (50, 200), (150, 200), (350, 200), (450, 200)
