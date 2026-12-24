@@ -862,6 +862,18 @@ class ReadbackTests(BridgeCase):
                 self.refused("OLD_VERSION", self.plan, self.register(*rows), self.host())
                 self.assertEqual(make_plan(self.register(*rows), self.source, "A", self.fresh_copy())["operations"][0]["points"], moved)
 
+    def test_proposal_that_is_measured_or_listed_already(self):
+        near = by_hand("DUCT | S-M1 | synthetic run", [[383.1, 199.8], [100.4, 200.3]], "49.87 m")  # half a point off
+        register, receipt = self.hand(near)
+        measured = record(register, receipt, "agent", AT)[0]["markups"][0]
+        again, fresh = self.row(markup_id="AGAIN"), self.fresh_copy()
+        self.refused("SAME_TWICE", make_plan, self.register(measured, again), self.source, "A", fresh)
+        self.refused("SAME_TWICE", make_plan, self.register(self.row(), again), self.source, "A", fresh, markups=["AGAIN"])
+        trace = self.row(markup_id="TRACE", subject="QA CHECK - DO NOT SUM | S-M1 | trace", do_not_sum=True)
+        piece = self.row(markup_id="PIECE", pts=[[100, 220], [383.4646, 220]])
+        plan = make_plan(self.register(measured, trace, piece), self.source, "A", fresh)
+        self.assertEqual([op["markup_id"] for op in plan["operations"]], ["TRACE", "PIECE"])
+
     def test_real_example_of_this_repository(self):
         """synthetic_sheet_marked.pdf was saved by the real program; version and connector were not written down."""
         register = json.loads((ROOT / "examples/markup_register_synthetic.json").read_text(encoding="utf-8"))

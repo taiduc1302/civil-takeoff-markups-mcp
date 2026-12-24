@@ -33,7 +33,7 @@ from pathlib import Path
 
 from bridge_host import (AUTHOR, SHAPES, VERSION, Refused, asked, capability_refusals, classify, count_route, describe,
                          document_refusals, file_hash, problem, scale_refusals)
-from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, add_event, differs, digest, drawn_quantity, drawn_twice,
+from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, WITH_QUANTITY, add_event, differs, digest, drawn_quantity, drawn_twice,
                              fingerprint, moment, part, points, proposal_key, scale_problems, status_of, two_ratios,
                              typed_again, validate)
 from reconcile_quantity_preview import good_text, not_summed
@@ -44,6 +44,7 @@ from validate_evidence_register import load_json, utf8_output
 OPERATION = re.compile(r"\s*\|\s*(OP-[0-9A-F]{12})\s*\Z")
 BATCH = 50  # markups in one call; batches of about a hundred were safe with the real connector
 DONE = ("WRITTEN", "ALREADY_THERE")
+SAME_PLACE = ("plan_id", "page_index", "measurement_type", "do_not_sum")
 
 
 def now_text():
@@ -169,18 +170,22 @@ def chosen(register, markups=None):
 
 def register_refusals(register, rows, cropboxes):
     """What is wrong with the rows to draw. cropboxes: {index of the row: box} of the rows that fit the source."""
-    refusals, names = [], {}
+    refusals, names, measured = [], {}, [row for row in register["markups"] if status_of(row) in WITH_QUANTITY]
     for index, row in enumerate(register["markups"]):
+        if status_of(row) == "AI_PROPOSED" and points(part(row, "geometry")):  # also one that is left out this time
+            names.setdefault(operation_id(row), []).append(row)
         if not any(row is other for other in rows):
             continue
         refusals += row_refusals(row)
         pts, box = points(part(row, "geometry")), cropboxes.get(index)
         if box and any(not box[i] <= p[i] <= box[i + 2] for p in pts for i in (0, 1)):
             refusals.append(problem("register", "OFF_SHEET", "the geometry lies off the visible sheet", row["markup_id"]))
-        if pts:
-            names.setdefault(operation_id(row), []).append(row["markup_id"])
-    return refusals + [problem("register", "SAME_TWICE", f"one proposal is listed as {' and as '.join(ids)}")
-                       for ids in names.values() if len(ids) > 1]
+        refusals += [problem("register", "SAME_TWICE", f"this is measured already as {other['markup_id']}", row["markup_id"])
+                     for other in measured if all(other[key] == row[key] for key in SAME_PLACE) and same_shape(
+                         points(part(other, "geometry")), pts, row["measurement_type"] == "Area", ONE_SPOT)]
+    return refusals + [problem("register", "SAME_TWICE", "one proposal is listed as "
+                               + " and as ".join(row["markup_id"] for row in same))
+                       for same in names.values() if len(same) > 1 and any(row is other for row in same for other in rows)]
 
 
 def copy_refusals(source, target, register, rows, by_hand):
