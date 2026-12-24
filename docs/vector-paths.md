@@ -29,7 +29,7 @@ The segments of one drawing object follow each other as the file says, up to whe
 Refused, each with a list of the lines nearby, their style and the reason:
 
 - no line through the points, or more than one: a duplicate on top, a parallel existing service, a leader, the edge of a restoration area, a curve and its chord. A point between can decide it;
-- a line that fits while another one lies nearer to one of the points, or while lines of another style run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
+- a line that fits while another one lies nearer to one of the points, or while other lines run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
 - a way that would have to turn at a branch or change its style;
 - a closed outline, a line that comes past one of the points twice, and one that runs back over itself;
 - a line that is transparent, cut off by a clip or by the page, only the edge of a filled area, blank near one of its ends, or blank for more than 72 pt. A shorter blank, such as a label, is allowed and listed under `covered`;
