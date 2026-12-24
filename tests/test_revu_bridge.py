@@ -41,6 +41,12 @@ def by_hand(subject, pts, text, closed=False, more="", ratio=500):
 
 
 class BridgeCase(unittest.TestCase):
+    def approval_for(self, plan, saved):
+        """The approval, after the saved file took the place of the approved copy."""
+        approval = approve(plan, "Fictional Estimator", "SYN-1")
+        shutil.copy(saved, plan["target_pdf"])
+        return approval
+
     def fresh_copy(self):
         path = self.dir / "fresh.pdf"
         shutil.copy(self.source, path)
@@ -412,6 +418,10 @@ class WriteTests(BridgeCase):
         self.assertEqual(len(read_journal(self.copy)), whole.count(b"\n") + 1)
         path.write_bytes(whole.replace(b'"found"', b'"other"'))
         self.refused("EDITED", write, plan, approval, self.host())
+        for odd in (b'{"previous": null}\n', b'{"event": "found", "operations": [1], "previous": null}\n',
+                    b'{"event": "sending", "operations": {}, "previous": null}\n'):
+            path.write_bytes(odd)
+            self.refused("DAMAGED", write, plan, approval, self.host())
         path.write_bytes(b"x\n" + whole)
         self.refused("DAMAGED", write, plan, approval, self.host())
 
@@ -441,6 +451,89 @@ class WriteTests(BridgeCase):
         both = self.register(self.row(), self.row(pts=[[100, 220], [383.4646, 220]], markup_id="SECOND-PIECE"))
         self.assertEqual(len(self.plan(both, self.host())["operations"]), 2)  # two pieces of one plan row are no old version
         self.refused("ALREADY_IN_COPY", self.plan, self.register(self.row()))
+
+    def put_into_copy(self, *marks):
+        """The working copy after a person drew in it and saved it."""
+        shutil.copy(self.draw(*marks, start=self.copy), self.copy)
+
+    def test_measurement_in_the_copy_without_an_id_of_this_bridge(self):
+        moved = [[100, 220], [383.4646, 220]]
+        cases = {  # name: (kind, subject in the copy, points, row to draw)
+            "the same line, drawn by hand": ("OLD_VERSION", "DUCT | S-M1 | synthetic run", RUN, self.row()),
+            "an older line, drawn by hand": ("OLD_VERSION", "DUCT | S-M1 | synthetic run", moved, self.row()),
+            "the plan id in a free subject": ("OLD_VERSION", "Storm duct S-M1", moved, self.row(subject="Storm duct S-M1")),
+            "another name in the same place": ("ALREADY_IN_COPY", "Length measurement", RUN[::-1], self.row())}
+        whole = self.copy.read_bytes()
+        for name, (kind, subject, pts, row) in cases.items():
+            for more in ("", "/IRT 5 0 R"):
+                self.copy.write_bytes(whole)
+                self.put_into_copy(by_hand(subject, pts, "50.00 m", more=more))
+                with self.subTest(name=name, more=more):
+                    self.refused(kind, self.plan, self.register(row))
+                    self.refused(kind, self.plan, self.register(row), self.host())
+        self.copy.write_bytes(whole)
+        label = "<< /Type /Annot /Subtype /FreeText /Rect [ 1 2 3 4 ] /Subj (LABEL | S-M1 | note) /Contents (50.00 m) >>"
+        self.put_into_copy(by_hand("DUCT | R-S-M1 | other", moved, "50.00 m"), by_hand("Duct R-S-M1", moved, "50.00 m"),
+                           by_hand("Duct S-M10", moved, "50.00 m"), by_hand("DUCT | S-M2 | from S-M1 on", moved, "50.00 m"), label)
+        self.assertEqual(len(self.plan(self.register(self.row()), self.host())["operations"]), 1)
+
+    def test_renamed_copy_without_the_id_is_not_written_again(self):
+        self.written(self.register(self.row()))
+        with fitz.open(self.copy) as doc:
+            doc.xref_set_key(next(doc[0].annots()).xref, "Subj", "(DUCT | S-M1 | synthetic run)")
+            data = doc.tobytes()
+        self.copy = self.dir / "copy-v2.pdf"
+        self.copy.write_bytes(data)
+        self.refused("OLD_VERSION", self.plan, self.register(self.row()), self.host())
+
+    def test_lost_id_after_a_broken_run_is_not_sent_again(self):
+        def cut(mark):
+            return dict(mark, subject=mark["subject"][:-3])
+        whole = self.copy.read_bytes()
+        for name, fail in (("killed", None), ("late", {"add_markups": ["timeout late"]}),
+                           ("not looked up", {"add_markups": ["timeout after"], "list_markups": [None, HostTimeout()]})):
+            with self.subTest(name=name):
+                self.copy = self.dir / f"{name}.pdf"
+                self.copy.write_bytes(whole)
+                plan, host = self.plan(self.register(self.row()), self.host()), self.host(distort=cut, fail=fail)
+                approval, real = approve(plan, "Fictional Estimator", "SYN-1"), host.add_markups
+                if name == "killed":
+                    def killed(payload):
+                        real(payload)
+                        host.add_markups = real
+                        raise KeyboardInterrupt
+                    host.add_markups = killed
+                    with self.assertRaises(KeyboardInterrupt):
+                        write(plan, approval, host)
+                else:
+                    self.assertIn(self.states(write(plan, approval, host))[0], ("UNKNOWN", "NOT_WRITTEN"))
+                for _ in range(2):
+                    self.assertEqual(self.states(write(plan, approval, host)), ["WRONG_ID"])
+                self.assertEqual((host.calls.count("add_markups"), len(host.doc[0].annot_xrefs())), (1, 1))
+
+    def test_unsaved_markup_of_somebody_else_is_not_saved_with_ours(self):
+        plan = self.plan(self.reg, self.host())
+        approval, host = approve(plan, "Fictional Estimator", "SYN-1"), self.host(fail={"save": [False]})
+        write(plan, approval, host)
+        host.doc[0].add_rect_annot((10, 10, 50, 50)).set_info(title="Somebody")
+        before = self.copy.read_bytes()
+        self.refused("UNSAVED", write, plan, approval, host)
+        self.assertEqual(self.copy.read_bytes(), before)
+
+    def test_source_that_was_replaced_after_the_approval(self):
+        plan = self.plan(self.reg, self.host())
+        self.source.write_bytes(self.source.read_bytes() + b"\n")
+        self.refused("MISMATCH", write, plan, approve(plan, "Fictional Estimator", "SYN-1"), self.host())
+
+    def test_result_survives_a_lock_that_somebody_deleted(self):
+        host, plan = self.host(), self.plan(self.reg, self.host())
+        real = host.save
+
+        def save():
+            Path(f"{self.copy}.lock").unlink()
+            return real()
+        host.save = save
+        self.assertEqual(write(plan, approve(plan, "Fictional Estimator", "SYN-1"), host)["result"], "WRITTEN")
 
     def test_markup_on_a_wrong_page_or_without_its_id_is_not_sent_a_second_time(self):
         for name, distort, fail, first in (
@@ -676,13 +769,54 @@ class ReadbackTests(BridgeCase):
         plan = self.plan(register)
         subject = plan["operations"][0]["payload"]["properties"]["subject"]
         saved = self.draw(by_hand(subject, RUN, "50.00 m"))
+        for host in ({}, {"created_by": "mcp"}, {"created_by": None}, None):
+            self.refused("WHO_DREW", read_back, plan, saved, host=host)
         self.refused("MISSING", read_back, plan, saved, host=sent)
         good = approve(plan, "Fictional Estimator", "SYN-1")
         self.refused("OTHER_PLAN", read_back, plan, saved, host=sent, approval=dict(good, plan_digest="0" * 64))
+        for changed in ({"by": "Somebody Else"}, {"at": "1999-01-01T00:00:00Z"}, {"authenticated": True}):
+            self.refused("EDITED", read_back, plan, saved, host=sent, approval={**good, **changed})
+        receipt = read_back(plan, saved, host=sent, approval=good)
+        self.assertIn("the approval was for copy.pdf, and this is another file", receipt["operations"][0]["problems"])
+        self.assertEqual(record(register, receipt, "agent")[:2], (register, []))
+        shutil.copy(saved, self.copy)  # the agent wrote into the approved copy
         receipt = read_back(plan, saved, host=sent, approval=good)
         self.assertEqual((receipt["approval"]["reference"], receipt["route"]), ("SYN-1", "by hand"))
         self.assertEqual(record(register, receipt, "agent")[0]["markups"][0]["created_by"], "MCP")
         self.assertEqual(capability_tier("Length", dict(self.host().describe(), stand_in=False), [receipt]), "CURRENT_SURFACE_EXPOSED")
+
+    def test_one_operation_id_twice_is_open_also_if_one_is_grouped(self):
+        plan = self.plan(self.register(self.row()))
+        mark = by_hand(plan["operations"][0]["payload"]["properties"]["subject"], RUN, "50.00 m")
+        for more in ("", "/IRT 5 0 R"):
+            receipt = self.hand(mark, mark[:-2] + more + " >>")[1]
+            self.assertEqual((receipt["result"], receipt["operations"][0]["problems"]),
+                             ("OPEN", ["2 markups in the saved file carry this operation id"]))
+
+    def test_measurement_of_an_unknown_kind_is_named_and_counts_as_a_second_one(self):
+        mark = by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m")
+        odd = by_hand("DUCT | S-M9 | extra", [[100, 400], [300, 400]], "35.28 m").replace("Types 130", "Types 134")
+        receipt = self.hand(mark, odd)[1]
+        self.assertEqual([extra["subject"] for extra in receipt["measurements_not_in_the_plan"]], ["DUCT | S-M9 | extra"])
+        receipt = self.hand(mark, mark.replace("Types 130", "Types 134"))[1]
+        self.assertIn("2 measurements in the saved file carry the plan id", receipt["operations"][0]["problems"][0])
+
+    def test_one_markup_does_not_serve_two_rows(self):
+        register = self.register(self.row(), self.row(pts=[[100, 200], [383.4646, 200.5]], markup_id="SECOND-PIECE"))
+        receipt = read_back(self.plan(register), self.draw(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m")),
+                            host={"created_by": "GUI", "host_version": "21.10"})
+        self.assertEqual([op["state"] for op in receipt["operations"]], ["RECONCILED", "OPEN"])
+        self.assertIn("already taken for", receipt["operations"][1]["problems"][0])
+
+    def test_edited_receipt_is_not_recorded(self):
+        register, receipt = self.hand(by_hand("DUCT | S-M1 | synthetic run", [[100, 200], [380, 200]], "49.39 m"))
+        self.assertEqual(receipt["result"], "OPEN")
+        receipt["operations"][0]["problems"] = []
+        self.assertIn("it was edited", record(register, receipt, "agent")[2][0]["why"])
+        for key in ("host", "operations"):
+            self.refused("INCOMPLETE", record, register, {name: value for name, value in receipt.items() if name != key}, "agent")
+        del receipt["operations"][0]["rests_on"]
+        self.refused("INCOMPLETE", record, register, receipt, "agent")
 
     def test_label_with_the_plan_id_is_not_taken_for_the_measurement(self):
         label = "<< /Type /Annot /Subtype /FreeText /Rect [ 1 2 3 4 ] /Subj (LABEL | S-M1 | note) /Contents (50.00 m) >>"
@@ -719,12 +853,14 @@ class ReadbackTests(BridgeCase):
         sheet = ROOT / "examples/synthetic_sheet.pdf"
         shutil.copy(sheet, self.dir / "work.pdf")
         plan = make_plan(register, sheet, "A", self.dir / "work.pdf")
-        receipt = read_back(plan, ROOT / "examples/synthetic_sheet_marked.pdf")
+        self.refused("WHO_DREW", read_back, plan, ROOT / "examples/synthetic_sheet_marked.pdf", host={"host_version": "0.0"})
+        receipt = read_back(plan, ROOT / "examples/synthetic_sheet_marked.pdf", host={"created_by": "MCP"},
+                            approval=self.approval_for(plan, ROOT / "examples/synthetic_sheet_marked.pdf"))
         updated, recorded, still_open = record(register, receipt, "agent")
         self.assertEqual((receipt["result"], updated, recorded), ("RECONCILED", register, []))
         self.assertTrue(all("exact version of the program" in entry["why"] for entry in still_open))
         # With a version, here an invented one, the same file moves both rows.
-        receipt = read_back(plan, ROOT / "examples/synthetic_sheet_marked.pdf", host={"host_version": "0.0"})
+        receipt = read_back(plan, ROOT / "examples/synthetic_sheet_marked.pdf", host={"host_version": "0.0", "created_by": "GUI"})
         updated, recorded, still_open = record(register, receipt, "agent")
         self.assertEqual((recorded, still_open), (["MUACCEXIPACWGRDZ", "UFVWCXDAJBVLHMIE"], []))
         self.assertEqual([row["computed_quantity"] for row in updated["markups"]], [73.4, 66.0])
@@ -821,8 +957,13 @@ class CommandTests(BridgeCase):
         code, text = self.call("approve", plan, "--by", "F", "--ref", "SYN-1", "--out", self.file("a.json"))
         self.assertEqual((code, "typed at a terminal" in text), (2, True))
         saved = self.draw(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"))
-        code, text = self.call("readback", plan, register, "--saved", saved, "--by", "agent", "--receipt", self.file("r.json"),
-                               "--out", self.file("register-2.json"), "--host-version", "21.10")
+        common = ["readback", plan, register, "--saved", saved, "--by", "agent", "--host-version", "21.10"]
+        receipt, out = self.file("r.json"), self.file("register-2.json")
+        for wrong in (["--receipt", out, "--out", out], ["--receipt", receipt, "--out", self.dir / "nowhere" / "r2.json"],
+                      ["--receipt", receipt, "--out", out]):  # one name twice; no such folder; nobody said who drew it
+            self.assertEqual(self.call(*common, *wrong, *(["--created-by", "GUI"] if wrong[1:] != [receipt, "--out", out] else []))[0], 2)
+            self.assertFalse(receipt.exists() or out.exists())
+        code, text = self.call(*common, "--created-by", "GUI", "--receipt", receipt, "--out", out)
         self.assertEqual((code, json.loads(text)["measured"]), (0, ["HAND0"]))
 
     def test_refusals_end_with_exit_2_and_leave_nothing(self):

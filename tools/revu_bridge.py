@@ -37,7 +37,7 @@ from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, add_event, differs
                              fingerprint, moment, part, points, proposal_key, scale_problems, status_of, two_ratios,
                              validate)
 from reconcile_quantity_preview import good_text, not_summed
-from saved_markups import read_saved
+from saved_markups import path_length, read_saved, ring_area
 from validate_candidates import parse_path
 from validate_evidence_register import load_json, utf8_output
 
@@ -126,6 +126,8 @@ def row_refusals(row):
         refusals.append(problem("register", "DRAWN_TWICE", "the path runs twice over the same stretch", name))
     if kind == "Area" and crosses_itself(pts):
         refusals.append(problem("register", "CROSSES_ITSELF", "the outline crosses itself", name))
+    elif (path_length(pts) if kind == "Length" else ring_area(pts) / max(path_length(pts), SAME_POINT)) < SAME_POINT:
+        refusals.append(problem("register", "NO_GEOMETRY", "the path has no length, or the outline no area", name))
     return refusals
 
 
@@ -193,16 +195,35 @@ def copy_refusals(source, target, register, rows, by_hand):
              for text in same_sheets(source, target, {row["page_index"] for row in rows})]
     known = {row["markup_id"] for row in register["markups"]} | {
         operation_id(row) for row in register["markups"] if points(part(row, "geometry"))}
-    drawn, plans = {operation_id(row) for row in rows}, {row["plan_id"] for row in rows}
-    for mark in read_saved(target)["markups"]:
-        name, plan_ids = operation_in(mark["subject"]), [text.strip() for text in mark["subject"].split("|")][1:2]
-        if by_hand and name in drawn:
+    drawn, saved = {operation_id(row) for row in rows}, read_saved(target)
+    for mark in saved["markups"] + saved["grouped_or_replies"]:
+        name = operation_in(mark["subject"])
+        if name in drawn and (by_hand or mark not in saved["markups"]):
             found.append(problem("document", "ALREADY_IN_COPY", f"{name} is in the working copy already; read it back, or start "
                                  "from a fresh copy"))
-        elif name and not known & {name, mark["native_id"]} and plans & set(plan_ids):
-            found.append(problem("document", "OLD_VERSION", f"the working copy still has {name}, another version of "
-                                 f"{plan_ids[0]}; a person removes it, or start from a fresh copy"))
+        elif mark["looks_measured"] and not known & {name, mark["native_id"]}:
+            found += [problem("document", kind, f"the working copy has {name or mark['subject']!r}, {why} {row['plan_id']}; a person "
+                              "removes it, or start from a fresh copy")
+                      for row in rows for kind, why in [taken_for(mark, row)] if kind]
     return found
+
+
+def taken_for(mark, row):
+    """(kind, words) if this measurement stands for the row already, whatever its subject looks like; or (None, None)."""
+    if carries_plan_id(mark["subject"], row["plan_id"]):
+        return "OLD_VERSION", "a measurement with the plan id"
+    if mark["page_index"] == row["page_index"] and mark["measurement_type"] in (None, row["measurement_type"]) and same_shape(
+            mark["points"], points(row["geometry"]), row["measurement_type"] == "Area", ONE_SPOT):
+        return "ALREADY_IN_COPY", "a measurement in the place of"
+    return None, None
+
+
+def carries_plan_id(subject, plan_id):
+    """SCOPE | plan id | description. In a subject of another form the plan id counts wherever it stands as a word."""
+    parts = [text.strip() for text in without_operation(subject).split("|")]
+    if len(parts) > 1:
+        return parts[1] == plan_id
+    return re.search(rf"(?<![\w-]){re.escape(plan_id)}(?![\w-]|\.\d)", subject) is not None
 
 
 def preflight(register, source_pdf, revision, target, transport=None, markups=None):
@@ -263,9 +284,10 @@ def approve(plan, by, reference, at=None):
     """The record that somebody let this exact payload be written into this exact file by this host."""
     if not good_text(by) or not good_text(reference):
         raise Refused([problem("approval", "INCOMPLETE", "who approves and under which reference are required")])
-    return {"schema_version": 1, "kind": "approval to write", "plan_digest": checked_plan(plan)["digest"], "by": by,
+    made = {"schema_version": 1, "kind": "approval to write", "plan_digest": checked_plan(plan)["digest"], "by": by,
             "reference": reference, "at": at or now_text(), "authenticated": False,
             "note": "approval to write proposals into a copy, not a review of any quantity"}
+    return {**made, "digest": fingerprint(made)}
 
 
 def approval_refusals(plan, approval):
@@ -278,6 +300,9 @@ def approval_refusals(plan, approval):
         return [problem("approval", "FUTURE", "the approval is dated in the future")]
     if approval.get("plan_digest") != plan["digest"]:
         return [problem("approval", "OTHER_PLAN", "the approval is for another payload, file or host; ask again")]
+    if approval.get("authenticated") is not False or \
+            approval.get("digest") != fingerprint({key: value for key, value in approval.items() if key != "digest"}):
+        return [problem("approval", "EDITED", "the approval is not the one that was given; ask again")]
     return []
 
 
@@ -316,6 +341,9 @@ def read_journal(target):
             continue
         if not isinstance(entry, dict) or entry.get("previous") != (fingerprint(entries[-1]) if entries else None):
             raise Refused([problem("journal", "EDITED", f"line {number} of the journal does not follow the one before it")])
+        if not isinstance(entry.get("event"), str) or not isinstance(entry.get("operations", {}), dict) \
+                or entry["event"] == "sending" and not isinstance(entry.get("plan"), str):
+            raise Refused([problem("journal", "DAMAGED", f"line {number} of the journal is not one of this bridge")])
         entries.append(entry)
     return entries
 
@@ -344,7 +372,7 @@ class Journal:
         return self
 
     def __exit__(self, *_):
-        self.lock.unlink()
+        self.lock.unlink(missing_ok=True)  # somebody may have deleted it; what was written must still be reported
 
     def add(self, event, **fields):
         entry = {"event": event, "at": now_text(), **fields, "previous": fingerprint(self.entries[-1]) if self.entries else None}
@@ -491,7 +519,9 @@ def write(plan, approval, transport, batch_size=BATCH):
     if refusals:
         raise Refused(refusals)
     target, operations = Path(plan["target_pdf"]), plan["operations"]
-    if Path(plan["source_pdf"]).is_file() and target.is_file() and target.samefile(plan["source_pdf"]):
+    if not Path(plan["source_pdf"]).is_file() or file_hash(plan["source_pdf"]) != plan["source_sha256"]:
+        raise Refused([problem("source", "MISMATCH", "the source PDF is gone or is another file now")])
+    if target.is_file() and target.samefile(plan["source_pdf"]):
         raise Refused([problem("document", "IS_THE_SOURCE", "the target is the source PDF itself; markups go into a copy")])
     with Journal(target) as journal:
         if describe(transport) != plan["host"]:
@@ -508,6 +538,10 @@ def write(plan, approval, transport, batch_size=BATCH):
         words = last_words(journal.entries)
         there, seen = look_up(transport, plan, [op["operation_id"] for op in operations if op["operation_id"] in words])
         before, states, waiting = file_hash(target), {}, []
+        new = sorted(seen - set(plan["target_markups"]) - {native_id for listed in there.values() for native_id in listed})
+        unsettled = {name for name, ids in there.items() if not ids and words.get(name, ("",))[0] in ("sending", "not there", "without its id")}
+        if new and not unsettled and "None" not in plan["target_markups"]:
+            raise Refused([problem("document", "UNSAVED", f"the document has markups that the approved file has not: {', '.join(new)}")])
         for op in operations:
             name = op["operation_id"]
             event, native_id = words.get(name, (None, None))
@@ -524,6 +558,8 @@ def write(plan, approval, transport, batch_size=BATCH):
                                      "working copy starts again")
             elif event == "without its id":
                 states[name] = nameless("an earlier call may have drawn it without one")
+            elif new and name in unsettled:
+                states[name] = nameless(f"{', '.join(new)} appeared since it was sent")
             else:
                 waiting.append(op)
         while waiting and all(entry["state"] in DONE for entry in states.values()):
@@ -624,15 +660,17 @@ def same_shape(a, b, closed, within):
     return False
 
 
-def find_saved(op, marks, by_hand):
+def find_saved(op, marks, grouped, by_hand):
     """(markup, how it was found, problems) for one operation in the saved file."""
-    named = [mark for mark in marks if operation_in(mark["subject"]) == op["operation_id"]]
+    named = [mark for mark in marks + grouped if operation_in(mark["subject"]) == op["operation_id"]]
+    if len(named) == 1 and not any(named[0] is mark for mark in marks):
+        return None, None, ["it is grouped with another markup or a reply to it; take it out of the group and save again"]
     if named:
         return (named[0], "operation id", []) if len(named) == 1 else \
             (None, None, [f"{len(named)} markups in the saved file carry this operation id"])
     if not by_hand:
         return None, None, ["it is not in the saved file"]
-    carry = [mark for mark in marks if mark["measurement_type"]
+    carry = [mark for mark in marks if mark["looks_measured"]
              and [text.strip() for text in mark["subject"].split("|")][1:2] == [op["plan_id"]]]
     return (carry[0], "plan id", []) if len(carry) == 1 else \
         (None, None, [f"{len(carry)} measurements in the saved file carry the plan id {op['plan_id']}; one is needed"])
@@ -703,13 +741,14 @@ def read_back(plan, saved_pdf, written=None, host=None, approval=None):
         for text in same_sheets(plan["source_pdf"], saved_pdf, {op["page_index"] for op in operations})]
     if refusals:
         raise Refused(refusals)
-    results, used = [], {}
+    if written is None and (host or {}).get("created_by") not in ("GUI", "MCP"):
+        raise Refused([problem("receipt", "WHO_DREW", "say who drew it: GUI for a person in the program, MCP for an agent")])
+    target, results, used = Path(plan["target_pdf"]), [], {}
+    elsewhere = (written or approval) and not (target.is_file() and file_hash(target) == report["file_sha256"])
     for op in operations:
         name = op["operation_id"]
         wrote = written["operations"][name] if written else state("BY_HAND")
-        mark, how, problems = find_saved(op, report["markups"], by_hand=written is None)
-        if mark is None and any(operation_in(other["subject"]) == name for other in report["grouped_or_replies"]):
-            problems = ["it is grouped with another markup or a reply to it; take it out of the group and save again"]
+        mark, how, problems = find_saved(op, report["markups"], report["grouped_or_replies"], by_hand=written is None)
         if mark:
             problems = mark_problems(op, mark, how, wrote["native_id"])
             if id(mark) in used:
@@ -717,6 +756,8 @@ def read_back(plan, saved_pdf, written=None, host=None, approval=None):
             used[id(mark)] = name
         if wrote["state"] not in (*DONE, "BY_HAND"):
             problems.append(f"write: {wrote['state']}, {wrote['reason']}")
+        if elsewhere:
+            problems.append(f"the approval was for {Path(plan['target_pdf']).name}, and this is another file")
         results.append({
             **{key: op[key] for key in ("operation_id", "markup_id", "plan_id", "expected_quantity", "unit", "rests_on")},
             "state": "OPEN" if problems else "RECONCILED", "found_by": how, "problems": problems,
@@ -734,7 +775,7 @@ def read_back(plan, saved_pdf, written=None, host=None, approval=None):
             "host_authenticated": False, "approval": written["approval"] if written else approval,
             "source_sha256": plan["source_sha256"], "source_revision": plan["source_revision"], "saved_pdf_sha256": report["file_sha256"], "operations": results,
             "measurements_not_in_the_plan": [{"native_id": mark["native_id"], "subject": mark["subject"]} for mark in marks
-                                             if mark["measurement_type"] and id(mark) not in used],
+                                             if mark["looks_measured"] and id(mark) not in used],
             "warning": "SIMULATED: no program measured this" if stand_in else "NOT APPROVED / NOT FOR BID"}
 
 
@@ -746,15 +787,20 @@ def record(register, receipt, by, at=None):
     """
     if not isinstance(receipt, dict) or receipt.get("kind") != "bridge receipt":
         raise Refused([problem("receipt", "MISSING", "expected a receipt made by the readback step")])
+    needed = {"markup_id", "state", "problems", "rests_on", "native_readback", "saved_subject"}
+    if not {"operations", "host", "route", "stand_in"} <= set(receipt) or not all(needed <= set(item) for item in receipt["operations"]):
+        raise Refused([problem("receipt", "INCOMPLETE", "a field of the receipt is missing")])
     errors = validate(register)[0]
     if errors:
         raise Refused([problem("register", "MALFORMED", text) for text in errors])
     register, at, recorded, still_open = copy.deepcopy(register), at or now_text(), {}, []
     places = {row["markup_id"]: index for index, row in enumerate(register["markups"])}
     version = (receipt["host"] or {}).get("host_version")
-    created_by = "MCP" if receipt["route"] == "bridge" else (receipt["host"] or {}).get("created_by", "GUI")
+    created_by = "MCP" if receipt["route"] == "bridge" else receipt["host"]["created_by"]
     for result in receipt["operations"]:
         name, why = result["markup_id"], list(result["problems"])
+        if result["state"] != "RECONCILED" and not why:
+            why.append("the receipt says OPEN and gives no reason; it was edited")
         if receipt["stand_in"]:
             why.append("simulated by the stand-in; a simulated number moves no status")
         if not isinstance(version, str) or not VERSION.fullmatch(version):
@@ -787,9 +833,9 @@ def record(register, receipt, by, at=None):
 
 def save_new(path, value):
     """New files only: an earlier step is never overwritten."""
-    text = value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False) + "\n"
+    data = (value if isinstance(value, str) else json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
     with open(path, "xb") as target:
-        target.write(text.encode("utf-8"))
+        target.write(data)
 
 
 @contextlib.contextmanager
@@ -834,8 +880,8 @@ def parser():
     made.add_argument("--written", help="the result of the write command, if there was one")
     made.add_argument("--by", required=True, help="who records this")
     made.add_argument("--host-version", help="exact version of the program that saved the file, like 21.10; without it no status moves")
-    made.add_argument("--created-by", choices=("GUI", "MCP"), default="GUI",
-                      help="MCP if an agent sent the payload over its own connection; that needs --approval")
+    made.add_argument("--created-by", choices=("GUI", "MCP"),
+                      help="without --written: GUI if a person drew it, MCP if an agent sent the payload; that needs --approval")
     made.add_argument("--approval", help="the approval to write, if the payload was sent by an agent")
     made.add_argument("--receipt", required=True, help="new file for the receipt")
     made.add_argument("--out", required=True, help="new file for the register")
@@ -883,9 +929,10 @@ def main(argv=None):
     args = parser().parse_args(argv)
     utf8_output()
     try:
-        for name in ("out", "receipt", "checklist"):  # before anything is written, not after
-            if getattr(args, name, None) and Path(getattr(args, name)).exists():
-                raise ValueError(f"{getattr(args, name)} exists already; every step makes a new file")
+        new = [Path(value).absolute() for name in ("out", "receipt", "checklist") for value in [getattr(args, name, None)] if value]
+        for path in new:  # before anything is written, not after
+            if path.exists() or new.count(path) > 1 or not path.parent.is_dir():
+                raise ValueError(f"{path.name}: every step makes a new file of its own, in a folder that is there")
         report, code = run(args)
     except (OSError, ValueError, RuntimeError, ImportError) as exc:
         print(f"REFUSED: {exc}")
