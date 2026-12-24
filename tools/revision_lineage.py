@@ -29,8 +29,8 @@ import re
 from collections import Counter
 from pathlib import Path
 
-from markup_register import (SAME_POINT, WITH_QUANTITY, changed_values, check, compare, fingerprint, part, points, status_of,
-                             validate)
+from markup_register import (SAME_POINT, WITH_QUANTITY, changed_values, check, compare, fingerprint, not_moved, part, points,
+                             status_of, validate)
 from reconcile_quantity_preview import good_hash, good_id, good_quantity, good_text
 from register_proposals import add_proposals, as_text, json_name, now, plan_name, same_shape, write_new
 from validate_evidence_register import load_json, utf8_output
@@ -465,6 +465,13 @@ def complete_rows(register):
             if index not in gaps and status_of(row) in WITH_QUANTITY}
 
 
+def sent_back_between(row, between, registers):
+    """Why this plan row was sent back on the revisions in between, also if it was corrected there afterwards."""
+    return [f"it was sent back on revision {entry['revision']}: {event['reason']}"
+            for entry in between for other in registers.get(entry["revision"], {}).get("markups", ())
+            if plan_name(other) == plan_name(row) for event in other["events"] if event["to"] == "REJECTED-REWORK"]
+
+
 def compare_revisions(lineage, registers, old, new=None, pdfs=None):
     """What a newer revision means for every measurement of an older one. Nothing is taken over.
 
@@ -503,15 +510,18 @@ def compare_revisions(lineage, registers, old, new=None, pdfs=None):
                                                 f"is not labelled {row['page_label']}"]}
         twins = [other for other in theirs["markups"] if plan_name(other) == plan_name(row)] if theirs else []
         rows.append({"plan_id": row["plan_id"], "result": "REVIEW_REQUIRED" if state["same"] else "STALE",
-                     "reasons": state["reasons"] or [f"the sheet is the same, but this was measured on revision "
-                                                     f"{old_entry['revision']}; it does not count for "
-                                                     f"{new_entry['revision']}"],
+                     "reasons": (state["reasons"] or [f"the sheet is the same, but this was measured on revision "
+                                                      f"{old_entry['revision']}; it does not count for "
+                                                      f"{new_entry['revision']}"])
+                     + sent_back_between(row, between, registers),
                      "before": side(row, row["markup_id"] in done),
                      "now": [dict(side(other, other["markup_id"] in done_there), differences=apart(row, other))
                              for other in twins] or f"not in the register of revision {new_entry['revision']}"})
     had = {plan_name(row) for row in mine["markups"]} if mine else set()
     gaps = [f"revision {entry['revision']} has no register here; its measurements were not compared"
             for entry, register in ((old_entry, mine), (new_entry, theirs)) if register is None]
+    gaps += [f"the register of revision {entry['revision']} in between is missing, so it is not known what was sent back there"
+             for entry in between if entry["registers"] and entry["revision"] not in registers]
     return {"schema_version": VERSION, "result": "REVIEW_REQUIRED", "from": old_entry["revision"],
             "to": new_entry["revision"], "in_between": [entry["revision"] for entry in between],
             "sheets": sheets, "new_sheets": new_sheets, "measurements": rows,
@@ -545,15 +555,14 @@ def carry_over(lineage, registers, old, plan_ids, by, at, onto=None):
             continue
         row = rows[0]
         same, index, reasons = sheet_state(old_entry, new_entry, row["page_label"], row["page_index"])
-        sent_back = [f"{plan_id}: it was sent back on revision {entry['revision']}: {other['events'][-1]['reason']}"
-                     for entry in between for other in registers.get(entry["revision"], {}).get("markups", ())
-                     if plan_name(other) == plan_name(row) and status_of(other) == "REJECTED-REWORK"]
+        sent_back = sent_back_between(row, between, registers)
         if sent_back:
-            problems += sent_back
+            problems += [f"{plan_id}: {text}" for text in sent_back]
         elif not same:
             problems.append(f"{plan_id}: {'; '.join(reasons)}. Read the geometry from the new sheet")
-        elif status_of(row) == "REJECTED-REWORK":
-            problems.append(f"{plan_id}: it was sent back on revision {old}: {row['events'][-1]['reason']}")
+        elif status_of(row) == "REJECTED-REWORK" or not_moved(row):  # or it still has the geometry that was sent back
+            reason = [event["reason"] for event in row["events"] if event["to"] == "REJECTED-REWORK"][-1]
+            problems.append(f"{plan_id}: it was sent back on revision {old}: {reason}")
         else:
             kept = {key: row[key] for key in ("plan_id", "subject", "measurement_type", "unit", "do_not_sum", "page_label",
                                               "geometry", "bid_item_id", "station") if row.get(key) is not None}

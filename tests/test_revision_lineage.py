@@ -525,6 +525,43 @@ class CarryTests(ThreeRevisions):
         with self.assertRaisesRegex(ValueError, "register of revision B is missing"):
             carry()
 
+    def three_alike(self, before, between):
+        """carry_over() and compare_revisions() from A on, for one drain. The drawing is the same on A, B and C."""
+        found = None
+        for name in "ABC":
+            found = add_revision(found, name, dict(read_sheets(self.pdf["A"]), pdf_sha256=name.lower() * 64))
+        found["revisions"][0]["registers"] = [{"file": "a.json", "sha256": "1" * 64}]
+        found["revisions"][1]["registers"] = [{"file": "b.json", "sha256": "2" * 64}]
+        registers = {"A": register(before), "B": register(between)}
+        return (lambda: carry_over(found, registers, "A", ["S-D1"], "agent", AT),
+                compare_revisions(found, registers, "A")["measurements"][0])
+
+    @staticmethod
+    def corrected(old, new):
+        """The row sent back, and then measured again with the values of another one."""
+        old = add_event(old, "REJECTED-REWORK", "agent", AT, reason="this is the abandoned pipe")
+        for state in ("MEASURED", "QA_CHECKED"):
+            old = add_event(dict(copy.deepcopy(new), events=old["events"]), state, "agent", AT)
+        return old
+
+    def test_a_row_that_was_corrected_in_between_is_not_carried_from_before(self):
+        before, wrong, right = (row("S-D1", pts, metres, 1, "C-102", name, name.lower() * 64) for pts, metres, name in
+                                ((DRAIN, 25, "A"), (DRAIN, 25, "B"), (MAIN_A, 50, "B")))
+        carry, line = self.three_alike(before, self.corrected(wrong, right))
+        with self.assertRaisesRegex(ValueError, "S-D1: it was sent back on revision B: this is the abandoned pipe"):
+            carry()
+        self.assertIn("it was sent back on revision B: this is the abandoned pipe", line["reasons"])
+
+    def test_geometry_that_was_sent_back_and_never_moved_is_not_carried(self):
+        before = row("S-D1", DRAIN, 25, 1, "C-102", "A", "a" * 64)
+        other_scale = copy.deepcopy(before)
+        other_scale["scale"]["verified"]["basis"] = "another printed bar"
+        between = row("S-D1", DRAIN, 25, 1, "C-102", "B", "b" * 64)
+        with self.assertRaisesRegex(ValueError, "S-D1: it was sent back on revision A: this is the abandoned pipe"):
+            self.three_alike(self.corrected(before, other_scale), between)[0]()
+        moved = row("S-D1", MAIN_A, 50, 1, "C-102", "A", "a" * 64)
+        self.assertEqual(self.three_alike(self.corrected(before, moved), between)[0]()[1]["result"], "ADDED")
+
     def test_dry_run_and_broken_run_write_nothing(self):
         path = self.lineage("AB", "A")
         before = sorted(os.listdir(path.parent))
