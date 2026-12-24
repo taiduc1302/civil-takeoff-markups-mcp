@@ -146,10 +146,12 @@ class DigestTests(unittest.TestCase):
         with fitz.open() as doc:
             doc.new_page()
             doc.save(self.dir / "locked.pdf", encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
-        for name in ("text.pdf", "locked.pdf", "none.pdf"):
+        (self.dir / "empty.pdf").write_bytes(b"")
+        for name in ("text.pdf", "locked.pdf", "none.pdf", "empty.pdf"):
             with self.subTest(name=name), contextlib.redirect_stdout(io.StringIO()) as said:
                 self.assertEqual(main(["add", str(self.dir / name), "--revision", "A"]), 2)
                 self.assertIn("REFUSED", said.getvalue())
+                self.assertNotIn(self.dir.name, said.getvalue())
 
 
 class ThreeRevisions(unittest.TestCase):
@@ -225,6 +227,8 @@ class LineageTests(ThreeRevisions):
     def test_lineage_file_that_cannot_be_read_stops_every_step(self):
         path = self.lineage("AB")
         broken = path.parent / "lineage-9.json"
+        broken.write_text(path.read_text(encoding="utf-8").replace('"C-102"', '"C-103"', 1), encoding="utf-8")  # A, by hand
+        self.assertIn("lineage-9.json is a damaged lineage: revisions[1]: does not follow", self.run_main("check", path, code=2))
         broken.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
         for argv in (("check", path), ("compare", path, "--from", "A"),
                      ("add", self.pdf["C"], "--revision", "C", "--lineage", path),
@@ -339,7 +343,7 @@ class LineageTests(ThreeRevisions):
                 self.assertEqual(notes(before, name),
                                  [f"revision {before} is followed by {name}; is one missing, or are they out of order?"])
         for before, name in (("Rev 1", "Rev 2"), ("R09", "r10"), ("a", "B"), ("IFT", "IFC"), ("Rev 1", "Addendum 5"),
-                             ("IFT 2026-01-05", "IFT 2026-02-17")):
+                             ("IFT 2026-01-05", "IFT 2026-01-17")):
             with self.subTest(before=before, name=name):
                 self.assertEqual(notes(before, name), [])
 

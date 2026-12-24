@@ -285,6 +285,11 @@ class SharedStretchTests(unittest.TestCase):
             for other in (across, branch):
                 with self.subTest(degrees=degrees, other=other):
                     self.assertEqual((length_on(other, base), length_on(base, other)), (0, 0))
+        bend = [[100, -100], [200, 0], [200 + 150 * math.cos(math.radians(11.25)), 150 * math.sin(math.radians(11.25))]]
+        self.assertEqual((length_on(bend, base), length_on(base, bend)), (0, 0))  # steep before the line and flat after it
+        flat = [[200 - 150 * math.cos(math.radians(5)), -150 * math.sin(math.radians(5))],
+                [200 + 150 * math.cos(math.radians(5)), 150 * math.sin(math.radians(5))]]
+        self.assertAlmostEqual(length_on(flat, base), 2 / math.sin(math.radians(5)), places=3)  # nearly side by side
         beside = [[200, 0], [220, 0], [300, 30]]  # 20 points on the line, and then away from it
         self.assertAlmostEqual(length_on(beside, base), 20 + 1 / math.sin(math.atan2(30, 80)), places=3)
 
@@ -444,6 +449,12 @@ class ExportTests(unittest.TestCase):
         def step_remark(parts):
             parts["review"]["ID-S-M1"][0]["by"] = "somebody"
 
+        def backwards(parts):
+            parts["review"]["ID-S-M1"][1]["at"] = "2026-12-22T20:00:00Z"
+
+        def no_hash(parts):
+            parts["source"]["lineage"][0]["register_sha256"].insert(0, "none")
+
         def skipped_step(parts):
             del parts["review"]["ID-S-M1"][1]
 
@@ -468,7 +479,7 @@ class ExportTests(unittest.TestCase):
                               (dropped, "excluded: "), (dropped_from_nowhere, "excluded: "),
                               (no_first_step, "starts with AI_PROPOSED"), (step_remark, "malformed step"),
                               (skipped_step, "AI_PROPOSED"), (nobody_decided, "ESTIMATOR_REVIEWED"),
-                              (name_in_it, "name of a person")):
+                              (name_in_it, "name of a person"), (backwards, "dated before"), (no_hash, "source: ")):
             with self.subTest(change=change.__name__):
                 report = self.tampered(change)
                 self.assertEqual((report["result"], report["totals"]), ("CHANGED", []))

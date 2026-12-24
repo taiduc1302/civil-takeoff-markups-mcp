@@ -433,7 +433,7 @@ def shape_problems(parts):
         "measurements": any(set(item) != {*MEASUREMENT, "status"} for item in parts["measurements"]),
         "readback": any(set(item) != {"computed_quantity", "native"} for item in parts["readback"].values()),
         "excluded": set(parts["excluded"]) != {"rows", "dropped"} or not isinstance(gone, list) or any(
-            not isinstance(item, dict) or set(item) != {"plan_id", "last_on_revision"} or not good_text(item["plan_id"])
+            set(item) != {"plan_id", "last_on_revision"} or not good_text(item["plan_id"])
             or item["last_on_revision"] not in before for item in gone),
         "open": set(opened) != {"open", "open_in_excluded", "notes", "unconfirmed_decisions"}
         or type(opened["unconfirmed_decisions"]) is not int or not all(

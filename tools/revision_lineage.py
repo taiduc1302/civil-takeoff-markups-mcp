@@ -105,7 +105,10 @@ def open_pdf(path):
     path = Path(path)
     if not path.is_file() or path.suffix.lower() != ".pdf":
         raise ValueError("expected an existing .pdf file")
-    document = fitz.open(path)
+    try:
+        document = fitz.open(path)
+    except RuntimeError as exc:  # its own message holds the whole path
+        raise ValueError(f"{path.name}: damaged, empty or not a PDF") from exc
     if not document.is_pdf or document.needs_pass or not len(document):
         document.close()
         raise ValueError(f"{path.name}: not a PDF, protected by a password, or without pages")
