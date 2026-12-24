@@ -65,6 +65,23 @@ The synthetic_fixture flag is an operator assertion, NOT an authentication mecha
 
 On Linux / Python 3.13, eight mock adapter tests passed, zero failures; no paid APIs, GitHub Actions or network required. Also created a real synthetic vector PDF with PyMuPDF 1.26.7 and ran the dry-run CLI: exit 0, scale 10 app points/m, output PDF absent, original unchanged. Only new adapter tests ran, not the complete repository suite: this environment cannot clone GitHub via its shell (hostname unavailable). The fake app verifies control flow and safety checks, NOT vendor math or rendering. These limits are deliberately retained in this PR.
 
+### Update 2026-12-23: full suite on the exact branch
+
+Windows 11, Python 3.14.6, `python -m unittest discover -s tests -v`:
+
+- `6690373d1`, the head described above: 59 run, **1 failed** (`test_save_and_reopen_mock_not_an_approval`). The statement above that all eight adapter tests passed does not hold for that commit: the adapter worked out whether every annotation had a number and then returned `MEASURED` regardless, so a count marker was reported as measured. The test had failed since `2098660da`.
+- after the fixes below: 65 run, OK.
+
+Also fixed, each with a test. The saved readback is now refused when
+
+- its unit is not the unit of the plan. For an area this means its square; an area of a plan in mm may also come back in m2, which is how upstream shows it;
+- its number disagrees with the submitted geometry at the registered scale by more than 0.5 percent. The dry run now prints this `expected_quantity`;
+- the vendor returned one annotation id for two features, or the annotation is on another page.
+
+Two counted features on the same geometry are refused before anything is sent.
+
+All of this is still tested against a fake app. The agreement of the number with the geometry does not show that the geometry is on the right feature, and gates 1 to 5 above remain open.
+
 Upstream sources: https://github.com/OpenAEC-Foundation/open-pdf-studio ; https://github.com/OpenAEC-Foundation/open-pdf-studio/blob/main/docs/python-library.md ; https://github.com/OpenAEC-Foundation/open-pdf-studio/blob/main/mcp-stdio/tools.json
 
 ### Upstream capability drift detected
