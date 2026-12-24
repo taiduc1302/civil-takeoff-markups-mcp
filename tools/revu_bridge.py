@@ -34,8 +34,8 @@ from pathlib import Path
 from bridge_host import (AUTHOR, SHAPES, VERSION, Refused, asked, capability_refusals, classify, count_route, describe,
                          document_refusals, file_hash, problem, scale_refusals)
 from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, WITH_QUANTITY, add_event, differs, digest, drawn_quantity, drawn_twice,
-                             fingerprint, moment, part, points, proposal_key, same_path, scale_problems, status_of, two_ratios,
-                             typed_again, validate)
+                             fingerprint, moment, part, points, proposal_key, same_path, same_shape, scale_problems, status_of,
+                             two_ratios, typed_again, validate)
 from reconcile_quantity_preview import good_text, not_summed
 from saved_markups import UNSEEN, path_length, read_saved, ring_area
 from validate_candidates import parse_path
@@ -620,71 +620,6 @@ def finish(plan, approval, transport, journal, before, states):
 
 
 # --- read back and reconcile ------------------------------------------------------------------------------------
-
-
-def near(p, a, b, within):
-    """[from, to] in 0..1: the part of the side a-b that lies within this distance of p, or None."""
-    length = math.dist(a, b)
-    if not length:
-        return [0, 1] if math.dist(p, a) <= within else None
-    along = ((p[0] - a[0]) * (b[0] - a[0]) + (p[1] - a[1]) * (b[1] - a[1])) / length
-    off = math.dist(p, a) ** 2 - along ** 2
-    if off > within ** 2:
-        return None
-    half = math.sqrt(within ** 2 - max(0, off))
-    start, end = max(0, (along - half) / length), min(1, (along + half) / length)
-    return [start, end] if start <= end else None
-
-
-def side_by_side(a, b, within):
-    """Can two people walk along the two paths, from start to end and never back, and stay within this distance?
-
-    That is the Frechet distance. at_a[j]: where the second one can be on side j of b while the first one stands at
-    the corner of a that was reached last. at_b[j]: where the first one can be on this side of a, the second at corner j.
-    """
-    if math.dist(a[0], b[0]) > within or math.dist(a[-1], b[-1]) > within:
-        return False
-
-    def reach(p, side, straight, across):
-        free = near(p, *side, within)
-        if free is None or straight is None and across is None:
-            return None
-        start = free[0] if across is not None else max(free[0], straight[0])
-        return [start, free[1]] if start <= free[1] else None
-
-    sides, at_a, open_so_far = list(zip(b, b[1:])), [], True
-    for side in sides:
-        free = near(a[0], *side, within) if open_so_far else None
-        at_a.append(free if free and free[0] == 0 else None)
-        open_so_far = bool(at_a[-1]) and free[1] == 1
-    start_open = True
-    for p, q in zip(a, a[1:]):
-        free = near(b[0], p, q, within) if start_open else None
-        at_b = free if free and free[0] == 0 else None
-        start_open, following = bool(at_b) and free[1] == 1, []
-        for side, here in zip(sides, at_a):
-            following.append(reach(q, side, here, at_b))
-            at_b = reach(side[1], (p, q), at_b, here)
-        at_a = following
-    return at_a[-1] is not None and at_a[-1][1] == 1
-
-
-def same_shape(a, b, closed, within):
-    """Do two shapes lie on each other all the way, whichever end or corner they start from and with whatever extra clicks?"""
-    if min(len(a), len(b)) < (3 if closed else 2):
-        return False
-    if not closed:
-        return side_by_side(a, b, within) or side_by_side(a, b[::-1], within)
-    a = [*a, a[0]]
-    for ring in (b, b[::-1]):
-        for i, (p, q) in enumerate(zip(ring, ring[1:] + ring[:1])):
-            free = near(a[0], p, q, within)
-            if free:
-                part = sum(free) / 2  # the spot of this side that is closest to the first corner
-                start = [p[0] + part * (q[0] - p[0]), p[1] + part * (q[1] - p[1])]
-                if side_by_side(a, [start, *ring[i + 1:], *ring[:i + 1], start], within):
-                    return True
-    return False
 
 
 def find_saved(op, marks, grouped, by_hand):

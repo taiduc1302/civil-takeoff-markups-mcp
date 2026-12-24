@@ -546,8 +546,9 @@ class HistoryTests(RegisterCase):
         later = ("native_readback", "computed_quantity", "location_check", "independent_evidence")
         back = take(take(row(**{key: None for key in later}), "AI_PROPOSED"), "REJECTED-REWORK", reason="wrong pipe")
         reason = "markups[0]: sent back: wrong pipe; the geometry is still the one that was sent back, a person has to confirm it"
+        clicked = [[100, 200], [240, 200.3], [383.4646, 200]]  # and with one click more
         by_hand = [[383, 200.6], [100.4, 199.5]]  # the same line, drawn again from the other end
-        for item in (row(), drawn("Length", by_hand, 49.85)):
+        for item in (row(), drawn("Length", clicked, 50), drawn("Length", by_hand, 49.85)):
             with self.subTest(points=item["geometry"]["points"]):
                 again = take(dict(item, events=back["events"]), "MEASURED", "QA_CHECKED")
                 report = check(register(again))
