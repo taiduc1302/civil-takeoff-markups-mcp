@@ -20,7 +20,7 @@ import fitz
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from markup_register import add_event, check, digest, fingerprint, main, validate  # noqa: E402
+from markup_register import add_event, check, digest, fingerprint, main, proposal_key, validate  # noqa: E402
 from target_vectors import choose_line  # noqa: E402
 from validate_register import validate as validate_comment  # noqa: E402
 from vector_readback import inspect_pdf  # noqa: E402
@@ -86,6 +86,31 @@ class RegisterCase(unittest.TestCase):
     def refused(self, item, state, words, **extra):
         with self.assertRaisesRegex(ValueError, words):
             take(item, state, **extra)
+
+
+class ProposalKeyTests(unittest.TestCase):
+    def test_same_intention_has_the_same_key(self):
+        key = proposal_key(row())
+        for same in (row(markup_id="ANOTHER-ID"), row(geometry={"points": RUN[::-1]}), row(source_sha256="A" * 64),
+                     row(geometry={"points": [[100.0, 200.0], [383.46461, 200.0]]}), row(computed_quantity=7)):
+            self.assertEqual(proposal_key(same), key)
+        area = drawn("Area", SQUARE, 625)
+        for pts in (SQUARE[1:] + SQUARE[:1], SQUARE[::-1], SQUARE[2:] + SQUARE[:2]):
+            self.assertEqual(proposal_key(drawn("Area", pts, 625)), proposal_key(area))
+        spots = [[1, 2], [30, 4], [5, 60]]
+        self.assertEqual(proposal_key(drawn("Count", spots, 3)), proposal_key(drawn("Count", spots[::-1], 3)))
+
+    def test_another_intention_has_another_key(self):
+        others = [row(source_sha256="d" * 64), row(source_revision="B"), row(page_index=1), row(page_label="C-2"),
+                  row(plan_id="S-M2"), row(do_not_sum=True), row(geometry={"points": [*RUN, [400, 210]]}),
+                  row(geometry={"points": [[100, 200], [383.5, 200]]}), drawn("Area", SQUARE, 625),
+                  drawn("Volume", SQUARE, 625, depth_m=1), drawn("Volume", SQUARE, 1250, depth_m=2)]
+        self.assertEqual(len({proposal_key(item) for item in [row(), *others]}), len(others) + 1)
+
+    def test_a_proposal_without_points_has_no_key(self):
+        for geometry in (None, {"points": []}, {"points": [[1, float("nan")]]}):
+            with self.subTest(geometry=geometry), self.assertRaisesRegex(ValueError, "no geometry"):
+                proposal_key(row(geometry=geometry))
 
 
 class RegisterTests(RegisterCase):

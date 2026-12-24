@@ -121,6 +121,29 @@ def same_path(a, b, within):
     return len(a) == len(b) and any(all(math.dist(p, q) <= within for p, q in zip(a, order)) for order in (b, b[::-1]))
 
 
+def proposal_key(row):
+    """One key for one intended measurement: source, sheet, plan row, kind and geometry decide it.
+
+    The direction or the corner a shape was drawn from does not matter, nor does the markup id, which the
+    PDF tool gives out only later. Compute it from the proposal and keep it: coordinates that come back from
+    a saved file are rounded and can give another key.
+    """
+    kind = row.get("measurement_type")
+    pts = [[round(c, 2) for c in p] for p in points(part(row, "geometry"))]
+    if not pts:
+        raise ValueError("no geometry; a proposal without points has no key")
+    if kind == "Count":
+        pts.sort()
+    elif kind == "Length":
+        pts = min(pts, pts[::-1])
+    else:
+        first = min(pts)
+        pts = min(ring[i:] + ring[:i] for ring in (pts, pts[::-1]) for i, p in enumerate(ring) if p == first)
+    fields = {key: row.get(key) for key in ("source_revision", "page_index", "page_label", "plan_id", "unit",
+                                            "do_not_sum", "depth_m")}
+    return fingerprint({**fields, "source_sha256": row["source_sha256"].lower(), "measurement_type": kind, "points": pts})
+
+
 def differs(a, b, kind):
     """Compare with the reference b: a count exactly, anything else within the tolerance."""
     if kind == "Count":
