@@ -52,7 +52,7 @@ Every line has the reason and both sides: quantity, geometry and scale before an
 - the row belongs to the last revision of the lineage, and its page has that label there;
 - it is at least `QA_CHECKED` and has a bid item; one bid item has one unit and one spelling;
 - every plan row that counted on an earlier revision counts here too; a `REFERENCE` or QA row of that name is not enough. If it is no longer on the drawing, name it with `--dropped`; the export lists it. If an earlier register has one name for two rows, one row of that name is not enough either: give the others names of their own, and then say with `--dropped` that none is forgotten;
-- its readback does not come from a file of an earlier revision, as the registers of the lineage know them;
+- its readback does not come from a file of an earlier revision, as any register attached to it knows them; all of these registers have to be in the folder;
 - no markup id, plan id or proposal is there twice, also not in other capitals;
 - two markups of one bid item do not lie on each other over more than 1 percent of the smaller one, and share no counted spot. Lines closer than 1 pt count as one line. A common stretch under 5 pt is taken for a crossing or a joint, and for lines that cross at a flat angle, down to 10 degrees, as much more as the angle explains. Between two bid items it is a note, because a pipe and its trench may share a line.
 
@@ -74,6 +74,7 @@ Tested on made-up sheets and registers: `tests/test_register_proposals.py`, `tes
 
 - **A hash is no signature.** Whoever writes all parts and the manifest anew leaves no trace, and the same goes for the lineage. Send the hash of the file another way.
 - **"The same sheet" means the same page, linework, text and picture.** A markup or form field on the sheet, a layer that is switched off, white on white, and a scale stored in the file are not part of the digest. Different markups are at least mentioned. A sheet that was exported again with other numbers in it but looks the same counts as changed.
+- **The picture in a `location_check` is not compared with older ones.** The hash of a picture that was taken on an earlier revision passes. An unchanged sheet gives the same picture again, so the same hash proves nothing.
 - **`STALE` does not say what the change means.** A new letter in the title block changes the sheet as much as a moved pipe does.
 - **The same thing on two pages is not noticed.** An overview and a detail, or the overlap at a matchline, are two measurements here. Label the copy `REFERENCE`.
 - **Two layers over one footprint**, for example two courses of gravel in one bid item, look like one area measured twice and block. Use one row with the whole depth, or another bid item.

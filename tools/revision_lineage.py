@@ -370,6 +370,22 @@ def load_registers(lineage, folder):
     return found, errors, gaps
 
 
+def files_read_before(lineage, folder):
+    """({SHA-256 of a saved file}, open points): what the rows of earlier revisions were read from, at any time.
+
+    load_registers() gives the last register of a revision. A row may have been read from another file before that.
+    """
+    found, gaps, now_sha = set(), [], current(lineage)["sha256"].lower()
+    for entry in lineage["revisions"][:-1]:
+        for item in entry["registers"] if entry["pdf_sha256"].lower() != now_sha else ():
+            path = Path(folder) / item["file"]
+            if path.is_file():
+                found |= {part(row, "native_readback").get("saved_pdf_sha256") for row in load_json(path)["markups"]}
+            else:
+                gaps.append(f"revision {entry['revision']}: {item['file']} is missing, so it is not known which files were read then")
+    return {str(digest).lower() for digest in found if digest}, gaps
+
+
 # ---- one revision against another ----
 
 def sheet_state(old_entry, new_entry, label, index):

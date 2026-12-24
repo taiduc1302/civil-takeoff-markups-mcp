@@ -650,6 +650,31 @@ class CommandTests(unittest.TestCase):
         other.write_text(json.dumps({"some": "list"}), encoding="utf-8")  # readable, and no lineage
         self.run_main("total", self.register, "--lineage", self.lineage)
 
+    def test_readback_from_a_file_that_only_an_older_register_names(self):
+        def attach(known, name, *rows):
+            data = json.dumps(register(*rows)).encode()
+            (self.dir / name).write_bytes(data)
+            older = json.loads((self.dir / "a1.json").read_bytes()) if name == "a2.json" else None
+            return attach_register(known, name, hashlib.sha256(data).hexdigest(), register(*rows), older)
+        self.lineage.unlink()
+        again = add_event(PIPES[0], "REJECTED-REWORK", "agent", AT, reason="wrong scale")
+        again = dict(copy.deepcopy(again), native_readback=dict(again["native_readback"], saved_pdf_sha256="7" * 64))
+        for state in ("MEASURED", "QA_CHECKED"):
+            again = add_event(again, state, "agent", AT)
+        known = attach(attach(lineage("A"), "a1.json", PIPES[0]), "a2.json", again)
+        known = add_revision(known, "B", {"pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")})
+        now = row("S-M1", "Length", line(100, 200, 50), 50, revision="B")
+        now = row("S-M1", "Length", line(100, 200, 50), 50, revision="B",
+                  native_readback=dict(now["native_readback"], saved_pdf_sha256=SAVED["A"]))
+        self.lineage.write_text(json.dumps(attach(known, "b1.json", now)), encoding="utf-8")
+        said = json.loads(self.run_main("total", self.dir / "b1.json", "--lineage", self.lineage, code=1))
+        self.assertIn("markups[0]: read back from a file of an earlier revision", "; ".join(said["open"]))
+        said = json.loads(self.run_main("export", self.dir / "b1.json", "--lineage", self.lineage, "--out", self.out, code=1))
+        self.assertEqual((said["result"], said["totals"]), ("BLOCKED", []))
+        (self.dir / "a1.json").unlink()  # what it said is not known any more
+        said = json.loads(self.run_main("total", self.dir / "b1.json", "--lineage", self.lineage, code=1))
+        self.assertIn("revision A: a1.json is missing, so it is not known which files were read then", said["open"])
+
     def test_the_export_has_to_be_a_json_file(self):
         for name in ("export", "export.txt", "export.JSON"):
             said = self.run_main("export", self.register, "--lineage", self.lineage, "--out", self.dir / name, code=2)
