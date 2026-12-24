@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -176,15 +177,18 @@ class ThreeRevisions(unittest.TestCase):
         return text if text.startswith("REFUSED") else json.loads(text)
 
     def lineage(self, names="ABC", registers="AB"):
-        """Build the file with the commands, one step at a time, and return its path."""
-        path, step = None, 0
+        """Build the file with the commands, one step at a time, in a folder of its own; return its path."""
+        path, step, folder = None, 0, self.dir / f"{names}-{registers}"
+        folder.mkdir()
+        for name in registers:
+            shutil.copy(self.dir / f"register-{name}.json", folder)
         for name in names:
-            out = self.dir / f"lineage-{names}-{step}.json"
+            out = folder / f"lineage-{step}.json"
             self.run_main("add", self.pdf[name], "--revision", name, "--out", out, *(["--lineage", path] if path else []))
             path, step = out, step + 1
             if name in registers:
-                out = self.dir / f"lineage-{names}-{step}.json"
-                self.run_main("attach", self.dir / f"register-{name}.json", "--lineage", path, "--out", out)
+                out = folder / f"lineage-{step}.json"
+                self.run_main("attach", folder / f"register-{name}.json", "--lineage", path, "--out", out)
                 path, step = out, step + 1
         return path
 
@@ -204,11 +208,19 @@ class LineageTests(ThreeRevisions):
     def test_lineage_file_that_another_one_goes_on_from_is_out_of_date(self):
         last = self.lineage("AB")
         self.assertEqual(self.run_main("check", last)["result"], "INTACT")
-        older = self.dir / "lineage-AB-1.json"  # A with its register, before B came
+        older = last.parent / "lineage-1.json"  # A with its register, before B came
         self.assertEqual(self.run_main("check", older, code=1)["open"],
-                         ["out of date: lineage-AB-2.json goes on from it", "out of date: lineage-AB-3.json goes on from it"])
+                         ["out of date: it does not contain lineage-2.json", "out of date: it does not contain lineage-3.json"])
         said = self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", older, code=2)
-        self.assertIn("lineage-AB-1.json is out of date", said)
+        self.assertIn("lineage-1.json is out of date", said)
+        branch = last.parent / "branch.json"  # B without its register, and then C
+        found = add_revision(json.loads((last.parent / "lineage-2.json").read_text(encoding="utf-8")), "C",
+                             read_sheets(self.pdf["C"]))
+        branch.write_text(json.dumps(found), encoding="utf-8")
+        for path in (last, branch):
+            self.assertIn("does not contain", self.run_main("compare", path, "--from", "A", code=2))
+        said = self.run_main("add", self.pdf["C"], "--revision", "C", "--out", last.parent / "new.json", code=2)
+        self.assertIn("a lineage in this folder already", said)
 
     def test_changed_sheet_makes_its_measurements_stale_and_shows_both(self):
         report = self.run_main("compare", self.lineage("AB"), "--from", "A", "--pdfs", self.pdf["A"], self.pdf["B"], code=1)
@@ -276,7 +288,8 @@ class LineageTests(ThreeRevisions):
         self.assertIn("cannot be compared", report["measurements"][0]["reasons"][0])
 
     def test_register_that_was_changed_or_is_gone_is_noticed(self):
-        path, file = self.lineage("AB"), self.dir / "register-A.json"
+        path = self.lineage("AB")
+        file = path.parent / "register-A.json"
         kept = file.read_bytes()
         file.write_bytes(kept.replace(b'"quantity": 50', b'"quantity": 51'))
         report = self.run_main("check", path, code=2)
@@ -308,7 +321,7 @@ class LineageTests(ThreeRevisions):
 
     def test_only_a_register_of_the_current_revision_is_attached(self):
         path = self.lineage("AB", "A")
-        said = self.run_main("attach", self.dir / "register-A.json", "--lineage", path, code=2)
+        said = self.run_main("attach", path.parent / "register-A.json", "--lineage", path, code=2)
         self.assertIn("the revision asked for is B", said)
         elsewhere = self.dir / "sub"
         elsewhere.mkdir()
@@ -317,13 +330,13 @@ class LineageTests(ThreeRevisions):
 
     def test_next_register_has_to_contain_the_one_before(self):
         path = self.lineage("AB")
-        lost = self.dir / "register-B2.json"
+        lost = path.parent / "register-B2.json"
         lost.write_text(json.dumps(register(row("S-X", DRAIN, 25, 2, "C-102", "B", self.sha["B"]))), encoding="utf-8")
         self.assertIn("gone from this one", self.run_main("attach", lost, "--lineage", path, code=2))
-        more = self.dir / "register-B3.json"
+        more = path.parent / "register-B3.json"
         more.write_text(json.dumps(register(*self.registers["B"]["markups"],
                                             row("S-X", DRAIN, 25, 2, "C-102", "B", self.sha["B"]))), encoding="utf-8")
-        out = self.dir / "lineage-next.json"
+        out = path.parent / "lineage-next.json"
         self.run_main("attach", more, "--lineage", path, "--out", out)
         report = self.run_main("check", out)
         self.assertEqual(report["current"]["register_sha256"], hashlib.sha256(more.read_bytes()).hexdigest())
@@ -396,12 +409,12 @@ class CarryTests(ThreeRevisions):
 
     def test_dry_run_and_broken_run_write_nothing(self):
         path = self.lineage("AB", "A")
-        before = sorted(os.listdir(self.dir))
+        before = sorted(os.listdir(path.parent))
         self.run_main("carry", path, "--from", "A", "--plan", "S-D1", "--by", "agent")
         self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", path)
         with mock.patch("register_proposals.os.link", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-            self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", path, "--out", self.dir / "next.json")
-        self.assertEqual(sorted(os.listdir(self.dir)), before)
+            self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", path, "--out", path.parent / "next.json")
+        self.assertEqual(sorted(os.listdir(path.parent)), before)
 
 
 if __name__ == "__main__":

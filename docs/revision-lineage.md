@@ -25,11 +25,11 @@ Between `carry` and `total` lies the normal work: measure, read back, look, chec
 
 ## The lineage file
 
-One entry per revision: its name, the SHA-256 of its PDF, a digest of the entry before it, the registers attached to it, and for every sheet the label, the page and a digest of what it shows. The last entry is the revision in force. Keep all lineage files and registers in one folder.
+One entry per revision: its name, the SHA-256 of its PDF, a digest of the entry before it, the registers attached to it, and for every sheet the label, the page and a digest of what it shows. The last entry is the revision in force. All lineage files and registers of a set lie in one folder.
 
 - A register belongs to one PDF and one revision. The next register of a revision has to contain every row and event of the one before.
 - A register that was changed after it was attached is an error. A missing one is an open point.
-- A lineage file that another file in the folder goes on from is out of date. Only `check` still reads it, and says so.
+- One folder, one drawing set. If another lineage file in the folder knows something that this one does not, this one is out of date, or there are two branches. Only `check` still reads it, and says so.
 - Two revisions that are the same file, and a gap such as A followed by C, are pointed out. Whether a revision is missing is for a person to say.
 
 ## What `compare` says
@@ -49,6 +49,7 @@ Every line has the reason and both sides: quantity, geometry and scale before an
 
 - the row belongs to the last revision of the lineage, and its page has that label there;
 - it is at least `QA_CHECKED` and has a bid item; one bid item has one unit and one spelling;
+- every plan row that an earlier revision had is in this register too. If it is no longer on the drawing, name it with `--dropped`; the export lists it;
 - no markup id, plan id or proposal is there twice, also not in other capitals;
 - two markups of one bid item do not lie on each other over more than 1 percent of the smaller one, and share no counted spot. Lines closer than 1 pt count as one line. A common stretch under 5 pt is taken for a crossing or a joint. Between two bid items it is a note, because a pipe and its trench may share a line.
 
@@ -73,4 +74,5 @@ Tested on made-up sheets and registers: `tests/test_register_proposals.py`, `tes
 - **`STALE` does not say what the change means.** A new letter in the title block changes the sheet as much as a moved pipe does.
 - **The same thing on two pages is not noticed.** An overview and a detail, or the overlap at a matchline, are two measurements here. Label the copy `REFERENCE`.
 - **Two lines more than 1 pt apart are two lines**, also if somebody drew the same pipe twice by hand.
+- **What somebody states is taken at its word**: that a revision is the next one, and that a plan row was dropped.
 - **Whether the last entry is really the latest revision** only the person knows who receives the drawings.

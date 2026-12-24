@@ -246,6 +246,11 @@ def with_real_ids(older, newer):
     return older
 
 
+def earlier(lineage, registers):
+    """[(revision, its register or None if the file is missing)] of the revisions before the one in force."""
+    return [(entry["revision"], registers.get(entry["revision"])) for entry in lineage["revisions"][:-1] if entry["registers"]]
+
+
 def attach_register(lineage, name, digest, register, older=None):
     """Return a copy in which this register is the one in force for the current revision.
 
@@ -270,27 +275,37 @@ def attach_register(lineage, name, digest, register, older=None):
     return lineage
 
 
-def goes_on(path, lineage):
-    """Names of lineage files beside this one that hold everything in it and more: this one is out of date."""
-    path, found = Path(path).resolve(), []
-    for other in sorted(path.parent.glob("*.json")):
+def lineages_in(folder):
+    """{name: lineage} of every lineage file in a folder. One folder holds one drawing set."""
+    found = {}
+    for path in sorted(Path(folder).glob("*.json")):
         try:
-            newer = load_json(other)["revisions"] if other != path else []
-            shared = [dict(entry, registers=entry["registers"][:len(mine["registers"])])
-                      for entry, mine in zip(newer, lineage["revisions"])]
-        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-            continue  # another kind of file
-        if shared == lineage["revisions"] and newer != lineage["revisions"]:
-            found.append(other.name)
+            data = load_json(path)
+        except (OSError, ValueError, RuntimeError):
+            continue  # not readable as JSON, so not one of ours
+        if not lineage_errors(data):
+            found[path.name] = data
     return found
 
 
+def grew_from(lineage, older):
+    """Does this lineage hold everything of the older one, in the same order?"""
+    mine, theirs = lineage["revisions"], older["revisions"]
+    return len(theirs) <= len(mine) and theirs == [
+        dict(entry, registers=entry["registers"][:len(other["registers"])]) for entry, other in zip(mine, theirs)]
+
+
+def not_contained(path, lineage):
+    """Names of lineage files beside this one that it did not grow from: they are newer, or another branch."""
+    return [name for name, other in lineages_in(Path(path).resolve().parent).items() if not grew_from(lineage, other)]
+
+
 def newest(path):
-    """Load a lineage file, but refuse one that another file in the folder goes on from."""
+    """Load a lineage file, but refuse it if another one in the folder knows something that it does not."""
     lineage = load_lineage(path)
-    later = goes_on(path, lineage)
-    if later:
-        raise ValueError(f"{Path(path).name} is out of date; {', '.join(later)} goes on from it")
+    others = not_contained(path, lineage)
+    if others:
+        raise ValueError(f"{Path(path).name} is out of date: it does not contain {', '.join(others)}")
     return lineage
 
 
@@ -538,6 +553,8 @@ def parse(argv):
 def run(args):
     """Return (report, what to write or None, exit code)."""
     if args.command == "add":
+        if not args.lineage and args.out and lineages_in(Path(args.out).resolve().parent):
+            raise ValueError("there is a lineage in this folder already; go on from it with --lineage")
         lineage = add_revision(newest(args.lineage) if args.lineage else None, args.revision, read_sheets(args.pdf))
         if args.lineage and args.out and Path(args.lineage).resolve().parent != Path(args.out).resolve().parent:
             raise ValueError("keep all lineage files in one folder, beside their registers")
@@ -558,7 +575,7 @@ def run(args):
         return {"current": current(lineage)}, lineage, 0
     registers, errors, gaps = load_registers(lineage, folder)
     if args.command == "check":
-        gaps += [f"out of date: {name} goes on from it" for name in goes_on(args.lineage, lineage)]
+        gaps += [f"out of date: it does not contain {name}" for name in not_contained(args.lineage, lineage)]
         report = {"schema_version": VERSION, "result": "CHANGED" if errors else "REVIEW_REQUIRED" if gaps else "INTACT",
                   "current": current(lineage), "revisions": [entry["revision"] for entry in lineage["revisions"]],
                   "errors": errors, "open": gaps, "notes": lineage_notes(lineage)}

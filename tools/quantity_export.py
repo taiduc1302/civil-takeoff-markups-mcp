@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Totals of a version 2 register, and an export that can be checked without the drawing (offline).
 
-    python tools/quantity_export.py total register.json --lineage lineage.json
-    python tools/quantity_export.py export register.json --lineage lineage.json --out export.json
+    python tools/quantity_export.py total register.json --lineage lineage.json [--dropped PLAN_ID ...]
+    python tools/quantity_export.py export register.json --lineage lineage.json --out export.json [--dropped PLAN_ID ...]
     python tools/quantity_export.py verify export.json [--sha256 HASH]
 
 There is a total only if every row that counts has nothing open, belongs to the current revision of the lineage and
-is at least QA_CHECKED. One row with a gap blocks all totals. Two markups that lie on each other under one bid item
+is at least QA_CHECKED. One row with a gap blocks all totals, and so does a plan row that was measured on an earlier
+revision and is missing now; --dropped says that it is no longer on the drawing. Two markups that lie on each other under one bid item
 block too; under two bid items they are a note, because a pipe and its trench may share a line.
 
 The export holds geometry, scale, readback, evidence, decisions, source, totals, exclusions and open points as
@@ -33,7 +34,7 @@ from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evid
                              plain, points, proposal_key, row_errors, status_of, two_ratios)
 from reconcile_quantity_preview import ELIGIBLE_FOR_PREVIEW, good_hash, good_text, not_summed
 from register_proposals import as_text, same_shape, write_new
-from revision_lineage import current, load_registers, newest, not_from, sha256
+from revision_lineage import current, earlier, load_registers, newest, not_from, sha256
 from validate_evidence_register import load_json, utf8_output
 
 CONTRACT = {"name": "civil-takeoff-quantity-export", "version": 1}
@@ -217,6 +218,24 @@ def judge(rows, source):
     return gaps, notes, excluded, counted
 
 
+def left_behind(register, before, dropped):
+    """(open points, dropped rows): plan rows of earlier revisions that this register does not have."""
+    here, gaps, missing = {alike(row["plan_id"]) for row in register["markups"]}, [], {}
+    for revision, older in before:
+        if older is None:
+            gaps.append(f"the register of revision {revision} is missing, so what was measured on it is not known")
+            continue
+        for row in older["markups"]:
+            if not row["do_not_sum"] and alike(row["plan_id"]) not in here:
+                missing[alike(row["plan_id"])] = {"plan_id": row["plan_id"], "last_on_revision": revision}
+    said = {alike(name) for name in dropped}
+    if said - set(missing):
+        raise ValueError(f"nothing of that name is missing: {', '.join(sorted(said - set(missing)))}")
+    gaps += [f"{item['plan_id']} was in the register of revision {item['last_on_revision']} and is not in this one; "
+             "measure it again, or name it as dropped" for name, item in missing.items() if name not in said]
+    return gaps, [missing[name] for name in sorted(said)]
+
+
 def add_up(rows):
     items = defaultdict(list)
     for row in rows:
@@ -227,14 +246,15 @@ def add_up(rows):
             for item, found in sorted(items.items())]
 
 
-def total_quantities(register, source):
+def total_quantities(register, source, before, dropped=()):
     """Totals per bid item, or none at all.
 
-    source: the revision in force, from revision_lineage.current(). result: TOTALS, BLOCKED or MALFORMED.
+    source: the revision in force, from revision_lineage.current(); before: from revision_lineage.earlier(),
+    () only if there was none; dropped: plan ids that are no longer on the drawing. result: TOTALS, BLOCKED or MALFORMED.
     """
     report = check(register)
     found = {"schema_version": VERSION, "result": "MALFORMED", "source_revision": source["revision"],
-             "source_sha256": source["sha256"].lower(), "totals": [], "excluded": [], "errors": report["errors"],
+             "source_sha256": source["sha256"].lower(), "totals": [], "excluded": [], "dropped": [], "errors": report["errors"],
              "open": [], "open_in_excluded": [], "unconfirmed_decisions": report["unconfirmed_decisions"], "notes": [],
              **STATEMENT}
     if report["errors"]:
@@ -244,7 +264,8 @@ def total_quantities(register, source):
     gaps, found["notes"], found["excluded"], counted = judge(rows, source)
     for text in report["open"]:
         found["open_in_excluded" if text.startswith(aside) else "open"].append(text)
-    found["open"] += gaps
+    behind, found["dropped"] = left_behind(register, before, dropped)
+    found["open"] += gaps + behind
     found["result"] = "BLOCKED" if found["open"] else "TOTALS"
     found["totals"] = [] if found["open"] else add_up(counted.values())
     return found
@@ -270,6 +291,14 @@ def texts_in(value):
     return [value] if isinstance(value, str) else []
 
 
+def without_reasons(texts, rows):
+    """An open point quotes why a row was sent back. That is free text, and it stays in the register."""
+    reasons = {event["reason"] for row in rows for event in row["events"] if event.get("reason")}
+    for reason in sorted(reasons, key=len, reverse=True):
+        texts = [text.replace(f"sent back: {reason}", "sent back: (reason in the register)") for text in texts]
+    return texts
+
+
 def decision(event):
     review = event.get("review")
     return {"to": event["to"], "at": event["at"], "evidence": event["evidence"],
@@ -277,10 +306,13 @@ def decision(event):
             if review else None}
 
 
-def build_export(register, register_sha256, lineage):
-    """The export of one register as an object. Remarks, reasons and names of people stay in the register."""
+def build_export(register, register_sha256, lineage, registers, dropped=()):
+    """The export of one register as an object. Remarks, reasons and names of people stay in the register.
+
+    registers: {revision: register} from revision_lineage.load_registers().
+    """
     source = current(lineage)
-    report = total_quantities(register, source)
+    report = total_quantities(register, source, earlier(lineage, registers), dropped)
     if report["errors"]:
         raise ValueError("; ".join(report["errors"]))
     if source["register_sha256"] != register_sha256.lower():
@@ -304,8 +336,8 @@ def build_export(register, register_sha256, lineage):
         "location_check": by_id(lambda row: withheld(row.get("location_check"), "checked_by")),
         "review": by_id(lambda row: [decision(event) for event in row["events"]]),
         "totals": report["totals"],
-        "excluded": report["excluded"],
-        "open": {key: report[key] for key in ("open", "open_in_excluded", "notes")}
+        "excluded": {"rows": report["excluded"], "dropped": report["dropped"]},
+        "open": {key: without_reasons(report[key], rows) for key in ("open", "open_in_excluded", "notes")}
                 | {"unconfirmed_decisions": len(report["unconfirmed_decisions"])}}
     parts = plain(copy.deepcopy(parts))
     paths = [text for text in texts_in(parts) if ABSOLUTE_PATH.search(text)]
@@ -357,7 +389,7 @@ def content_problems(parts):
     for index, row in counted.items():
         gaps += [f"{row['markup_id']}: {text}" for text in evidence_gaps(row, status_of(row))]
         gaps += [f"{row['markup_id']}: {clash[index]}"] if index in clash else []
-    if excluded != parts["excluded"]:
+    if set(parts["excluded"]) != {"rows", "dropped"} or excluded != parts["excluded"]["rows"]:
         problems.append("excluded: not the rows that are marked as no quantity")
     if result == "TOTALS" and (gaps or opened):
         problems.append("there are totals although something is open: " + "; ".join([*gaps, *(opened or [])][:5]))
@@ -395,7 +427,7 @@ def verify_export(export):
     return {"contract": CONTRACT, "result": "CHANGED" if problems else
             "BLOCKED" if export["parts"]["statement"]["result"] == "BLOCKED" else "INTACT", "problems": problems,
             "revision": export["parts"]["source"]["revision"] if good else None,
-            "totals": export["parts"]["totals"] if good else [], "excluded": export["parts"]["excluded"] if good else [],
+            "totals": export["parts"]["totals"] if good else [], "excluded": export["parts"]["excluded"] if good else {},
             "open": export["parts"]["open"] if good else {}, "drawing_needed": False, "signed": False, **STATEMENT}
 
 
@@ -408,6 +440,7 @@ def main(argv=None):
         command = commands.add_parser(name, help=words)
         command.add_argument("register")
         command.add_argument("--lineage", required=True, help="says which revision and which register are in force")
+        command.add_argument("--dropped", nargs="+", default=[], metavar="PLAN_ID", help="no longer on the drawing")
     command.add_argument("--out", required=True, help="new file")
     look = commands.add_parser("verify", help="check an export; needs no drawing")
     look.add_argument("export")
@@ -422,7 +455,7 @@ def main(argv=None):
             print(as_text(report), end="")
             return {"INTACT": 0, "BLOCKED": 1}.get(report["result"], 2)
         lineage = newest(args.lineage)
-        errors = load_registers(lineage, Path(args.lineage).resolve().parent)[1]
+        registers, errors, _ = load_registers(lineage, Path(args.lineage).resolve().parent)
         if errors:
             raise ValueError("; ".join(errors))
         content = Path(args.register).read_bytes()
@@ -430,9 +463,9 @@ def main(argv=None):
         if digest != current(lineage)["register_sha256"]:
             raise ValueError("this is not the register that the lineage names for the current revision; attach it first")
         if args.command == "total":
-            report = total_quantities(register, current(lineage))
+            report = total_quantities(register, current(lineage), earlier(lineage, registers), args.dropped)
         else:
-            export = build_export(register, digest, lineage)
+            export = build_export(register, digest, lineage, registers, args.dropped)
             check_again = verify_export(export)
             if check_again["result"] == "CHANGED":
                 raise ValueError("the export does not pass its own check: " + "; ".join(check_again["problems"]))

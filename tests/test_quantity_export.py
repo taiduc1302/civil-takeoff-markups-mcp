@@ -80,7 +80,7 @@ MIXED = (*PIPES, row("R-1", "Area", box(100, 400, 20, 10), 200, "32.01"),
 
 
 def total(*rows, source=NOW):
-    return total_quantities(register(*rows), source)
+    return total_quantities(register(*rows), source, ())
 
 
 class TotalTests(unittest.TestCase):
@@ -128,6 +128,21 @@ class TotalTests(unittest.TestCase):
         self.blocked("page 0 of revision A is not labelled C-9", PIPES[0], row("S-M9", "Length", line(100, 700, 5), 5,
                                                                              page_label="C-9"))
         self.assertEqual(total(PIPES[0], row("S-M9", "Length", line(100, 700, 5), 5, revision="B"))["result"], "MALFORMED")
+
+    def test_what_an_earlier_revision_had_is_not_forgotten(self):
+        now = register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B"))
+        source = current(lineage("A", "B"))
+
+        def result(before, dropped=()):
+            report = total_quantities(now, source, before, dropped)
+            return report["result"], "; ".join(report["open"]), [item["plan_id"] for item in report["dropped"]]
+        self.assertEqual(result([("A", register(PIPES[0]))]), ("TOTALS", "", []))
+        self.assertEqual(result([("A", register(*PIPES))]), (
+            "BLOCKED", "S-M2 was in the register of revision A and is not in this one; measure it again, or name it as dropped", []))
+        self.assertEqual(result([("A", register(*PIPES))], ["s-m2"]), ("TOTALS", "", ["S-M2"]))
+        self.assertIn("revision A is missing", result([("A", None)])[1])
+        with self.assertRaisesRegex(ValueError, "nothing of that name is missing: s-m1"):
+            result([("A", register(*PIPES))], ["S-M1", "S-M2"])
 
     def test_qa_only_rows_are_left_out_by_name_and_do_not_block(self):
         check_line = row("QA-1", "Length", line(100, 200, 50), 50, subject="QA CHECK - DO NOT SUM | QA-1 | trace",
@@ -244,7 +259,7 @@ class SharedStretchTests(unittest.TestCase):
 class ExportTests(unittest.TestCase):
     def setUp(self):
         self.lineage = attach_register(lineage("A"), "register.json", "9" * 64, register(*MIXED))
-        self.export = build_export(register(*MIXED), "9" * 64, self.lineage)
+        self.export = build_export(register(*MIXED), "9" * 64, self.lineage, {})
 
     def tampered(self, change, rehash=True):
         """A changed copy; rehash: whoever changed it brought the manifest up to date as well."""
@@ -356,9 +371,22 @@ class ExportTests(unittest.TestCase):
                 self.assertRegex("; ".join(report["problems"]), words)
                 self.assertRegex("; ".join(self.tampered(change, rehash=False)["problems"]), "changed part")
 
+    def test_excluded_rows_travel_with_their_label(self):
+        check_line = row("QA-1", "Length", line(100, 200, 50), 50, subject="QA CHECK - DO NOT SUM | QA-1 | trace",
+                         do_not_sum=True, states=("AI_PROPOSED", "MEASURED"))
+        retired = add_event(dict(copy.deepcopy(PIPES[1]), markup_id="OLD"), "REJECTED-REWORK", "agent", AT, reason="old line")
+        retired.update(subject="SUPERSEDED | S-M2 | old", do_not_sum=True)
+        rows = register(*MIXED, check_line, retired)
+        report = verify_export(build_export(rows, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, rows), {}))
+        self.assertEqual((report["result"], [item["label"] for item in report["excluded"]["rows"]]),
+                         ("INTACT", ["DO NOT SUM", "SUPERSEDED"]))
+        self.assertEqual(report["totals"][2]["quantity"], 75.5)
+        self.assertIn("sent back: (reason in the register)", " ".join(report["open"]["open_in_excluded"]))
+        self.assertNotIn("old line", json.dumps(report))
+
     def test_blocked_register_is_exported_without_totals(self):
         rows = register(*MIXED, row("S-M9", "Length", line(100, 900, 5), 5, states=("AI_PROPOSED",)))
-        export = build_export(rows, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, rows))
+        export = build_export(rows, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, rows), {})
         self.assertEqual((export["parts"]["statement"]["result"], export["parts"]["totals"]), ("BLOCKED", []))
         report = verify_export(export)
         self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
@@ -371,7 +399,7 @@ class ExportTests(unittest.TestCase):
             "reviewer": "Fictional Person", "decision_ref": "SYN-1", "decided_on": "2026-12-23"}),
             dict(copy.deepcopy(PIPES[1]), note="call Fictional Person", created_by="Fictional Person")]
         export = build_export(register(*rows), "8" * 64, attach_register(lineage("A"), "private name.json", "8" * 64,
-                                                                         register(*rows)))
+                                                                         register(*rows)), {})
         text = json.dumps(export)
         for name in ("Fictional", "Recorder", "private name", "agent"):
             self.assertNotIn(name, text)
@@ -381,17 +409,27 @@ class ExportTests(unittest.TestCase):
             bad = register(row("S-M1", "Length", line(100, 200, 50), 50,
                                independent_evidence={"kind": "schedule", "ref": path, "value": 50}))
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "path of this computer"):
-                build_export(bad, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, bad))
+                build_export(bad, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, bad), {})
         fine = register(row("S-M1", "Length", line(100, 200, 50), 50,
                             independent_evidence={"kind": "schedule", "ref": "profile: sheet 1:500, and/or list", "value": 50}))
-        build_export(fine, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, fine))
+        build_export(fine, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, fine), {})
 
     def test_only_the_register_in_force_is_exported(self):
         with self.assertRaisesRegex(ValueError, "attach it first"):
-            build_export(register(*PIPES), "7" * 64, self.lineage)
+            build_export(register(*PIPES), "7" * 64, self.lineage, {})
         with self.assertRaisesRegex(ValueError, "attach it first"):
             build_export(register(*MIXED), "9" * 64, add_revision(self.lineage, "B", {
-                "pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")}))
+                "pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")}), {})
+
+    def test_dropped_rows_are_named_in_the_export(self):
+        now = register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B"))
+        both = attach_register(add_revision(self.lineage, "B", {
+            "pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")}), "b.json", "8" * 64, now)
+        gone = ["E-1", "R-1", "S-M2", "V-1"]
+        report = verify_export(build_export(now, "8" * 64, both, {"A": register(*MIXED)}, gone))
+        self.assertEqual((report["result"], [item["plan_id"] for item in report["excluded"]["dropped"]]), ("INTACT", gone))
+        report = verify_export(build_export(now, "8" * 64, both, {"A": register(*MIXED)}, gone[1:]))
+        self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
 
 
 class CommandTests(unittest.TestCase):
@@ -438,7 +476,7 @@ class CommandTests(unittest.TestCase):
             "pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")})
         (self.dir / "lineage-2.json").write_text(json.dumps(newer), encoding="utf-8")
         said = self.run_main("total", self.register, "--lineage", self.lineage, code=2)
-        self.assertIn("lineage-2.json goes on from it", said)
+        self.assertIn("lineage.json is out of date: it does not contain lineage-2.json", said)
         self.assertIn("attach it first", self.run_main("total", self.register, "--lineage", self.dir / "lineage-2.json", code=2))
 
     def test_changed_or_older_register_is_refused(self):
