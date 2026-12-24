@@ -261,6 +261,25 @@ class ByHandTests(JobCase):
         self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
 
 
+    def test_stretch_that_a_person_drew_ends_where_the_plan_says(self):
+        self.sheet = self.draw_sheet("scan.pdf", scan=True)
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        whole, half = (asked(printed=None, part=True, near=near) for near in (RUN, [RUN[0], [241.7323, 200]]))
+        file = self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m"))
+        self.run_it("candidates", "--plan", self.plan(half), code=1)
+        self.assertIn("its ends are more than 5 pt away", self.run_it("adopt", "--saved", file, "--by", "agent", code=2))
+        self.run_it("candidates", "--plan", self.plan(whole), code=1)
+        self.run_it("adopt", "--saved", file, "--by", "agent")
+        self.run_it("dry-run")
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent", "--evidence", "schedule", "--ref", "row 1", "--value", "50")
+        self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
+        self.run_it("candidates", "--plan", self.plan(half), code=1)
+        text = self.run_it("report", code=1)
+        self.assertIn("its ends are more than 5 pt away", text)
+        self.assertNotIn("| 33.01 |", text)
+
+
 class PictureTests(JobCase):
     def test_line_is_red_in_the_picture_of_a_turned_and_cropped_page(self):
         def red_and_dark(turned, crop):

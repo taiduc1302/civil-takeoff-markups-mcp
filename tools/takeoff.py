@@ -240,7 +240,7 @@ def drawn_beside(asked, row, report, views):
         reasons = reasons + [f"the ratio of the view is {scale['resolved']['ratio']} in the plan and {before} in the register"]
     near = asked.get("near") or []
     off = [number for number, spot in enumerate(near, 1) if min(_nearest(spot, a, b)[0] for a, b in zip(pts, pts[1:])) > BY_EYE]
-    ends = [(near[0], near[-1]), (near[-1], near[0])] if near and not asked.get("part") else []
+    ends = [(near[0], near[-1]), (near[-1], near[0])] if near else []
     if off:
         reasons = reasons + [f"it was drawn more than {BY_EYE} pt away from point {', '.join(map(str, off))} of the plan"]
     elif ends and not any(math.dist(a, pts[0]) <= BY_EYE and math.dist(b, pts[-1]) <= BY_EYE for a, b in ends):
