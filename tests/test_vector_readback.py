@@ -40,8 +40,9 @@ class VectorReadbackTests(unittest.TestCase):
             )
             self.assertTrue(any("SYNTHETIC DESIGN" in x["text"] for x in result["text_blocks"]))
             self.assertEqual(result["coordinate_system"], "pymupdf-unrotated-page-points-y-down")
-            with self.assertRaises(ValueError):
-                inspect_pdf(path, page_index=1)
+            for index in (1, -1):  # -1 would be the last page
+                with self.assertRaises(ValueError):
+                    inspect_pdf(path, page_index=index)
             with self.assertRaises(ValueError):
                 inspect_pdf(path, max_items=1)
 
