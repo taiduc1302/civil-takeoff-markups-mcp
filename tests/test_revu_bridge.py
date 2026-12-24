@@ -1070,6 +1070,21 @@ class CommandTests(BridgeCase):
                 if marks[0] is stretched:
                     self.assertIn("50.0 m, the saved file now has 100.0 m", report["open"][0]["why"])
 
+    def test_measured_row_that_contradicts_its_evidence_is_open(self):
+        for value, code in ((50, 0), (80, 1)):
+            with self.subTest(value=value):
+                evidence = {"kind": "printed_dimension", "ref": "sheet 1", "value": value}
+                register = self.file(f"register-{value}.json", self.register(self.row(independent_evidence=evidence)))
+                plan, out = self.file(f"plan-{value}.json"), self.file(f"out-{value}.json")
+                self.call("payload", register, "--pdf", self.source, "--revision", "A", "--target", self.copy, "--out", plan)
+                found, text = self.call("readback", plan, register, "--saved", self.draw(by_hand(
+                    "DUCT | S-M1 | synthetic run", RUN, "50.00 m")), "--by", "agent", "--host-version", "21.10", "--created-by", "GUI",
+                    "--receipt", self.file(f"r-{value}.json"), "--out", out)
+                report = json.loads(text)
+                self.assertEqual((found, report["measured"], [item["markup_id"] for item in report["open"]]),
+                                 (code, ["HAND0"], ["HAND0"] * code))
+                self.assertEqual("independent evidence says 80 m" in text, bool(code))
+
     def test_refusals_end_with_exit_2_and_leave_nothing(self):
         register = self.file("register.json", self.register(self.row()))
         args = [register, "--pdf", self.source, "--revision", "B", "--target", self.copy]

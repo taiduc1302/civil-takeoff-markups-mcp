@@ -965,7 +965,9 @@ def run(args):
     save_new(args.receipt, receipt)
     save_new(args.out, register)
     extra, changed = beside_the_plan(before, receipt)
-    still_open += changed
+    still_open += changed + [{"markup_id": row["markup_id"], "why": f"recorded, and still open: {text.split(': ', 1)[1]}"}
+                             for index, row in enumerate(register["markups"]) if row["markup_id"] in recorded
+                             for text in validate(register)[1] if text.startswith(f"markups[{index}]: ")]
     return {"result": receipt["result"], "stand_in": receipt["stand_in"], "measured": recorded, "open": still_open,
             "measurements_not_in_the_plan": extra, "warning": receipt["warning"]}, 1 if still_open or extra else 0
 
