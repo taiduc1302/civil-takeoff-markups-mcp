@@ -53,8 +53,9 @@ class SourceRegisterTests(unittest.TestCase):
     def test_wrong_page_label_and_page_index_block(self):
         self.row["page_label"] = "SYN-C-999"
         self.assertIn("page label", " ".join(verify_pdf_source(self.register, self.pdf, "A")["unresolved"]))
-        self.row["page_index"] = 99
-        self.assertIn("page index", " ".join(verify_pdf_source(self.register, self.pdf, "A")["unresolved"]))
+        for index in (99, -1):  # -1 would be the last page
+            self.row["page_index"] = index
+            self.assertIn("page index", " ".join(verify_pdf_source(self.register, self.pdf, "A")["unresolved"]))
 
     def test_rotated_page_reports_real_metadata_no_target_qa(self):
         doc = fitz.open(self.pdf)

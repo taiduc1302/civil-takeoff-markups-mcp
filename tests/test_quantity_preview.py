@@ -54,6 +54,9 @@ class PreviewTests(unittest.TestCase):
         r = preview_quantities(doc(line("L-1"), qa), SOURCE)
         self.assertEqual(r["preview_totals"][0]["quantity"], 10)
         self.assertEqual(len(r["excluded"]), 1)
+        del qa["subject"]  # the flag alone is enough
+        r = preview_quantities(doc(line("L-1"), qa), SOURCE)
+        self.assertEqual((r["preview_totals"][0]["quantity"], len(r["excluded"])), (10, 1))
 
     def test_stale_revision_blocks_all_other_totals(self):
         stale = line("L-2")
@@ -167,10 +170,12 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
 
     def test_saved_file_must_differ_from_the_source_and_be_one_file(self):
-        same = line("L-1")
-        same["native_readback"]["saved_pdf_sha256"] = "A" * 64  # the source itself: nothing was saved
-        r = preview_quantities(doc(same), SOURCE)
-        self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+        for saved in ("A" * 64, "", None):  # the source itself, or no file named: nothing was saved
+            with self.subTest(saved=saved):
+                same = line("L-1")
+                same["native_readback"]["saved_pdf_sha256"] = saved
+                r = preview_quantities(doc(same), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
         other = line("L-2")
         other["native_readback"]["saved_pdf_sha256"] = "c" * 64
         r = preview_quantities(doc(line("L-1"), other), SOURCE)
