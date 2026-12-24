@@ -570,6 +570,12 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
             touched[group[number]].update(at)
             alike.update({group[number]} if rest[number]["style"] == line["style"] else ())
     given = [place - places[0] for place in places]
+    for point, end in ((near[0], 0), (near[-1], given[-1])):  # what passes within the tolerance fits that point as well
+        here = there.at(point, tolerance)
+        for key in {group[number] for number, _ in here}:
+            if all(abs(place - end) > 2 * tolerance for place in touched[key]):
+                touched[key].add(end)
+                alike.update({key} if any(group[number] == key and rest[number]["style"] == line["style"] for number, _ in here) else ())
     beside = [{group[number] for number, _ in there.at(point, tolerance)} for point in near[1:-1]]
     alone = {key for key, at in touched.items() if max(at) - min(at) > 2 * JOIN}
     pairs = [pair for pair in sides if set(pair) <= set(touched) and (alone.isdisjoint(pair) or not alike.isdisjoint(pair))]

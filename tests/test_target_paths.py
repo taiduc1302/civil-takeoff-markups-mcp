@@ -241,6 +241,20 @@ class JoinTests(PathCase):
             content = way(a, b) + way(j, (150, 320)) + way((350, 200), (350, 320)) + " 0.3 w" + way((60, 320), (440, 320))
             self.assertEqual(choose_path(self.report(content), [a, b])["length_pt"], 400)
 
+    def test_another_way_that_starts_within_the_tolerance_of_a_point(self):
+        """Both ways fit what was asked for: 640 pt around in one stroke, 400 pt straight on from a little beside the start."""
+        a, k, b = (50, 200), (350, 200), (450, 200)
+        around = way(a, (50, 320), (350, 320), k, b)
+        for beside in (50.1, 50.5, 50.9):
+            for points in ([a, b], [b, a]):
+                with self.subTest(beside=beside, points=points):
+                    self.refused("not the only way: at .*50.00,200.00 ", self.report(around + way((beside, 200), k)), points)
+        found = choose_path(self.report(around + " 2 w" + way((50.5, 200), k)), [a, b])  # another style is named, as elsewhere
+        self.assertEqual([(line["leaves_at"], line["comes_back_at"]) for line in found["other_ways"]], [([50, 200], [350, 200])])
+        for name, content in (("1.2 pt beside it", way((51.2, 200), k)), ("a tick at the start", way((40, 200.5), (50, 200.5)))):
+            with self.subTest(name):
+                self.assertEqual(choose_path(self.report(around + content), [a, b])["length_pt"], 640)
+
     def test_another_way_that_the_chosen_one_crosses(self):
         """The detour goes up, down over the straight way and up again, 800 pt; the straight way has 400 pt."""
         a, j, k, b = (50, 200), (150, 200), (350, 200), (450, 200)
