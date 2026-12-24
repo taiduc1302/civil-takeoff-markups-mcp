@@ -12,7 +12,7 @@ New tools/reconcile_quantity_preview.py returns a deterministic JSON **NOT FOR B
 
 Acceptance rules:
 - Every non-QA row must match declared current PDF hash and revision; status at least QA_CHECKED in the provided register; length/area/volume/count unit matches its type; scale and independent visual evidence fields present.
-- Every row requires stable plan + markup ID, bid-item mapping, finite nonnegative numeric quantity, and a structured native receipt with matching ID/source/quantity/units and a saved-output SHA.
+- Every row requires stable plan + markup ID, bid-item mapping, finite numeric quantity above zero, and a structured native receipt with matching ID/source/quantity/units and a saved-output SHA.
 - An old boolean native_readback=true does not count.
 - Duplicated contributions, mixed units under one bid item, missing mapping, stale revisions or one invalid non-QA row block the ENTIRE preview. No partial totals.
 - DO NOT SUM/QA-only rows, and rows whose subject says NOT COUNTED or SUPERSEDED, are explicitly listed in excluded, never added.
