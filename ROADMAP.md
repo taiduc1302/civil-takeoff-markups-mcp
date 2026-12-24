@@ -20,6 +20,7 @@ No model can make an engineering, commercial, or estimator approval. Live MCP ca
 - 2026-12: PRs #14, #16, #17, #18, #19, #20 and #21 brought together on one branch, each with the fixes found by trying to break it. Offline parts of #3 (source, revision and page checks), #4 (line selection with preview) and #6 (quantity preview); #14, #16 and #17 are research. **Again partial: #3, #4 and #6 stay open.** No live Revu test was run.
 - 2026-12: register version 2 ([docs/markup-register-v2.md](docs/markup-register-v2.md)) covers the offline acceptance of #3: history, tested scale, stale evidence, invented approvals, legacy strings on request only. Not covered, and not claimed: whether what somebody typed in is true, who the reviewer is, and whether a readback came from a live Revu session (#5).
 - 2026-12: revisions, totals and export ([docs/revision-lineage.md](docs/revision-lineage.md)) cover the offline acceptance of #6 on made-up sheets: what revisions A, B and C do to the measurements, proposals that enter a register once, totals of a version 2 register, and an export that is checked without the drawing. **#6 stays open** until a real BAX export has been compared.
+- 2026-12: the bridge ([docs/revu-bridge.md](docs/revu-bridge.md)) covers the offline part of #5: preflight, payload, approval to write, a write that is never doubled, readback from the saved file, receipt, and the way by hand. **#5 stays open:** it was tested with a stand-in, nothing was run on a live Revu, and there is no transport for one.
 
 ## Required sequence and ownership
 

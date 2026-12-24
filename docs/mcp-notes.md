@@ -24,7 +24,7 @@ Creating a `PolyLine` gives you a coloured line. Creating a `PolyLine` **with a 
 - Length and perimeter: `PolyLine` with intent `Perimeter`.
 - Area: `Polygon` with intent `Area`.
 - Depth or wall area: set as a property on an existing length or area measurement.
-- **Counts cannot be created as live count measurements.** A count-style marker placed this way is a static shape. It will not auto-increment or feed a count total. Use the application's own count tool, then read the result back and tag it like any other markup.
+- **Counts could not be created as live count measurements** on the version of September 2026; later ones can, see below and [revu-bridge.md](revu-bridge.md). A count-style marker placed this way is a static shape. It will not auto-increment or feed a count total. Use the application's own count tool, then read the result back and tag it like any other markup.
 
 There is no `Length` or `Count` markup *type*. Passing one returns an invalid-type error.
 
