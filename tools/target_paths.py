@@ -692,7 +692,7 @@ def _hint(report, asked, tolerance, part, frame, lines):
 NUMBER = r"(?:[1-9]\d{0,2}(?:[,. \u00a0]\d{3})+(?!\d)|\d+(?:\.\d+)?)(?![\d:])"
 AND = r"\s*(?:[/\\&+|]|\bAND\b)\s*"  # 1:500/100 is short for 1:500 and 1:100, and 1"=40'/4' for 1"=40' and 1"=4'
 RATIO = re.compile(r"(?<!\d)(?<!\d[.,])(?<!1:)1\s*[:\u2236]\s*(" + NUMBER  # 1:1:6 is a mix
-                   + ")((?:" + AND + r"(?!1\s*[:\u2236])" + NUMBER + ")*)", re.I)
+                   + ")((?:" + AND + r"(?!1\s*[:\u2236])" + NUMBER + r"(?![.-]\d|/\d+/\d|\s*OF\b))*)", re.I)  # no date, no 3 OF 5
 METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\s*m\b((?:" + AND + r"\d+(?:\.\d+)?\s*m\b)*)", re.I)
 FOOT = r"\s*(?:['\u2019](?!')|FT\b|FEET\b)(?:\s*-?\s*\d+\s*(?:\"|\u201d|''))?"  # 4' and 4'-0"
 FEET = re.compile(r"(?<![\d.])(?<!\d/)(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
@@ -719,8 +719,12 @@ DRAWING = re.compile(r"\b(?:SCALES?|DETAILS?|SECTIONS?|PLANS?|PROFILES?|ELEVATIO
 
 def printed_ratios(text):
     """Every scale in a line of text as the number behind "1:"."""
-    found = [float(re.sub(r"[,. \u00a0](?=\d{3})", "", number) if re.match(r"[1-9]\d*\D\d{3}", number) else number)
-             for first, more in RATIO.findall(text) for number in [first, *re.findall(NUMBER, more)]]
+    def plain(number):
+        return float(re.sub(r"[,. \u00a0](?=\d{3})", "", number) if re.match(r"[1-9]\d*\D\d{3}", number) else number)
+    found = []
+    for first, more in RATIO.findall(text):  # nobody draws a hundred times higher than wide: the 2 in 1:500/2 is no scale
+        found += [plain(first), *(second for second in map(plain, re.findall(NUMBER, more))
+                                  if plain(first) <= 100 * second <= 10000 * plain(first))]
     found += [float(ground) * (1000 if unit.lower() == "mm" else 100) / float(paper)
               for paper, unit, first, more in METRIC.findall(text) if float(paper) for ground in (first, *re.findall(r"[\d.]+", more))]
     for whole, number, under, first, more in FEET.findall(text):
