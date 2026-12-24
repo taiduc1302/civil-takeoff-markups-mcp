@@ -1,9 +1,13 @@
 #!/usr/bin/env python3
-"""Validate a versioned *external* markup evidence register (offline, no approvals).
+"""Validate a version 1 markup evidence register (offline, no approvals).
+
+Version 1 has no history and takes the readback on trust. It stays readable; new
+registers use version 2, see markup_register.py and docs/markup-register-v2.md.
 
 This is a structural/evidence-presence gate, NOT proof of drawing correctness,
 Bluebeam live capability or authenticated human identity.
-Exit codes: 0 valid recorded evidence, 1 unresolved, 2 malformed.
+Exit codes: 0 valid recorded evidence, 1 unresolved or a human decision to confirm,
+2 malformed.
 """
 from __future__ import annotations
 
@@ -27,12 +31,26 @@ def nonempty(x):
     return isinstance(x, str) and bool(x.strip())
 
 
+def load_json(path):
+    """Read JSON but refuse what the standard reader lets pass: a key given twice, NaN, Infinity."""
+    def unique(pairs):
+        found = dict(pairs)
+        if len(found) != len(pairs):
+            raise ValueError("the same key is given twice in one object")
+        return found
+
+    def refuse(name):
+        raise ValueError(f"{name} is not a quantity")
+
+    return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique, parse_constant=refuse)
+
+
 def validate(record):
     """Return (fatal structural errors, evidence gaps); never change state."""
     errors, pending = [], []
     if not isinstance(record, dict):
         return ["root must be an object"], []
-    if record.get("schema_version") != 1:
+    if type(record.get("schema_version")) is not int or record["schema_version"] != 1:
         errors.append("schema_version: expected 1")
     entries = record.get("markups")
     if not isinstance(entries, list):
@@ -65,6 +83,12 @@ def validate(record):
         for field in ("scale_resolved", "scale_verified"):
             if not isinstance(item[field], bool):
                 errors.append(f"{ctx}.{field}: must be boolean")
+        if item["scale_verified"] is True and item["scale_resolved"] is not True:
+            errors.append(f"{ctx}: scale is marked verified but not resolved")
+        if (item["measurement_type"] == "Count") != (item["unit"] == "ea"):
+            errors.append(f"{ctx}: a Count, and only a Count, is measured in ea and needs no scale")
+        if not isinstance(item.get("do_not_sum", False), bool):
+            errors.append(f"{ctx}.do_not_sum: must be boolean")
         identity = (str(item["source_sha256"]).lower(), str(item["page_index"]), str(item["markup_id"]))
         if identity in seen:
             errors.append(f"{ctx}: duplicate markup source/page/id")
@@ -76,10 +100,10 @@ def validate(record):
             q = item.get("computed_quantity")
             if not isinstance(q, (int, float)) or isinstance(q, bool) or not (0 <= q < float("inf")):
                 pending.append(f"{ctx}: finite nonnegative native computed quantity absent")
-        if status in LATER:
             if item["unit"] != "ea" and (item["scale_resolved"] is not True or item["scale_verified"] is not True
                                          or not nonempty(item.get("scale_basis"))):
                 pending.append(f"{ctx}: independently verified scale absent")
+        if status in LATER:
             if item.get("visual_location_checked") is not True:
                 pending.append(f"{ctx}: rendered-location check absent")
             if not nonempty(item.get("independent_evidence")):
@@ -102,11 +126,15 @@ def main(argv=None):
         print(__doc__)
         return 2
     try:
-        doc = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+        doc = load_json(argv[0])
     except (OSError, UnicodeError, ValueError) as exc:
         print(f"INVALID: {exc}")
         return 2
     errors, pending = validate(doc)
+    if not errors:
+        pending += [f"markups[{i}]: {item['status']} is only what the file says; version 1 keeps no history of decisions"
+                    for i, item in enumerate(doc["markups"]) if item["status"] in HUMAN]
+        pending += [] if doc["markups"] else ["register has no markup rows; nothing was checked"]
     for msg in errors:
         print("INVALID:", msg)
     for msg in pending:

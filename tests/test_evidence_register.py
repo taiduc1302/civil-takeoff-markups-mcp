@@ -1,12 +1,16 @@
 """Pure offline contract tests. Never call Bluebeam or assert a real human identity."""
+import contextlib
 import copy
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from validate_evidence_register import validate  # noqa: E402
+from validate_evidence_register import main, validate  # noqa: E402
 
 ROW = {
     "markup_id": "synthetic-001", "page_index": 0, "page_label": "SYN-C-101",
@@ -24,14 +28,46 @@ class EvidenceRegisterTests(unittest.TestCase):
     def test_proposed_requires_no_invented_measurement(self):
         self.assertEqual(validate(register()), ([], []))
 
-    def test_measured_needs_native_saved_readback(self):
+    def test_measured_needs_native_saved_readback_and_verified_scale(self):
         d = register()
         d["markups"][0]["status"] = "MEASURED"
         errors, pending = validate(d)
         self.assertEqual(errors, [])
         self.assertTrue(any("readback" in m for m in pending))
         d["markups"][0].update(native_readback=True, computed_quantity=10.0)
+        # Until 2026-12 this row passed: 10 m read at a scale that nobody had tested (#3).
+        self.assertIn("scale", " ".join(validate(d)[1]))
+        d["markups"][0].update(scale_resolved=True, scale_verified=True, scale_basis="independent synthetic bar")
         self.assertEqual(validate(d), ([], []))
+
+    def test_scale_gate_cannot_be_avoided(self):
+        for change, word in (({"scale_verified": True}, "not resolved"), ({"unit": "ea"}, "Count"),
+                             ({"measurement_type": "Count"}, "Count"), ({"do_not_sum": "yes"}, "do_not_sum")):
+            with self.subTest(change=change):
+                self.assertIn(word, " ".join(validate(register(dict(ROW, **change)))[0]))
+
+    def test_command_never_reports_success_for_a_decision_or_an_ambiguous_file(self):
+        def run(text):
+            with tempfile.TemporaryDirectory() as folder, contextlib.redirect_stdout(io.StringIO()) as out:
+                path = Path(folder) / "register.json"
+                path.write_text(text, encoding="utf-8")
+                return main([str(path)]), out.getvalue()
+        proposed = json.dumps(register())
+        self.assertEqual(run(proposed)[0], 0)
+        approved = dict(ROW, status="APPROVED", native_readback=True, computed_quantity=10.0, scale_resolved=True,
+                        scale_verified=True, scale_basis="bar", visual_location_checked=True,
+                        independent_evidence="schedule",
+                        human_review={"reviewer": "agent-7", "reviewed_on": "x", "decision_ref": "x",
+                                      "decision": "APPROVE"})
+        code, text = run(json.dumps(register(approved)))
+        self.assertEqual(code, 1)
+        self.assertIn("only what the file says", text)
+        self.assertEqual(run(json.dumps({"schema_version": 1, "markups": []}))[0], 1)
+        twice = proposed.replace('"scale_verified": false', '"scale_verified": false, "scale_verified": true')
+        for bad in (twice, proposed.replace('"schema_version": 1', '"schema_version": true'),
+                    proposed.replace('"page_index": 0', '"page_index": NaN')):
+            self.assertNotEqual(bad, proposed)
+            self.assertEqual(run(bad)[0], 2)
 
     def test_qa_checked_needs_independent_scale_location_and_quantity(self):
         d = register()

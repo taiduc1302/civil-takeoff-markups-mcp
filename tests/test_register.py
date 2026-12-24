@@ -3,6 +3,7 @@
 The legacy parser validates structure only. It is not an authoritative saved
 register and cannot authenticate a human reviewer.
 """
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -35,12 +36,34 @@ class LegacyRegisterTests(unittest.TestCase):
     def test_legacy_parser_preserves_equals_in_note(self):
         self.assertEqual(parse_comment(GOOD + ";NOTE=a=b")["NOTE"], "a=b")
 
-    def test_known_limit_legacy_y_or_n_is_not_qa_evidence(self):
-        # A future gated register (#3) must refuse QA_CHECKED with SCALE_VERIFIED=N;
-        # do not accidentally confuse current schema-only validator with that gate.
-        self.assertEqual(validate(GOOD.replace("STATUS=MEASURED", "STATUS=QA_CHECKED")
-                                  .replace("SCALE_VERIFIED=Y (independent)",
-                                           "SCALE_VERIFIED=N")), [])
+    def test_measured_or_checked_without_verified_scale_is_refused(self):
+        # Until 2026-12 this was accepted and noted here as a known limit for #3.
+        for status in ("MEASURED", "QA_CHECKED"):
+            for answer in ("N", "NO (not tested)"):
+                with self.subTest(status=status, answer=answer):
+                    text = GOOD.replace("STATUS=MEASURED", f"STATUS={status}").replace("Y (independent)", answer)
+                    self.assertIn("scale is not verified", " ".join(validate(text)))
+        self.assertEqual(validate(GOOD.replace("STATUS=MEASURED", "STATUS=AI_PROPOSED")
+                                  .replace("Y (independent)", "N")), [])
+
+    def test_a_string_cannot_show_a_persons_decision(self):
+        for status in ("ESTIMATOR_REVIEWED", "APPROVED"):
+            self.assertIn("person", " ".join(validate(GOOD.replace("STATUS=MEASURED", f"STATUS={status}"))))
+
+    def test_ambiguous_strings_are_refused(self):
+        self.assertIn("STATUS is given more than once", " ".join(validate("STATUS=AI_PROPOSED;" + GOOD)))
+        self.assertIn("without KEY=", " ".join(validate(GOOD + ";and one more thing")))
+        self.assertIn("SCALE_VERIFIED", " ".join(validate(GOOD.replace("Y (independent)", "Yesterday nobody checked"))))
+
+    def test_command_reads_a_string_only_when_asked_for_the_old_format(self):
+        def run(*args):
+            return subprocess.run([sys.executable, str(ROOT / "tools/validate_register.py"), *args],
+                                  capture_output=True, text=True)
+        self.assertEqual(run(GOOD).returncode, 2)
+        old = run("--legacy-comment", GOOD)
+        self.assertEqual(old.returncode, 0)
+        self.assertIn("not evidence", old.stdout)
+        self.assertEqual(run("--legacy-comment", GOOD.replace("SHEET=C-101;", "")).returncode, 1)
 
 
 if __name__ == "__main__":
