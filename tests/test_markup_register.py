@@ -112,7 +112,11 @@ class RegisterTests(unittest.TestCase):
             "SCALE_VERIFIED missing: a known length, its two ends": with_scale(verified=dict(verified, points=KNOWN[:1])),
             "viewport and the box": with_scale(box=None),
         }
-        for words, item in cases.items():
+        incomplete = (("RESOLVED missing", {"resolved": {"read_from": "title block"}}),
+                      ("RESOLVED missing", {"resolved": {"ratio": 500}}), ("viewport", {"viewport": ""}),
+                      ("VERIFIED missing", {"verified": dict(verified, basis=" ")}),
+                      ("VERIFIED missing", {"verified": dict(verified, known_m=None)}))
+        for words, item in [*cases.items(), *((words, with_scale(**change)) for words, change in incomplete)]:
             with self.subTest(words=words):
                 self.refused(take(item, "AI_PROPOSED"), "MEASURED", words)
         resolved_only = take(with_scale(verified=None), "AI_PROPOSED")
@@ -144,6 +148,9 @@ class RegisterTests(unittest.TestCase):
                     self.assertEqual(check(register(take(item, "QA_CHECKED")))["result"], "RECORDED")
                 else:
                     self.refused(item, "QA_CHECKED", f"says {value} .*, the markup {item['computed_quantity']} ")
+        pots = [[20 * (n % 20), 20 * (n // 20)] for n in range(101)]
+        self.refused(take(drawn("Count", pots, 101, independent_evidence=dict(row()["independent_evidence"], value=100)),
+                          "AI_PROPOSED", "MEASURED"), "QA_CHECKED", "says 100 ea, the markup 101 ea")  # no percent of a count
         for quantity, follows in ((50.45, True), (50.55, False), (49.45, False)):
             item = take(drawn("Length", RUN, quantity), "AI_PROPOSED")
             if follows:
@@ -207,6 +214,10 @@ class RegisterTests(unittest.TestCase):
         for item in (drawn("Area", SQUARE, 625), drawn("Volume", SQUARE, 1250, depth_m=2)):
             self.assertEqual(check(register(take(item, "AI_PROPOSED", "MEASURED")))["result"], "RECORDED")
         self.refused(take(row(**{**item, "depth_m": None}), "AI_PROPOSED"), "MEASURED", "without depth_m")
+        ratio = 1e200  # its square is too large to compute, and that must not agree with every area
+        endless = {"viewport": "plan", "box": [0, 0, 1000, 500], "resolved": {"ratio": ratio, "read_from": "title block"},
+                   "verified": {"basis": "printed stations", "points": RUN, "known_m": 283.4646 * ratio * 0.0254 / 72}}
+        self.refused(take(drawn("Area", SQUARE, 625, scale=endless), "AI_PROPOSED"), "MEASURED", "does not follow")
 
     def test_readback_must_be_complete_and_of_this_geometry(self):
         receipt = row()["native_readback"]
@@ -227,6 +238,7 @@ class RegisterTests(unittest.TestCase):
         for field, value in (("native_markup_id", "SYN-9"), ("source_pdf_sha256", "d" * 64), ("unit", "m2")):
             self.refused(take(row(native_readback=dict(receipt, **{field: value})), "AI_PROPOSED"), "MEASURED", "mismatch")
         # The tool measured at 1:250 while the record says 1:500: both numbers agree with each other only.
+        self.refused(take(row(computed_quantity=None), "AI_PROPOSED"), "MEASURED", "computed quantity missing")
         half = row(computed_quantity=25, native_readback=dict(receipt, quantity=25))
         self.refused(take(half, "AI_PROPOSED"), "MEASURED", r"does not follow .*50\.00 m")
 
@@ -284,6 +296,7 @@ class RegisterTests(unittest.TestCase):
         for version in (None, True, 1, "2", 3):
             self.assertTrue(validate({"schema_version": version, "markups": [row()]})[0])
         self.assertEqual(check(register())["result"], "REVIEW_REQUIRED")  # nothing in it, nothing checked
+        self.assertEqual(check(register(row()))["open"], ["markups[0]: no event yet; record AI_PROPOSED"])
         for broken in (None, [], {"schema_version": 2}, register(None), register(row(events=None)),
                        register(row(events=[None])), register(row(subject=7, unit=[], scale=5, geometry=[1]))):
             self.assertEqual(check(broken)["result"], "MALFORMED")
@@ -429,6 +442,7 @@ class HistoryTests(unittest.TestCase):
             rewritten = add_event(rewritten, state, "someone else", AT)
         self.assertEqual(check(register(rewritten))["result"], "RECORDED")  # every link fits: no trace in the file itself
         self.assertIn("changed or removed", " ".join(check(register(rewritten), older)["errors"]))
+        self.assertIn("older register: schema_version", " ".join(check(older, {"schema_version": 1, "markups": []})["errors"]))
 
     def test_an_older_copy_shows_what_the_links_alone_cannot(self):
         checked = take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")
@@ -475,6 +489,9 @@ class CommandTests(unittest.TestCase):
                                        "--out", third)[0], 0)
         self.assertEqual(self.run_main("event", second, "--markup", "SYN-001", "--to", "MEASURED", "--by", "agent",
                                        "--out", third)[0], 2)  # never over an existing file
+        self.assertIn("no such markup", self.run_main("event", second, "--markup", "SYN-001", "SYN-009", "--to", "MEASURED",
+                                                      "--by", "agent", "--out", self.folder / "4.json")[1])
+        self.assertEqual(self.run_main("check", third, "--pdf", ROOT / "examples/synthetic_sheet.pdf")[0], 2)  # which revision?
         self.assertEqual(self.run_main("check", third, "--since", second)[0], 0)
         self.assertEqual(self.run_main("check", second, "--since", third)[0], 2)
 
@@ -489,6 +506,9 @@ class CommandTests(unittest.TestCase):
             stdin.isatty.return_value = False
             self.assertEqual((self.run_main(*command, *person)[0], out.exists(), typed.called), (2, False, False))
             stdin.isatty.return_value = True
+            typed.return_value = "yes"
+            self.assertEqual((self.run_main(*command, *person)[0], out.exists()), (2, False))
+            typed.return_value = "SYN-1"
             code, text = self.run_main(*command, *person)
         self.assertEqual(code, 0)
         self.assertIn("NOT verified", text)

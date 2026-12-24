@@ -504,8 +504,8 @@ def main(argv=None):
         review = review if any(review.values()) else None
         ids = [row["markup_id"] for row in register["markups"]]
         for name in args.markup:
-            if ids.count(name) != 1:
-                raise ValueError(f"{name}: found {ids.count(name)} times in the register")
+            if name not in ids:
+                raise ValueError(f"{name}: no such markup in the register")
         now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         for name in dict.fromkeys(args.markup):
             place = ids.index(name)
