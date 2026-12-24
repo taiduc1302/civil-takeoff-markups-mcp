@@ -54,6 +54,9 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `tools/target_vectors.py` | Picks one drawn line near an anchor, or refuses when two are possible, and draws a preview for a person to check ([evidence](docs/testing/TARGET_VECTORS_2026-11-17.md)) |
 | `tools/reconcile_quantity_preview.py` | Preview of quantities by revision; one unresolved row blocks every total ([evidence](docs/testing/QUANTITY_PREVIEW_2026-11-17.md)) |
 | `tools/open_pdf_studio_adapter.py` | Experimental route to a second PDF tool, tested only against a fake app ([evidence and open gates](docs/testing/OPEN_PDF_STUDIO_ADAPTER_OFFLINE_2026-11-17.md)) |
+| `tools/revu_bridge.py` | From a proposal to a markup and back: payload, approval to write, write without doubling, readback from the saved file, receipt ([steps, claims and limits](docs/revu-bridge.md)). `tools/bridge_host.py` holds what it asks of a connection |
+| `tools/revu_stand_in.py` | A stand-in for the program, for tests and for trying the bridge. It is not Revu, and its numbers move no status |
+| `tools/saved_markups.py` | Reads the markups saved in a PDF, with kind, number, scale and what speaks against them |
 
 All of these run offline. None of them claims that it selected the correct drawing feature, that a quantity was read from a live Bluebeam session, or that a person approved anything.
 
@@ -118,6 +121,8 @@ No proprietary drawings, tool libraries or company data are included here, and n
 - **It reads clauses wider than they are written.** The same agent read a clause about temporary raised markers as the permanent painted pattern. The check that caught it was a second session opening the clause itself before accepting the citation. Citations carry page and clause, and someone other than the author of the claim reads them.
 - **Withdrawals are logged, not deleted.** A blank cell with a reason beats a filled one with a guess.
 - **Counts** cannot be created as live count measurements through the connector in the environment this was built in.
+- **The bridge was never run against Revu.** It is tested with a stand-in and with one saved file. Whether today's connector takes its payload is open; [docs/revu-bridge.md](docs/revu-bridge.md) has the test to do. Without a connection the way is by hand: draw, save, read the saved file.
+- **Counts and volumes in a saved PDF** are shown but not accepted, because no saved example of one was available.
 - **Connector behaviour changes.** See the dated notes in `docs/mcp-notes.md`.
 
 ## Background reading

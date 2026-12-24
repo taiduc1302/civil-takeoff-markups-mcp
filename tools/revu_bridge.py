@@ -137,7 +137,7 @@ def chosen(register, markups=None):
         raise Refused([problem("register", "NO_SUCH_ROW", f"not in the register: {', '.join(sorted(unknown))}")])
     take, left = [], []
     for row in rows:
-        why = "not asked for" if markups and row["markup_id"] not in markups else \
+        why = "not asked for" if markups is not None and row["markup_id"] not in markups else \
             None if status_of(row) == "AI_PROPOSED" else f"{status_of(row) or 'no event yet'}, not AI_PROPOSED"
         if why:
             left.append({"markup_id": row["markup_id"], "why": why})
@@ -197,7 +197,8 @@ def preflight(register, source_pdf, revision, target, transport=None, markups=No
     if transport is not None and not refusals:
         report["host"] = describe(transport)
         refusals = capability_refusals(report["host"], rows) \
-            or document_refusals(transport, target, own_changes=bool(read_journal(target))) or scale_refusals(transport, rows)
+            or document_refusals(transport, target, not_saved_yet(target, read_journal(target))) \
+            or scale_refusals(transport, rows)
     return {**report, "result": "REFUSED" if refusals else "READY", "refusals": refusals}
 
 
@@ -325,10 +326,21 @@ class Journal:
             os.fsync(file.fileno())
         self.entries.append(entry)
 
-    def last_words(self):
-        """{operation id: (last event, native id)}: "sending" without a later word is a call that nobody heard back from."""
-        return {name: (entry["event"], native_id) for entry in self.entries
-                for name, native_id in entry.get("operations", {}).items()}
+
+def last_words(entries):
+    """{operation id: (last event, native id)}: "sending" without a later word is a call that nobody heard back from."""
+    return {name: (entry["event"], native_id) for entry in entries for name, native_id in entry.get("operations", {}).items()}
+
+
+def on_disk(target):
+    """{operation id: native id} of the markups in the saved file."""
+    return {operation_in(mark["subject"]): mark["native_id"] for mark in read_saved(target)["markups"]}
+
+
+def not_saved_yet(target, entries):
+    """Was anything sent that the file on disk does not show? Then changes that are not saved may be ours."""
+    saved = on_disk(target)
+    return any(event != "found" or saved.get(name) != native_id for name, (event, native_id) in last_words(entries).items())
 
 
 # --- write ------------------------------------------------------------------------------------------------------
@@ -390,11 +402,6 @@ def send(transport, plan, journal, batch):
     return states
 
 
-def on_disk(target):
-    """{operation id: native id} of the markups in the saved file."""
-    return {operation_in(mark["subject"]): mark["native_id"] for mark in read_saved(target)["markups"]}
-
-
 def still_ours(plan, journal, target):
     """Is the file the approved one, or that one plus what this bridge wrote into it under the same plan?"""
     if not target.is_file():
@@ -405,7 +412,7 @@ def still_ours(plan, journal, target):
     if plan["digest"] not in sent or set(sent[sent.index(plan["digest"]):]) != {plan["digest"]}:
         return False
     saved, names = on_disk(target), {op["operation_id"] for op in plan["operations"]}
-    ours = {name: native_id for name, (event, native_id) in journal.last_words().items() if event == "found" and name in names}
+    ours = {name: native_id for name, (event, native_id) in last_words(journal.entries).items() if event == "found" and name in names}
     return all(saved.get(name) == native_id for name, native_id in ours.items()) \
         and not same_sheets(plan["source_pdf"], target, {op["page_index"] for op in plan["operations"]})
 
@@ -430,13 +437,14 @@ def write(plan, approval, transport, batch_size=BATCH):
                                    "this bridge; make a new plan")])
         rows = [{"markup_id": op["markup_id"], "page_index": op["page_index"], "geometry": {"points": op["points"]},
                  "scale": {"resolved": {"ratio": op["ratio"]}}} for op in operations]
-        refusals = document_refusals(transport, target, own_changes=bool(journal.entries)) or scale_refusals(transport, rows)
+        refusals = document_refusals(transport, target, not_saved_yet(target, journal.entries)) \
+            or scale_refusals(transport, rows)
         if refusals:
             raise Refused(refusals)
         before, there, states, waiting = file_hash(target), look_up(transport, plan), {}, []
         for op in operations:
             name = op["operation_id"]
-            event, native_id = journal.last_words().get(name, (None, None))
+            event, native_id = last_words(journal.entries).get(name, (None, None))
             if len(there[name]) > 1:
                 states[name] = twice(there[name])
             elif there[name] and event == "found" and native_id != there[name][0]:
@@ -548,8 +556,11 @@ def mark_problems(op, mark, how, answered_id):
 
 def readback_refusals(plan, report, written):
     """Why nothing in this file can be read back for this plan."""
-    if written is not None and (not isinstance(written, dict) or written.get("plan_digest") != plan["digest"]
-                                or set(written.get("operations", ())) != {op["operation_id"] for op in plan["operations"]}):
+    if written is not None and not (
+            isinstance(written, dict) and written.get("plan_digest") == plan["digest"] and isinstance(written.get("operations"), dict)
+            and set(written["operations"]) == {op["operation_id"] for op in plan["operations"]}
+            and all(isinstance(entry, dict) and set(entry) == {"state", "native_id", "reason"}
+                    for entry in written["operations"].values())):
         return [problem("plan", "OTHER_PLAN", "the result of the write belongs to another plan")]
     if (plan["host"] is None) != (written is None):
         return [problem("plan", "NOT_WRITTEN", "this plan was made for a host; its write comes first" if plan["host"] else

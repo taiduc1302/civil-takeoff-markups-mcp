@@ -397,14 +397,22 @@ class WriteTests(BridgeCase):
         self.assertEqual(self.states(write(plan, approval, fresh)), ["LOST"] * 3)
         self.assertNotIn("add_markups", fresh.calls)
 
-    def test_same_operation_twice_in_the_document(self):
-        plan, approval, host, _ = self.written(self.reg)
-        host.add_markups([plan["operations"][0]["payload"]])
+    def test_write_that_takes_effect_in_the_moment_of_the_next_call_is_reported_as_doubled(self):
+        """The one way left to get two markups; the document names it, and nothing of it reaches the register."""
+        plan, approval, host, first = self.written(self.reg, fail={"add_markups": ["timeout later"]})
+        self.assertEqual(self.states(first), ["NOT_WRITTEN"] * 3)
         report = write(plan, approval, host)
-        self.assertEqual(self.states(report), ["DUPLICATE", "ALREADY_THERE", "ALREADY_THERE"])
+        self.assertEqual((report["result"], self.states(report)), ("OPEN", ["DUPLICATE"] * 3))
         host.save()
         receipt = read_back(plan, self.copy, report)
         self.assertIn("2 markups in the saved file carry this operation id", receipt["operations"][0]["problems"][0])
+
+    def test_change_by_somebody_else_stops_the_next_run(self):
+        plan, approval, host, _ = self.written(self.reg)
+        host.add_markups([plan["operations"][0]["payload"]])  # not through the bridge
+        self.refused("UNSAVED", write, plan, approval, host)
+        host.save()
+        self.refused("FILE_CHANGED", write, plan, approval, host)
 
     def test_host_that_names_other_ids_or_does_not_save(self):
         host = self.host()
