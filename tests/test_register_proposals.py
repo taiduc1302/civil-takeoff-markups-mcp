@@ -112,6 +112,7 @@ class ProposalTests(unittest.TestCase):
     def test_same_shape(self):
         bridge = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0], [4, 4], [4, 6], [6, 6], [6, 4], [4, 4]]
         self.assertTrue(same_shape("Area", bridge, bridge[3:] + bridge[:3]))
+        self.assertTrue(same_shape("Area", SQUARE, [[x + 0.01, y] for x, y in SQUARE[::-1]]))
         self.assertFalse(same_shape("Area", SQUARE, [SQUARE[i] for i in (0, 2, 1, 3)]))
         self.assertFalse(same_shape("Count", [[0, 0], [0, 0.04]], [[0, 0], [9, 9]]))
         self.assertFalse(same_shape("Length", [], []))

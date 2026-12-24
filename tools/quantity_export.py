@@ -29,11 +29,11 @@ import unicodedata
 from collections import defaultdict
 from pathlib import Path
 
-from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, contradiction, evidence_gaps, fingerprint,
-                             part, plain, points, proposal_key, row_errors, status_of, two_ratios)
+from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evidence_gaps, fingerprint, part,
+                             plain, points, proposal_key, row_errors, status_of, two_ratios)
 from reconcile_quantity_preview import ELIGIBLE_FOR_PREVIEW, good_hash, good_text, not_summed
 from register_proposals import as_text, same_shape, write_new
-from revision_lineage import current, load_lineage, load_registers, sha256
+from revision_lineage import current, load_registers, newest, not_from, sha256
 from validate_evidence_register import load_json, utf8_output
 
 CONTRACT = {"name": "civil-takeoff-quantity-export", "version": 1}
@@ -76,9 +76,13 @@ def stretch(p, q, a, b, reach):
     return (start, end) if start < end else None
 
 
+def path_length(pts):
+    return sum(math.dist(p, q) for p, q in zip(pts, pts[1:]))
+
+
 def length_on(a, b):
     """Length of the path a that runs along the path b, in points."""
-    stretches, done, whole = [], 0, sum(math.dist(p, q) for p, q in zip(a, a[1:]))
+    stretches, done, whole = [], 0, path_length(a)
     for p, q in zip(a, a[1:]):
         for c, d in zip(b, b[1:]):
             if min(c[0], d[0]) <= max(p[0], q[0]) + ONE_SPOT and max(c[0], d[0]) >= min(p[0], q[0]) - ONE_SPOT \
@@ -144,8 +148,8 @@ def on_each_other(one, other):
         sizes = [abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(pts, pts[1:] + pts[:1]))) / 2 for pts in (a, b)]
         common = area_on(a, b)
     else:
-        sizes = [sum(math.dist(p, q) for p, q in zip(pts, pts[1:])) for pts in (a, b)]
-        common = max(length_on(a, b), length_on(b, a))
+        shorter, longer = sorted((a, b), key=path_length)
+        sizes, common = [path_length(shorter)], length_on(shorter, longer)
     share = common / min(sizes) if min(sizes) else 1
     return min(share, 1) if share > TOLERANCE else 0
 
@@ -195,9 +199,7 @@ def judge(rows, source):
             excluded.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "status": status,
                              "label": not_summed(row["subject"])})
             continue
-        problems = []
-        if row["source_revision"] != source["revision"] or row["source_sha256"].lower() != source["sha256"].lower():
-            problems.append(f"stale: measured on revision {row['source_revision']}, the current one is {source['revision']}")
+        problems = not_from(row, source)
         if status not in ELIGIBLE_FOR_PREVIEW:
             problems.append(f"{status} is not QA_CHECKED")
         if not good_text(row.get("bid_item_id")) or row["bid_item_id"] != row["bid_item_id"].strip():
@@ -349,11 +351,12 @@ def content_problems(parts):
         return problems
     for row, item in zip(rows, parts["measurements"]):
         row["events"] = [{"to": item["status"]}] if item["status"] else []  # enough for the rules below
-    gaps, _, excluded, counted = judge(rows, {"revision": parts["source"]["revision"], "sha256": parts["source"]["pdf_sha256"]})
+    gaps, _, excluded, counted = judge(rows, {"revision": last["revision"], "sha256": last["pdf_sha256"],
+                                              "labels": [sheet["label"] for sheet in last["sheets"]]})
     clash = two_ratios(rows)
     for index, row in counted.items():
-        gaps += [f"{row['markup_id']}: {text}" for text in (*evidence_gaps(row, status_of(row)), *contradiction(row),
-                                                            *([clash[index]] if index in clash else []))]
+        gaps += [f"{row['markup_id']}: {text}" for text in evidence_gaps(row, status_of(row))]
+        gaps += [f"{row['markup_id']}: {clash[index]}"] if index in clash else []
     if excluded != parts["excluded"]:
         problems.append("excluded: not the rows that are marked as no quantity")
     if result == "TOTALS" and (gaps or opened):
@@ -418,7 +421,7 @@ def main(argv=None):
             report = verify_export(load_json(args.export))
             print(as_text(report), end="")
             return {"INTACT": 0, "BLOCKED": 1}.get(report["result"], 2)
-        lineage = load_lineage(args.lineage)
+        lineage = newest(args.lineage)
         errors = load_registers(lineage, Path(args.lineage).resolve().parent)[1]
         if errors:
             raise ValueError("; ".join(errors))

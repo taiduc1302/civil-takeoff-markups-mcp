@@ -14,7 +14,7 @@ measurement whether its sheet changed and shows both sides. carry copies the geo
 has to be measured, looked at and checked again.
 
 A sheet is compared by page size, crop and rotation, linework, text and a picture of it. Not noticed are changes in
-markups (reported as a note), in a layer that is switched off, in white on white, and in a scale stored in the file.
+markups (reported as a note), in form fields, in a layer that is switched off, in white on white, and in a scale stored in the file.
 "The same" says nothing about whether the older measurement was right.
 
 Exit codes: 0 done, 1 a person has to look at something, 2 malformed or refused. compare never returns 0.
@@ -83,10 +83,11 @@ def read_sheet(document, index):
     media, crop = page.mediabox, page.cropbox
     zoom = min(2, math.sqrt(8e6 / max(page.rect.width * page.rect.height, 1)))
     picture = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), colorspace=fitz.csRGB)
+    scans = [simple([image["bbox"], image["digest"].hex()]) for image in page.get_image_info(hashes=True)]
     parts = {"page": fingerprint(simple([media, crop, page.rotation, list(unit)])),
              "linework": fingerprint(drawn_items(page)),
              "text": fingerprint(simple([word[:5] for word in page.get_text("words")])),
-             "picture": hashlib.sha256(f"{picture.width}x{picture.height}:".encode() + picture.samples).hexdigest()}
+             "picture": hashlib.sha256(f"{picture.width}x{picture.height}:{scans}:".encode() + picture.samples).hexdigest()}
     return {"index": index, "label": label or str(index + 1), "label_from": "pdf" if label else "page number",
             "digest": fingerprint(parts), "parts": parts,
             "scale_notes": [line[:80] for line in text_lines(page) if SCALE_NOTE.search(line)][:50],
@@ -186,9 +187,9 @@ def entry_of(lineage, revision):
 
 
 def current(lineage):
-    """The revision in force: {"revision", "sha256", "register_sha256"}. The last one, whatever its letter is."""
+    """The revision in force: {"revision", "sha256", "labels", "register_sha256"}. The last one, whatever its letter is."""
     last = lineage["revisions"][-1]
-    return {"revision": last["revision"], "sha256": last["pdf_sha256"],
+    return {"revision": last["revision"], "sha256": last["pdf_sha256"], "labels": [sheet["label"] for sheet in last["sheets"]],
             "register_sha256": last["registers"][-1]["sha256"] if last["registers"] else None}
 
 
@@ -218,11 +219,20 @@ def add_revision(lineage, revision, found):
     return result
 
 
+def not_from(row, source):
+    """Why this row was not measured on the revision that source (see current) describes."""
+    if row["source_revision"] != source["revision"] or row["source_sha256"].lower() != source["sha256"].lower():
+        return [f"stale: measured on revision {row['source_revision']} or on another file, "
+                f"the revision asked for is {source['revision']}"]
+    if row["page_label"] not in source["labels"][row["page_index"]:row["page_index"] + 1]:
+        return [f"page {row['page_index']} of revision {source['revision']} is not labelled {row['page_label']}"]
+    return []
+
+
 def belongs(register, entry):
     """Why this register is not one of this revision."""
-    return [f"{row['markup_id']} names another PDF or revision than {entry['revision']} of the lineage"
-            for row in register["markups"] if row["source_revision"] != entry["revision"]
-            or row["source_sha256"].lower() != entry["pdf_sha256"].lower()]
+    source = current({"revisions": [entry]})
+    return [f"{row['markup_id']}: {text}" for row in register["markups"] for text in not_from(row, source)]
 
 
 def with_real_ids(older, newer):
@@ -260,6 +270,30 @@ def attach_register(lineage, name, digest, register, older=None):
     return lineage
 
 
+def goes_on(path, lineage):
+    """Names of lineage files beside this one that hold everything in it and more: this one is out of date."""
+    path, found = Path(path).resolve(), []
+    for other in sorted(path.parent.glob("*.json")):
+        try:
+            newer = load_json(other)["revisions"] if other != path else []
+            shared = [dict(entry, registers=entry["registers"][:len(mine["registers"])])
+                      for entry, mine in zip(newer, lineage["revisions"])]
+        except (OSError, ValueError, KeyError, TypeError, RuntimeError):
+            continue  # another kind of file
+        if shared == lineage["revisions"] and newer != lineage["revisions"]:
+            found.append(other.name)
+    return found
+
+
+def newest(path):
+    """Load a lineage file, but refuse one that another file in the folder goes on from."""
+    lineage = load_lineage(path)
+    later = goes_on(path, lineage)
+    if later:
+        raise ValueError(f"{Path(path).name} is out of date; {', '.join(later)} goes on from it")
+    return lineage
+
+
 def load_registers(lineage, folder):
     """Return ({revision: register in force}, errors, open points). A changed file is an error, a missing one is open."""
     found, errors, gaps = {}, [], []
@@ -291,10 +325,10 @@ def sheet_state(old_entry, new_entry, label, index):
     here = old_entry["sheets"][index] if index < len(old_entry["sheets"]) else None
     if here is None or here["label"] != label:
         return False, None, [f"page {index} of revision {old_entry['revision']} is not labelled {label}"]
+    elsewhere = [sheet["label"] for sheet in new_entry["sheets"] if sheet["digest"] == here["digest"]]
+    elsewhere = f"; the same drawing is on {', '.join(elsewhere)}" if elsewhere else ""
     if not new:
-        elsewhere = [sheet["label"] for sheet in new_entry["sheets"] if sheet["digest"] == here["digest"]]
-        return False, None, [f"no sheet is labelled {label} any more"
-                             + (f"; the same drawing is on {', '.join(elsewhere)}" if elsewhere else "")]
+        return False, None, [f"no sheet is labelled {label} any more" + elsewhere]
     if len(old) > 1 or len(new) > 1:
         return False, None, [f"the label {label} is there more than once, so the sheet cannot be told"]
     there = new[0]
@@ -305,7 +339,8 @@ def sheet_state(old_entry, new_entry, label, index):
             "add the revisions again with one version"]
     changed = [text for name, text in PARTS.items() if here["parts"][name] != there["parts"][name]]
     if changed:
-        reasons.append("the sheet changed: " + ", ".join(changed))
+        reasons.append("the sheet changed: " + ", ".join(changed) + elsewhere
+                       + ("; its label is only its page number" if here["label_from"] == "page number" else ""))
     if here["scale_notes"] != there["scale_notes"]:
         gone, new_ones = lines_apart(here["scale_notes"], there["scale_notes"])
         reasons.append(f"scale notes: {shown(gone)} gone, {shown(new_ones)} new")
@@ -393,8 +428,9 @@ def compare_revisions(lineage, registers, old, new=None, pdfs=None):
     for sheet in old_entry["sheets"]:
         same, index, reasons = sheet_state(old_entry, new_entry, sheet["label"], sheet["index"])
         for entry in between if same else ():
-            if not sheet_state(old_entry, entry, sheet["label"], sheet["index"])[0]:
-                reasons.append(f"it was another drawing on revision {entry['revision']} in between")
+            was_same, _, why = sheet_state(old_entry, entry, sheet["label"], sheet["index"])
+            if not was_same:
+                reasons.append(f"not the same on revision {entry['revision']} in between: {'; '.join(why)}")
         found = {"label": sheet["label"], "page_index": sheet["index"], "page_index_now": index, "same": same,
                  "reasons": reasons}
         if pdfs and not same and index is not None:
@@ -439,6 +475,8 @@ def carry_over(lineage, registers, old, plan_ids, by, at, onto=None):
         raise ValueError(f"revision {old} is the current one; there is nothing to carry over")
     if old not in registers:
         raise ValueError(f"the register of revision {old} is not there")
+    if onto is None and new_entry["revision"] in registers:
+        raise ValueError(f"revision {new_entry['revision']} has a register already; add to that one, not to a second one")
     if onto is not None and (validate(onto)[0] or belongs(onto, new_entry)):
         raise ValueError(f"the register to add to is malformed or not one of revision {new_entry['revision']}")
     proposals, problems = [], []
@@ -500,12 +538,12 @@ def parse(argv):
 def run(args):
     """Return (report, what to write or None, exit code)."""
     if args.command == "add":
-        lineage = add_revision(load_lineage(args.lineage) if args.lineage else None, args.revision, read_sheets(args.pdf))
+        lineage = add_revision(newest(args.lineage) if args.lineage else None, args.revision, read_sheets(args.pdf))
         if args.lineage and args.out and Path(args.lineage).resolve().parent != Path(args.out).resolve().parent:
             raise ValueError("keep all lineage files in one folder, beside their registers")
         sheets = [f"{sheet['label']} (page {sheet['index']})" for sheet in lineage["revisions"][-1]["sheets"]]
         return {"current": current(lineage), "sheets": sheets, "notes": lineage_notes(lineage)}, lineage, 0
-    lineage = load_lineage(args.lineage)
+    lineage = load_lineage(args.lineage) if args.command == "check" else newest(args.lineage)
     folder = Path(args.lineage).resolve().parent
     if args.command == "attach":
         path = Path(args.register).resolve()
@@ -520,6 +558,7 @@ def run(args):
         return {"current": current(lineage)}, lineage, 0
     registers, errors, gaps = load_registers(lineage, folder)
     if args.command == "check":
+        gaps += [f"out of date: {name} goes on from it" for name in goes_on(args.lineage, lineage)]
         report = {"schema_version": VERSION, "result": "CHANGED" if errors else "REVIEW_REQUIRED" if gaps else "INTACT",
                   "current": current(lineage), "revisions": [entry["revision"] for entry in lineage["revisions"]],
                   "errors": errors, "open": gaps, "notes": lineage_notes(lineage)}

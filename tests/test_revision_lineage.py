@@ -109,9 +109,10 @@ class DigestTests(unittest.TestCase):
             page.insert_text((100, 380), "SCALE 1:500")
             page.draw_line((100, 200), (383.4646, 200))
 
-        def picture(page):
-            grey = fitz.Pixmap(fitz.csGRAY, (0, 0, 4, 4), 0)
+        def picture(page, dot=90):
+            grey = fitz.Pixmap(fitz.csGRAY, (0, 0, 900, 900), 0)
             grey.clear_with(90)
+            grey.set_pixel(450, 450, (dot,))
             page.insert_image(fitz.Rect(600, 300, 640, 340), pixmap=grey)
 
         red_line = with_extra(lambda page: page.draw_line((500, 60), (600, 60), color=(1, 0, 0)))
@@ -134,6 +135,8 @@ class DigestTests(unittest.TestCase):
                 changed = {part for part in other["parts"] if other["parts"][part] != self.base["parts"][part]}
                 self.assertNotEqual(other["digest"], self.base["digest"])
                 self.assertLessEqual(parts, changed)
+        scan, dot = (self.read(f"scan{dot}.pdf", with_extra(lambda page: picture(page, dot))) for dot in (90, 91))
+        self.assertNotEqual(scan["digest"], dot["digest"])  # one of 810,000 dots, one shade darker
         self.assertNotEqual(self.read("red.pdf", red_line)["parts"]["linework"], blue_line["parts"]["linework"])
         self.assertEqual(self.base["scale_notes"], ["SCALE 1:500"])
 
@@ -197,7 +200,15 @@ class LineageTests(ThreeRevisions):
         report = self.run_main("check", path, code=1)  # C has no register yet
         self.assertEqual((report["errors"], report["current"]["revision"]), ([], "C"))
         self.assertEqual(report["open"], ["revision C has no register; nothing measured on it is known here"])
-        self.assertEqual(self.run_main("check", self.lineage("AB"))["result"], "INTACT")
+
+    def test_lineage_file_that_another_one_goes_on_from_is_out_of_date(self):
+        last = self.lineage("AB")
+        self.assertEqual(self.run_main("check", last)["result"], "INTACT")
+        older = self.dir / "lineage-AB-1.json"  # A with its register, before B came
+        self.assertEqual(self.run_main("check", older, code=1)["open"],
+                         ["out of date: lineage-AB-2.json goes on from it", "out of date: lineage-AB-3.json goes on from it"])
+        said = self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", older, code=2)
+        self.assertIn("lineage-AB-1.json is out of date", said)
 
     def test_changed_sheet_makes_its_measurements_stale_and_shows_both(self):
         report = self.run_main("compare", self.lineage("AB"), "--from", "A", "--pdfs", self.pdf["A"], self.pdf["B"], code=1)
@@ -229,7 +240,8 @@ class LineageTests(ThreeRevisions):
         self.assertEqual((from_a["to"], from_a["in_between"]), ("C", ["B"]))
         main_run, drain = from_a["measurements"]
         self.assertEqual(main_run["result"], "REVIEW_REQUIRED")
-        self.assertIn("it was another drawing on revision B in between", main_run["reasons"])
+        self.assertIn("not the same on revision B in between: moved from page 0 to page 1; "
+                      "the sheet changed: linework, picture", main_run["reasons"])
         self.assertEqual((drain["result"], drain["reasons"]), ("STALE", ["no sheet is labelled C-102 any more"]))
         from_b = self.run_main("compare", path, "--from", "B", code=1)
         self.assertEqual([item["result"] for item in from_b["measurements"]], ["STALE"])
@@ -244,6 +256,7 @@ class LineageTests(ThreeRevisions):
 
     def test_renamed_and_doubled_labels(self):
         cases = {"C-102 any more; the same drawing is on C-202": [PLAN_A, ("C-202", DRAINS[1])],
+                 "picture; the same drawing is on C-103": [PLAN_A, ("C-102", PLAN_B[1]), ("C-103", DRAINS[1])],
                  "C-102 is there more than once": [PLAN_A, DRAINS, DRAINS]}
         for words, pages in cases.items():
             with self.subTest(words=words):
@@ -296,7 +309,7 @@ class LineageTests(ThreeRevisions):
     def test_only_a_register_of_the_current_revision_is_attached(self):
         path = self.lineage("AB", "A")
         said = self.run_main("attach", self.dir / "register-A.json", "--lineage", path, code=2)
-        self.assertIn("names another PDF or revision than B", said)
+        self.assertIn("the revision asked for is B", said)
         elsewhere = self.dir / "sub"
         elsewhere.mkdir()
         (elsewhere / "register-B.json").write_text(json.dumps(self.registers["B"]), encoding="utf-8")
@@ -318,6 +331,9 @@ class LineageTests(ThreeRevisions):
 
     def test_proposal_that_got_its_real_id_is_not_taken_for_removed(self):
         found = add_revision(None, "A", read_sheets(self.pdf["A"]))
+        mislabelled = register(row("S-M1", MAIN_A, 50, 0, "C-102", "A", self.sha["A"]))
+        with self.assertRaisesRegex(ValueError, "page 0 of revision A is not labelled C-102"):
+            attach_register(found, "one.json", "1" * 64, mislabelled)
         before = copy.deepcopy(self.registers["A"])
         before["markups"][0].update(markup_id="PROPOSAL-1", events=before["markups"][0]["events"][:1])
         before["markups"][0]["native_readback"] = before["markups"][0]["computed_quantity"] = None
@@ -368,6 +384,8 @@ class CarryTests(ThreeRevisions):
         said = self.run_main("carry", path, "--from", "A", "--plan", "S-D1", "--by", "agent",
                              "--onto", self.dir / "register-A.json", code=2)
         self.assertIn("not one of revision B", said)
+        said = self.run_main("carry", self.lineage("AB", "AB"), "--from", "A", "--plan", "S-D1", "--by", "agent", code=2)
+        self.assertIn("revision B has a register already", said)
 
     def test_a_row_sent_back_is_not_carried(self):
         data = copy.deepcopy(self.registers["A"])

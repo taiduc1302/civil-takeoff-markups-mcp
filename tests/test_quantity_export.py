@@ -124,7 +124,9 @@ class TotalTests(unittest.TestCase):
         self.blocked("mixed units in bid item 33.01: m and m2", PIPES[0], row("R-1", "Area", box(100, 400, 20, 10), 200))
 
     def test_stale_revision_never_counts(self):
-        self.blocked("stale: measured on revision A, the current one is B", *PIPES, source=current(lineage("A", "B")))
+        self.blocked("stale: measured on revision A .*asked for is B", *PIPES, source=current(lineage("A", "B")))
+        self.blocked("page 0 of revision A is not labelled C-9", PIPES[0], row("S-M9", "Length", line(100, 700, 5), 5,
+                                                                             page_label="C-9"))
         self.assertEqual(total(PIPES[0], row("S-M9", "Length", line(100, 700, 5), 5, revision="B"))["result"], "MALFORMED")
 
     def test_qa_only_rows_are_left_out_by_name_and_do_not_block(self):
@@ -178,8 +180,8 @@ class TotalTests(unittest.TestCase):
         joined = row("S-N", "Length", [PIPES[0]["geometry"]["points"][1], [383.4646 + 20 * M, 200]], 20)
         crossing = row("S-C", "Length", [[200, 200 - 10 * M], [200, 200 + 10 * M]], 20)
         beside = row("S-B", "Length", line(100, 202, 50), 50)
-        other_page = row("S-P", "Length", line(100, 200, 50), 50, page_index=1)
-        report = total(PIPES[0], joined, crossing, beside, other_page)
+        other_page = row("S-P", "Length", line(100, 200, 50), 50, page_index=1, page_label="C-102")
+        report = total(PIPES[0], joined, crossing, beside, other_page, source=dict(NOW, labels=["C-101", "C-102"]))
         self.assertEqual((report["result"], report["totals"][0]["quantity"]), ("TOTALS", 190))
         next_to = row("R-2", "Area", box(100 + 20 * M, 400, 20, 10), 200, "32.01")
         self.assertEqual(total(MIXED[2], next_to)["totals"][0]["quantity"], 400)
@@ -224,6 +226,16 @@ class SharedStretchTests(unittest.TestCase):
         half_plane = [[50, 0], [200, 0], [200, 200], [50, 200]]
         self.assertAlmostEqual(area_on(circle, half_plane), 50 * 400 * math.sin(math.pi / 50) / 2, places=6)
 
+    def test_a_short_line_on_a_long_one_is_no_crossing(self):
+        stub = row("S-T", "Length", [[200, 200], [204, 200]], 0.71)  # 4 points, less than a crossing may have
+        self.assertEqual(on_each_other(PIPES[0], stub), 1)
+        self.assertEqual(on_each_other(stub, PIPES[0]), 1)
+
+    def test_a_hair_over_the_neighbour_is_within_the_tolerance(self):
+        for overlap, share in ((0.1, 0), (0.4, 0.02)):  # metres of 20
+            neighbour = row("R-2", "Area", box(100 + (20 - overlap) * M, 400, 20, 10), 200, "32.01")
+            self.assertAlmostEqual(on_each_other(MIXED[2], neighbour), share, places=5)
+
     def test_different_things_do_not_meet(self):
         self.assertEqual(on_each_other(PIPES[0], row("R", "Area", box(100, 200, 50, 5), 250)), 0)
         self.assertEqual(on_each_other(MIXED[4], MIXED[2]), 0)
@@ -261,8 +273,11 @@ class ExportTests(unittest.TestCase):
         data = copy.deepcopy(self.export)
         data["parts"]["rates"] = {}
         self.assertEqual(verify_export(data)["problems"], ["unknown part: rates"])
-        data["manifest"]["sha256"]["rates"] = fingerprint({})
-        self.assertEqual(verify_export(data)["result"], "CHANGED")
+        data = copy.deepcopy(self.export)
+        data["manifest"]["sha256"]["rates"] = data["manifest"]["sha256"].pop("totals")
+        self.assertEqual(verify_export(data)["problems"], ["no hash for: totals", "hash without a part: rates"])
+        self.assertIn("expected contract", verify_export(dict(self.export, manifest=dict(self.export["manifest"], by="x")))
+                      ["problems"][0])
 
     def test_another_version_is_refused(self):
         for change in ({"version": 2}, {"version": True}, {"name": "other"}, {"extra": 1}):
@@ -302,10 +317,39 @@ class ExportTests(unittest.TestCase):
         def revision(parts):
             parts["source"]["revision"] = "B"
 
+        def other_register(parts):
+            parts["source"]["register_sha256"] = "5" * 64
+
+        def extra_geometry(parts):
+            parts["geometry"]["ID-X"] = None
+
+        def row_twice(parts):
+            parts["measurements"].append(parts["measurements"][0])
+
+        def cut_out(parts):
+            parts["geometry"]["ID-S-M1"]["cutouts"] = []
+
+        def two_scales(parts):  # both come out right by themselves: 283.46 points are 25 m at 1:250
+            parts["scale"]["ID-S-M1"]["resolved"]["ratio"] = 250
+            parts["scale"]["ID-S-M1"]["verified"]["known_m"] = 50
+            parts["readback"]["ID-S-M1"]["computed_quantity"] = parts["readback"]["ID-S-M1"]["native"]["quantity"] = 25
+            parts["independent_evidence"]["ID-S-M1"]["value"] = 25
+            parts["totals"][2]["quantity"] = 50.5
+
+        def blocked(parts):
+            parts["statement"]["result"] = "BLOCKED"
+            parts["open"]["open"] = ["something"]
+
+        def approved(parts):
+            parts["statement"]["result"] = "APPROVED"
+
         for change, words in ((quantity, "totals: do not follow"), (both, "does not follow from its own geometry"),
                               (approve, "claims more"), (drop_row, "totals: do not follow"), (exclude, "excluded"),
                               (opened, "although something is open"), (status, "status is not the last"),
-                              (lose, "malformed"), (revision, "last revision")):
+                              (lose, "malformed"), (revision, "last revision"), (other_register, "last revision"),
+                              (extra_geometry, "geometry: another set"), (row_twice, "there twice"),
+                              (cut_out, "unknown field: geometry.cutouts"), (two_scales, "this viewport is 1:250"),
+                              (blocked, "blocked, but with totals"), (approved, "unknown result")):
             with self.subTest(change=change.__name__):
                 report = self.tampered(change)
                 self.assertEqual((report["result"], report["totals"]), ("CHANGED", []))
@@ -388,6 +432,14 @@ class CommandTests(unittest.TestCase):
                 "import quantity_export; raise SystemExit(quantity_export.main(['verify', 'export.json']))")
         done = subprocess.run([sys.executable, "-B", "-c", code, str(ROOT / "tools")], cwd=alone, capture_output=True, text=True)
         self.assertEqual((done.returncode, json.loads(done.stdout)["result"]), (0, "INTACT"), done.stderr)
+
+    def test_older_lineage_beside_a_newer_one_is_refused(self):
+        newer = add_revision(json.loads(self.lineage.read_text(encoding="utf-8")), "B", {
+            "pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")})
+        (self.dir / "lineage-2.json").write_text(json.dumps(newer), encoding="utf-8")
+        said = self.run_main("total", self.register, "--lineage", self.lineage, code=2)
+        self.assertIn("lineage-2.json goes on from it", said)
+        self.assertIn("attach it first", self.run_main("total", self.register, "--lineage", self.dir / "lineage-2.json", code=2))
 
     def test_changed_or_older_register_is_refused(self):
         text = self.register.read_text(encoding="utf-8")

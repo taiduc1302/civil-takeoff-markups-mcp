@@ -28,12 +28,11 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from markup_register import (IDENTITY, OPTIONAL, SAME_POINT, VERSION, add_event, changed_values, part, points,
-                             proposal_key, same_path, validate)
+from markup_register import (SAME_POINT, VERSION, add_event, changed_values, part, points, proposal_key, same_path,
+                             validate)
 from validate_evidence_register import load_json, utf8_output
 
 NOT_YET = {"computed_quantity", "native_readback", "location_check"}  # a proposal has none of this
-MAY_HAVE = {*IDENTITY, *OPTIONAL} - NOT_YET
 OWN_WORDS = ("markup_id", "geometry", "note", "created_by")  # may differ between a proposal and the row it became
 
 
@@ -88,7 +87,6 @@ def proposal_errors(proposal):
     if not isinstance(proposal, dict):
         return ["expected an object"]
     errors = [f"a proposal has no {name}" for name in sorted(NOT_YET & set(proposal)) if proposal[name] is not None]
-    errors += [f"unknown field: {name}" for name in sorted(map(str, set(proposal) - MAY_HAVE - NOT_YET - {"events"}))]
     if proposal.get("events"):
         errors.append("a proposal has no events; its history starts in the register")
     if not isinstance(proposal.get("source_sha256"), str) or not points(part(proposal, "geometry")):
