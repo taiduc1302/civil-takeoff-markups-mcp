@@ -1,12 +1,16 @@
 """Pure offline contract tests. Never call Bluebeam or assert a real human identity."""
+import contextlib
 import copy
+import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from validate_evidence_register import validate  # noqa: E402
+from validate_evidence_register import main, validate  # noqa: E402
 
 ROW = {
     "markup_id": "synthetic-001", "page_index": 0, "page_label": "SYN-C-101",
@@ -110,6 +114,18 @@ class EvidenceRegisterTests(unittest.TestCase):
         d = register()
         d["schema_version"] = 999
         self.assertIn("schema_version", " ".join(validate(d)[0]))
+
+    def test_command_refuses_a_key_given_twice_and_a_number_that_is_none(self):
+        good = json.dumps(register())
+        cases = {good: 0, good.replace('"scale_verified": false', '"scale_verified": true, "scale_verified": false'): 2,
+                 good.replace('"page_index": 0', '"page_index": NaN'): 2}
+        self.assertEqual(len(cases), 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            for number, (text, expected) in enumerate(cases.items()):
+                path = Path(tmp) / f"register{number}.json"
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(number), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(main([str(path)]), expected, out.getvalue())
 
 
 if __name__ == "__main__":

@@ -27,6 +27,20 @@ def nonempty(x):
     return isinstance(x, str) and bool(x.strip())
 
 
+def load_json(path):
+    """Read JSON but refuse what the standard reader lets pass: a key given twice, NaN, Infinity."""
+    def unique(pairs):
+        found = dict(pairs)
+        if len(found) != len(pairs):
+            raise ValueError("the same key is given twice in one object")
+        return found
+
+    def refuse(name):
+        raise ValueError(f"{name} is not a quantity")
+
+    return json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique, parse_constant=refuse)
+
+
 def validate(record):
     """Return (fatal structural errors, evidence gaps); never change state."""
     errors, pending = [], []
@@ -102,7 +116,7 @@ def main(argv=None):
         print(__doc__)
         return 2
     try:
-        doc = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+        doc = load_json(argv[0])
     except (OSError, UnicodeError, ValueError) as exc:
         print(f"INVALID: {exc}")
         return 2

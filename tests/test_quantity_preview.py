@@ -206,16 +206,53 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(r["preview_totals"], [])
         self.assertIn("identity", " ".join(r["unresolved"]))
 
+    def test_receipt_for_another_markup_source_or_unit_blocks(self):
+        for field, value in (("native_markup_id", "L-9"), ("source_pdf_sha256", "d" * 64), ("unit", "m2")):
+            with self.subTest(field):
+                row = line("L-2")
+                row["native_readback"][field] = value
+                r = preview_quantities(doc(line("L-1"), row), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+                self.assertIn("receipt fields", " ".join(r["unresolved"]))
+
+    def test_another_pdf_under_the_same_revision_letter_blocks(self):
+        other = line("L-2", source_sha256="d" * 64)
+        other["native_readback"]["source_pdf_sha256"] = "d" * 64
+        r = preview_quantities(doc(line("L-1"), other), SOURCE)
+        self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+        self.assertIn("mismatched source", " ".join(r["unresolved"]))
+
+    def test_markup_taken_out_of_the_count_by_its_subject_is_excluded(self):
+        """docs/field-lessons.md keeps such a markup in the file and relabels it instead of deleting it."""
+        for subject in ("NOT COUNTED - drawn twice | was DUCT | S-M9", "not_counted", "SUPERSEDED by L-1"):
+            with self.subTest(subject):
+                r = preview_quantities(doc(line("L-1"), line("L-2", 5, subject=subject)), SOURCE)
+                self.assertEqual((r["preview_totals"][0]["quantity"], len(r["excluded"])), (10, 1))
+
+    def test_subject_that_is_not_text_blocks_instead_of_hiding_its_label(self):
+        for subject in (["QA CHECK - DO NOT SUM"], {"text": "QA CHECK - DO NOT SUM"}, 7):
+            with self.subTest(subject):
+                r = preview_quantities(doc(line("L-1"), line("QA", 99, subject=subject)), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+                self.assertIn("subject", " ".join(r["unresolved"]))
+
     def test_command_exit_codes(self):
+        good, source = json.dumps(doc(line("L-1"))), json.dumps(SOURCE)
+        check_line = json.dumps(doc(line("L-1"), line("QA", 99, do_not_sum=True)))
+        # JSON keeps the last of two equal keys: the 99 m check line would be added as quantity.
+        twice = check_line.replace('"do_not_sum": true', '"do_not_sum": true, "do_not_sum": false')
+        cases = {"good": (good, source, 0), "check line": (check_line, source, 0),
+                 "not checked yet": (json.dumps(doc(line("L-1", status="MEASURED"))), source, 1),
+                 "broken file": ("{", source, 2), "key given twice": (twice, source, 2),
+                 "revision given twice": (good, source.replace('"revision"', '"revision": "Z", "revision"'), 2)}
         with tempfile.TemporaryDirectory() as tmp:
-            register, source = Path(tmp) / "register.json", Path(tmp) / "source.json"
-            source.write_text(json.dumps(SOURCE), encoding="utf-8")
-            for content, expected in ((json.dumps(doc(line("L-1"))), 0),
-                                      (json.dumps(doc(line("L-1", status="MEASURED"))), 1), ("{", 2)):
-                register.write_text(content, encoding="utf-8")
+            files = Path(tmp) / "register.json", Path(tmp) / "source.json"
+            for name, (*texts, expected) in cases.items():
+                for path, text in zip(files, texts):
+                    path.write_text(text, encoding="utf-8")
                 out = io.StringIO()
-                with self.subTest(expected=expected), contextlib.redirect_stdout(out):
-                    self.assertEqual(main([str(register), str(source)]), expected)
+                with self.subTest(name), contextlib.redirect_stdout(out):
+                    self.assertEqual(main([str(path) for path in files]), expected, out.getvalue())
 
 
 if __name__ == "__main__":
