@@ -224,6 +224,26 @@ class JoinTests(PathCase):
                 report = self.report(way((50, 200), (225, 200)) + f" q {style} " + way((225, 200), (400, 200)) + " Q ")
                 self.refused("0 fit", report, [(50, 200), (400, 200)])
 
+    def test_a_line_in_a_pale_group_is_not_joined(self):
+        """The second half is drawn in a form under CA 0.35. As a transparency group its own strokes still say opacity 1."""
+        for name, inner, group, expected in (("a group", "", "/Group<</S/Transparency>>", 0.35), ("no group", "", "", 0.35),
+                                             ("a pale line in a pale group", "/PALE gs ", "/Group<</S/Transparency>>", 0.122)):
+            with self.subTest(name), fitz.open() as doc:
+                page = doc.new_page(width=600, height=400)
+                form, content = doc.get_new_xref(), doc.get_new_xref()
+                states = "/ExtGState<</PALE<</CA 0.35/ca 0.35>>>>"
+                doc.update_object(form, f"<</Type/XObject/Subtype/Form/BBox[0 0 600 400]{group}/Resources<<{states}>>>>")
+                doc.update_stream(form, (inner + way((225, 200), (400, 200))).encode())
+                doc.update_object(content, "<<>>")
+                doc.update_stream(content, (way((50, 200), (225, 200)) + "q /PALE gs /F1 Do Q" + way((50, 300), (400, 300))).encode())
+                doc.xref_set_key(page.xref, "Resources", f"<<{states}/XObject<</F1 {form} 0 R>>>>")
+                page.set_contents(content)
+                path = Path(self.tmp.name) / f"{name}.pdf"
+                doc.save(path)
+                report = inspect_pdf(path)
+                self.assertEqual([style["opacity"] for style in report["drawing_styles"]], [1, expected, 1])
+                self.refused("0 fit", report, [(50, 200), (400, 200)])
+
     def test_a_gap_ends_the_line(self):
         report = self.report(way((50, 200), (225, 200)) + way((225.3, 200), (400, 200)))
         error = self.refused("0 fit", report, [(50, 200), (400, 200)])
