@@ -8,6 +8,7 @@ import copy
 import hashlib
 import io
 import json
+import math
 import sys
 import tempfile
 import unittest
@@ -25,6 +26,8 @@ from vector_readback import inspect_pdf  # noqa: E402
 
 AT = "2026-12-23T20:00:00Z"
 RUN = [[100, 200], [383.4646, 200]]  # 50 m on the ground at 1:500
+KNOWN = [[100, 300], [638.5827, 300]]  # 95 m at 1:500
+SQUARE = [[100, 100], [241.7323, 100], [241.7323, 241.7323], [100, 241.7323]]  # 25 m x 25 m at 1:500
 REVIEW = {"reviewer": "Fictional Estimator", "decision_ref": "SYN-REVIEW-1", "decided_on": "2026-12-23"}
 
 
@@ -36,7 +39,7 @@ def row(**changes):
             "geometry": {"points": RUN},
             "scale": {"viewport": "plan", "box": [0, 0, 1000, 500],
                       "resolved": {"ratio": 500, "read_from": "title block"},
-                      "verified": {"basis": "printed stations", "known_m": 95, "measured_m": 95.01}},
+                      "verified": {"basis": "printed stations", "known_m": 95, "points": KNOWN}},
             "computed_quantity": 50,
             "native_readback": {"saved_pdf_sha256": "b" * 64, "source_pdf_sha256": "a" * 64,
                                 "native_markup_id": "SYN-001", "measurement_type": "Length", "unit": "m",
@@ -62,6 +65,15 @@ def with_scale(**changes):
     scale = copy.deepcopy(row()["scale"])
     scale.update(changes)
     return row(scale=scale)
+
+
+def drawn(kind, pts, quantity, **changes):
+    """A row whose geometry, readback, type and second number all follow the given shape."""
+    unit = {"Length": "m", "Area": "m2", "Volume": "m3", "Count": "ea"}[kind]
+    receipt = dict(row()["native_readback"], measurement_type=kind, unit=unit, quantity=quantity, points=pts)
+    return row(**{"measurement_type": kind, "unit": unit, "geometry": {"points": pts}, "native_readback": receipt,
+                  "computed_quantity": quantity, "scale": None if kind == "Count" else row()["scale"],
+                  "independent_evidence": {"kind": "schedule", "ref": "synthetic list", "value": quantity}, **changes})
 
 
 class RegisterTests(unittest.TestCase):
@@ -93,8 +105,11 @@ class RegisterTests(unittest.TestCase):
             "SCALE_RESOLVED missing": row(scale=None),
             "SCALE_VERIFIED missing: a known": with_scale(verified=None),
             "SCALE_VERIFIED missing: the ratio": with_scale(verified=dict(verified, basis="Title-block")),
-            "scale is wrong": with_scale(verified=dict(verified, measured_m=92.2)),  # printed at 97 percent
+            "scale is wrong: a known 95 m measures 92.15 m":  # printed at 97 percent, so it is shorter on paper
+                with_scale(verified=dict(verified, points=[[100, 300], [622.425, 300]])),
             "outside the box": with_scale(box=[0, 0, 300, 500]),
+            "known length lies outside": with_scale(verified=dict(verified, points=[[100, 900], [638.5827, 900]])),
+            "SCALE_VERIFIED missing: a known length, its two ends": with_scale(verified=dict(verified, points=KNOWN[:1])),
             "viewport and the box": with_scale(box=None),
         }
         for words, item in cases.items():
@@ -105,6 +120,76 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual((line["scale_resolved"], line["scale_verified"], line["measured_quantity"]), (True, False, None))
         self.assertIn("not resolved", " ".join(validate(register(with_scale(resolved=None)))[0]))
 
+    def test_scale_is_verified_only_for_the_ratio_in_use(self):
+        """The test of the scale was a typed number: with another ratio it still said verified."""
+        half = with_scale(resolved={"ratio": 250, "read_from": "title block"})
+        half.update(computed_quantity=25, native_readback=dict(half["native_readback"], quantity=25),
+                    independent_evidence=dict(half["independent_evidence"], value=25))
+        self.refused(take(half, "AI_PROPOSED"), "MEASURED", "a known 95 m measures 47.50 m at 1:250")
+        self.assertFalse(check(register(take(half, "AI_PROPOSED")))["rows"][0]["scale_verified"])
+        by_hand = with_scale(verified=dict(half["scale"]["verified"], measured_m=95))
+        self.assertIn("unknown field: scale.verified.measured_m", " ".join(validate(register(by_hand))[0]))
+
+    def test_tolerance_is_one_percent_and_a_metre_for_a_run(self):
+        measured = take(row(), "AI_PROPOSED", "MEASURED")
+        long_run = take(drawn("Length", [[0, 0], [2267.7165, 0]], 400,
+                              scale=dict(row()["scale"], box=[0, 0, 2448, 1584])), "AI_PROPOSED", "MEASURED")
+        area = take(drawn("Area", SQUARE, 625), "AI_PROPOSED", "MEASURED")
+        for item, value, agrees in ((measured, 50.49, True), (measured, 49.55, True), (measured, 50.6, False),
+                                    (measured, 49.4, False), (long_run, 400.9, True), (long_run, 403.9, False),
+                                    (area, 630, True), (area, 633, False), (area, 619, True), (area, 618, False)):
+            with self.subTest(quantity=item["computed_quantity"], value=value):
+                item = dict(item, independent_evidence=dict(item["independent_evidence"], value=value))
+                if agrees:
+                    self.assertEqual(check(register(take(item, "QA_CHECKED")))["result"], "RECORDED")
+                else:
+                    self.refused(item, "QA_CHECKED", f"says {value} .*, the markup {item['computed_quantity']} ")
+        for quantity, follows in ((50.45, True), (50.55, False), (49.45, False)):
+            item = take(drawn("Length", RUN, quantity), "AI_PROPOSED")
+            if follows:
+                self.assertEqual(take(item, "MEASURED")["events"][-1]["to"], "MEASURED")
+            else:
+                self.refused(item, "MEASURED", "does not follow")
+
+    def test_a_contradiction_is_open_at_every_status(self):
+        for value in (52, 750):
+            fresh = row(independent_evidence=dict(row()["independent_evidence"], value=value))
+            proposed = take(fresh, "AI_PROPOSED")
+            measured = take(proposed, "MEASURED")
+            for item in (fresh, proposed, measured, take(measured, "REJECTED-REWORK", reason="wrong pipe")):
+                with self.subTest(value=value, events=len(item["events"])):
+                    report = check(register(item))
+                    self.assertEqual((report["result"], report["rows"][0]["measured_quantity"]), ("REVIEW_REQUIRED", None))
+                    self.assertEqual(report["open"][-1], f"markups[0]: CHECK: independent evidence says {value} m, "
+                                                         "the markup 50 m; a person decides")
+        for text in ("52 m", [52], 0):  # a number that is not read cannot contradict anything
+            item = row(independent_evidence=dict(row()["independent_evidence"], value=text))
+            self.assertIn("independent_evidence.value", " ".join(validate(register(item))[0]))
+
+    def test_nothing_is_counted_or_drawn_twice(self):
+        near = [RUN[0], [RUN[0][0] + 0.6, 200.5]]
+        back = [[383.4646, 200.4], [240, 200.3], [100, 200.2]]  # by hand, in two pieces, a hair beside the way out
+        for name, item in (("one point clicked twice", drawn("Count", [RUN[0], RUN[0]], 2)),
+                           ("one symbol clicked twice", drawn("Count", near, 2)),
+                           ("out and back", drawn("Length", [*RUN, RUN[0]], 100)),
+                           ("out and part of the way back", drawn("Length", [*RUN, [326.7717, 200]], 60)),
+                           ("out and back by hand", drawn("Length", [*RUN, *back], 100)),
+                           ("outline drawn twice", drawn("Area", SQUARE * 2, 1250))):
+            with self.subTest(name):
+                self.refused(take(item, "AI_PROPOSED"), "MEASURED", "twice")
+        ring = [*SQUARE, SQUARE[0]]
+        hole = [[150, 150], [150, 180], [180, 180], [180, 150], [150, 150]]
+        arc = [[300 + 100 * math.cos(a / 10), 200 + 100 * math.sin(a / 10)] for a in range(25)]
+        chords = sum(math.dist(p, q) for p, q in zip(arc, arc[1:])) * 500 * 0.0254 / 72
+        for name, item in (("closed ring", drawn("Length", ring, 100)),
+                           ("last vertex clicked twice", drawn("Length", [*RUN, RUN[1]], 50)),
+                           ("arc in short chords", drawn("Length", arc, chords)),
+                           ("there and back 3 pt apart", drawn("Length", [*RUN, [383.4646, 203], [100, 203]], 100.53)),
+                           ("two symbols 3 pt apart", drawn("Count", [RUN[0], [103, 200]], 2)),
+                           ("cut-out reached over a bridge", drawn("Area", [SQUARE[0], *hole, *SQUARE], 625 - 28.003))):
+            with self.subTest(name):
+                self.assertEqual(take(item, "AI_PROPOSED", "MEASURED")["events"][-1]["to"], "MEASURED")
+
     def test_count_needs_no_scale_but_one_native_count_per_point(self):
         receipt = dict(row()["native_readback"], measurement_type="Count", unit="ea", quantity=2)
         count = row(measurement_type="Count", unit="ea", scale=None, computed_quantity=2, native_readback=receipt,
@@ -113,34 +198,34 @@ class RegisterTests(unittest.TestCase):
         self.assertEqual((done["result"], done["rows"][0]["scale_verified"]), ("RECORDED", None))
         three = dict(count, computed_quantity=3, native_readback=dict(receipt, quantity=3))
         self.refused(take(three, "AI_PROPOSED"), "MEASURED", "does not follow")
+        self.refused(take(dict(count, geometry=None), "AI_PROPOSED"), "MEASURED", "geometry of the markup missing")
         circle = dict(count, native_readback=dict(receipt, measurement_type=None))
         self.refused(take(circle, "AI_PROPOSED"), "MEASURED", "native measurement of this type")
         self.assertIn("belong together", " ".join(validate(register(row(unit="ea")))[0]))  # a length to dodge the scale
 
     def test_area_and_volume_follow_from_the_geometry(self):
-        square = [[100, 100], [241.7323, 100], [241.7323, 241.7323], [100, 241.7323]]  # 25 m x 25 m
-        for kind, unit, quantity, extra in (("Area", "m2", 625, {}), ("Volume", "m3", 1250, {"depth_m": 2})):
-            receipt = dict(row()["native_readback"], measurement_type=kind, unit=unit, quantity=quantity, points=square)
-            item = row(measurement_type=kind, unit=unit, computed_quantity=quantity, native_readback=receipt,
-                       geometry={"points": square}, **extra)
+        for item in (drawn("Area", SQUARE, 625), drawn("Volume", SQUARE, 1250, depth_m=2)):
             self.assertEqual(check(register(take(item, "AI_PROPOSED", "MEASURED")))["result"], "RECORDED")
         self.refused(take(row(**{**item, "depth_m": None}), "AI_PROPOSED"), "MEASURED", "without depth_m")
 
     def test_readback_must_be_complete_and_of_this_geometry(self):
         receipt = row()["native_readback"]
-        moved = [[100, 210], [383.4646, 210]]
         cases = {
             "geometry read back": dict(receipt, points=None),
-            "is not the one recorded": dict(receipt, points=moved),
-            "structured saved native readback absent": True,
+            "is not the one recorded": dict(receipt, points=[[100, 209], [383.4646, 209]]),
+            "one recorded": dict(receipt, points=[RUN[0], [383.4646, 200.06]]),
+            "structured saved native readback absent": None,
             "untouched source": dict(receipt, saved_pdf_sha256="a" * 64),
             "mismatch": dict(receipt, quantity=51),
         }
         for words, value in cases.items():
             with self.subTest(words=words):
                 self.refused(take(row(native_readback=value), "AI_PROPOSED"), "MEASURED", words)
-        backwards = row(native_readback=dict(receipt, points=RUN[::-1]))
-        self.assertEqual(take(backwards, "AI_PROPOSED", "MEASURED")["events"][-1]["to"], "MEASURED")
+        for same in (RUN[::-1], [RUN[0], [383.4646, 200.04]]):  # drawn the other way round; rounded by the file
+            item = row(native_readback=dict(receipt, points=same))
+            self.assertEqual(take(item, "AI_PROPOSED", "MEASURED")["events"][-1]["to"], "MEASURED")
+        for field, value in (("native_markup_id", "SYN-9"), ("source_pdf_sha256", "d" * 64), ("unit", "m2")):
+            self.refused(take(row(native_readback=dict(receipt, **{field: value})), "AI_PROPOSED"), "MEASURED", "mismatch")
         # The tool measured at 1:250 while the record says 1:500: both numbers agree with each other only.
         half = row(computed_quantity=25, native_readback=dict(receipt, quantity=25))
         self.refused(take(half, "AI_PROPOSED"), "MEASURED", r"does not follow .*50\.00 m")
@@ -150,11 +235,16 @@ class RegisterTests(unittest.TestCase):
         look, other = measured["location_check"], measured["independent_evidence"]
         for change, words in (({"location_check": None}, "rendered image"),
                               ({"location_check": dict(look, on_intended_feature=False)}, "rendered image"),
+                              ({"location_check": dict(look, image_sha256=None)}, "rendered image"),
+                              ({"location_check": dict(look, checked_by=" ")}, "rendered image"),
                               ({"independent_evidence": None}, "no independent evidence"),
                               ({"independent_evidence": dict(other, kind="readback")}, "no independent evidence"),
+                              ({"independent_evidence": dict(other, ref="")}, "no independent evidence"),
+                              ({"independent_evidence": {"kind": "schedule", "ref": "run 1"}}, "no independent evidence"),
                               ({"independent_evidence": dict(other, value=52)}, "says 52 m, the markup 50 m")):
             with self.subTest(change=change):
                 self.refused(dict(measured, **change), "QA_CHECKED", words)
+        self.assertEqual(check(register(take(measured, "QA_CHECKED")))["rows"][0]["location_checked_by"], "agent")
 
     def test_changed_evidence_makes_the_status_stale(self):
         checked = take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")
@@ -189,6 +279,8 @@ class RegisterTests(unittest.TestCase):
         del item["source_revision"]
         self.assertIn("missing field: source_revision", " ".join(validate(register(item))[0]))
         self.assertIn("duplicate", " ".join(validate(register(row(), row(source_sha256="A" * 64)))[0]))
+        self.assertEqual(validate(register(take(row(), "AI_PROPOSED"),
+                                           take(row(markup_id="SYN-002", source_sha256="A" * 64), "AI_PROPOSED"))), ([], []))
         for version in (None, True, 1, "2", 3):
             self.assertTrue(validate({"schema_version": version, "markups": [row()]})[0])
         self.assertEqual(check(register())["result"], "REVIEW_REQUIRED")  # nothing in it, nothing checked
@@ -196,8 +288,32 @@ class RegisterTests(unittest.TestCase):
                        register(row(events=[None])), register(row(subject=7, unit=[], scale=5, geometry=[1]))):
             self.assertEqual(check(broken)["result"], "MALFORMED")
 
+    def test_a_field_that_nobody_reads_is_refused_at_every_level(self):
+        """A cut-out written into the geometry went unread, and the whole area counted."""
+        self.assertEqual(validate(dict(register(take(row(), "AI_PROPOSED")), cutouts=[]))[0], ["unknown field: cutouts"])
+        for path in ("geometry", "scale", "scale.resolved", "scale.verified", "native_readback", "location_check",
+                     "independent_evidence"):
+            *outer, last = path.split(".")
+            for value, words in ((None, f"unknown field: {path}.cutouts"), ([1], f"{path}: expected an object")):
+                with self.subTest(path=path, value=value):
+                    item = row()
+                    holder = item[outer[0]] if outer else item
+                    holder[last] = value or dict(holder[last], cutouts=[SQUARE])
+                    self.assertIn(words, " ".join(validate(register(item))[0]))
+
+    def test_one_register_holds_one_source_one_revision_and_each_markup_once(self):
+        first = take(row(), "AI_PROPOSED")
+        for change, words in (({"markup_id": "SYN-002", "source_sha256": "d" * 64}, "another source PDF or revision"),
+                              ({"markup_id": "SYN-002", "source_revision": "B"}, "another source PDF or revision"),
+                              ({"page_index": 1, "page_label": "2"}, "duplicate markup id")):
+            with self.subTest(change=change):
+                report = check(register(first, take(row(**change), "AI_PROPOSED")))
+                self.assertEqual(report["result"], "MALFORMED")
+                self.assertIn(words, " ".join(report["errors"]))
+
     def test_qa_only_markup_never_becomes_a_quantity(self):
-        for change in ({"do_not_sum": True}, {"subject": "QA CHECK - DO NOT SUM | sample"}, {"subject": "qa-check: run"}):
+        for change in ({"do_not_sum": True}, {"subject": "QA CHECK - DO NOT SUM | sample"}, {"subject": "qa-check: run"},
+                       {"subject": "NOT COUNTED - drawn twice"}, {"subject": "SUPERSEDED by S-M7"}):
             self.assertIn("contradict", " ".join(validate(register(row(**change)))[0]))
         sample = take(row(do_not_sum=True, subject="QA CHECK - DO NOT SUM | sample"), "AI_PROPOSED", "MEASURED")
         self.assertIsNone(check(register(sample))["rows"][0]["measured_quantity"])
@@ -257,6 +373,63 @@ class FabricatedApprovalTests(unittest.TestCase):
 
 
 class HistoryTests(unittest.TestCase):
+    def test_row_rewritten_after_measured_is_stale_under_every_later_status(self):
+        """Only the last digest was compared, so a typed-in QA_CHECKED covered up another geometry."""
+        longer = [[100, 200], [440.1575, 200]]  # 60 m instead of the 50 m that were recorded
+        rewritten = dict(drawn("Length", longer, 60), events=take(row(), "AI_PROPOSED", "MEASURED")["events"])
+        rewritten["events"].append({"to": "QA_CHECKED", "at": AT, "by": "x", "evidence": digest(rewritten, "QA_CHECKED"),
+                                    "previous": fingerprint(rewritten["events"][-1])})
+        report = check(register(rewritten))
+        self.assertEqual((report["errors"], report["rows"][0]["measured_quantity"]), ([], None))
+        self.assertIn("evidence changed after MEASURED", " ".join(report["open"]))
+
+    def test_a_row_sent_back_is_open_until_something_in_it_has_changed(self):
+        for states in (("AI_PROPOSED",), ("AI_PROPOSED", "MEASURED"), ("AI_PROPOSED", "MEASURED", "QA_CHECKED")):
+            with self.subTest(sent_back_from=states[-1]):
+                back = take(take(row(), *states), "REJECTED-REWORK", reason="wrong pipe")
+                report = check(register(back))
+                self.assertEqual((report["result"], report["open"]), ("REVIEW_REQUIRED", ["markups[0]: sent back: wrong pipe"]))
+                for again in ("MEASURED", "AI_PROPOSED"):
+                    with self.assertRaisesRegex(ValueError, "the same as when it was sent back: wrong pipe"):
+                        take(dict(back, note="looked at it again"), again)
+                moved = dict(drawn("Length", [[100, 220], [383.4646, 220]], 50), events=back["events"])
+                self.assertEqual(check(register(take(moved, "MEASURED")))["result"], "RECORDED")
+                again = take(take(moved, "MEASURED"), "REJECTED-REWORK", reason="still wrong")
+                with self.assertRaisesRegex(ValueError, "sent back: wrong pipe"):  # and not to the first one either
+                    take(dict(back, events=again["events"]), "MEASURED")
+
+    def test_an_older_copy_shows_every_changed_value(self):
+        measured = take(row(station="0+084", note="CHECK with the designer"), "AI_PROPOSED", "MEASURED")
+        other = dict(measured["independent_evidence"], ref="run 2", value=50.1)
+        for change, shown in (({"bid_item_id": "99.99"}, 'bid_item_id was "33.01", now "99.99"'),
+                              ({"station": "9+999"}, 'station was "0+084", now "9+999"'),
+                              ({"station": None}, 'station was "0+084", now null'),
+                              ({"note": None}, 'note was "CHECK with the designer", now null'),
+                              ({"independent_evidence": other}, "independent_evidence.value was 50, now 50.1")):
+            with self.subTest(change=change):
+                report = check(register(dict(measured, **change)), register(measured))
+                self.assertEqual((report["result"], report["errors"]), ("REVIEW_REQUIRED", []))
+                self.assertIn(f"markups[0]: {shown}", report["open"])
+                self.assertIsNone(report["rows"][0]["measured_quantity"])
+        # What a row was measured again on is shown as well: a later event does not hide the change.
+        moved = dict(measured, **{key: value for key, value in drawn("Length", [[100, 220], [383.4646, 220]], 50).items()
+                                  if key in ("geometry", "native_readback")})
+        moved = take(take(moved, "REJECTED-REWORK", reason="wrong pipe"), "MEASURED")
+        self.assertEqual(check(register(moved))["result"], "RECORDED")
+        self.assertIn("geometry.points was", " ".join(check(register(moved), register(measured))["open"]))
+        # Evidence and events that are added are the normal course of work.
+        proposed = take(row(geometry=None, independent_evidence=None, scale=dict(row()["scale"], verified=None)), "AI_PROPOSED")
+        added = take(dict(row(), events=proposed["events"]), "MEASURED")
+        self.assertEqual(check(register(added, take(row(markup_id="SYN-002"), "AI_PROPOSED")), register(proposed))["open"], [])
+
+    def test_an_older_copy_shows_a_history_that_was_rewritten_as_a_whole(self):
+        older = register(take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED"))
+        rewritten = row()
+        for state in ("AI_PROPOSED", "MEASURED", "QA_CHECKED"):
+            rewritten = add_event(rewritten, state, "someone else", AT)
+        self.assertEqual(check(register(rewritten))["result"], "RECORDED")  # every link fits: no trace in the file itself
+        self.assertIn("changed or removed", " ".join(check(register(rewritten), older)["errors"]))
+
     def test_an_older_copy_shows_what_the_links_alone_cannot(self):
         checked = take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")
         older = register(checked)
@@ -321,6 +494,25 @@ class CommandTests(unittest.TestCase):
         self.assertIn("NOT verified", text)
         self.assertEqual(self.run_main("check", out)[0], 1)  # recorded is not confirmed
 
+    def test_letters_outside_the_code_page_survive_a_windows_pipe(self):
+        """A pipe has the system code page there: the file was written and the command still said REFUSED."""
+        plan = "\u0422\u0440\u0430\u043d\u0448\u0435\u044f-1"
+        first = self.save(register(row(plan_id=plan)))
+        out = self.folder / f"{plan}.json"
+        for args in (("event", first, "--markup", "SYN-001", "--to", "AI_PROPOSED", "--by", "agent", "--out", out),
+                     ("check", out)):
+            pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+            with self.subTest(args[0]), contextlib.redirect_stdout(pipe):
+                self.assertEqual(main([str(arg) for arg in args]), 0)
+            pipe.flush()
+            self.assertIn(plan, pipe.buffer.getvalue().decode("utf-8"))
+
+    def test_nothing_is_left_behind_when_the_new_file_cannot_be_written(self):
+        first, out = self.save(register(row())), self.folder / "out.json"
+        code, text = self.run_main("event", first, "--markup", "SYN-001", "--to", "AI_PROPOSED", "--by", "agent \udcff",
+                                   "--out", out)
+        self.assertEqual((code, out.exists()), (2, False), text)
+
     def test_ambiguous_files_are_refused(self):
         good = json.dumps(register(take(row(), "AI_PROPOSED")))
         self.assertEqual(self.run_main("check", self.save(good))[0], 0)
@@ -341,35 +533,53 @@ class ExampleTests(unittest.TestCase):
 
     def test_example_is_complete_for_the_source_in_this_repository(self):
         report = check(self.register, source=(self.source, "A"))
-        self.assertEqual((report["result"], report["open"]), ("RECORDED", []))
-        self.assertEqual([(r["plan_id"], r["status"], r["measured_quantity"]) for r in report["rows"]],
-                         [("S-M1", "MEASURED", 73.4), ("S-M2", "QA_CHECKED", 66)])
+        self.assertEqual((report["result"], report["errors"], report["open"]), ("REVIEW_REQUIRED", [], [
+            "markups[0]: CHECK: independent evidence says 75.0 m, the markup 73.4 m; a person decides"]))
+        self.assertEqual([(r["plan_id"], r["status"], r["measured_quantity"], r["scale_verified"]) for r in report["rows"]],
+                         [("S-M1", "MEASURED", None, True), ("S-M2", "QA_CHECKED", 66, True)])
         stale = check(self.register, source=(self.source, "B"))
         self.assertEqual((stale["result"], [r["measured_quantity"] for r in stale["rows"]]),
                          ("REVIEW_REQUIRED", [None, None]))
+
+    def test_geometry_off_the_sheet_is_open(self):
+        for change in ("geometry", "known length"):
+            with self.subTest(change):
+                item = dict(copy.deepcopy(self.register["markups"][1]), events=[])
+                item["scale"]["box"] = [0, 0, 99999, 9999]
+                holders = [item["geometry"], item["native_readback"]] if change == "geometry" else [item["scale"]["verified"]]
+                for holder in holders:
+                    holder["points"] = [[x + 50000, y] for x, y in holder["points"]]
+                moved = register(take(item, "AI_PROPOSED", "MEASURED"))
+                self.assertEqual(check(moved)["result"], "RECORDED")
+                report = check(moved, source=(self.source, "A"))
+                line = report["rows"][0]
+                self.assertEqual((report["result"], line["measured_quantity"], line["scale_verified"]),
+                                 ("REVIEW_REQUIRED", None, False))
+                self.assertIn("off the sheet", " ".join(report["open"]))
 
     def test_every_value_is_in_the_saved_files(self):
         saved = hashlib.sha256(self.marked.read_bytes()).hexdigest()
         with fitz.open(self.marked) as doc:
             height = doc[0].rect.height
-            drawn = {a.info["id"]: (a.info["content"], [[x, height - y] for x, y in a.vertices])
+            marks = {a.info["id"]: (a.info["content"], [[x, height - y] for x, y in a.vertices])
                      for a in doc[0].annots() if a.vertices}
         duct = choose_line(inspect_pdf(self.source), (210, 560), (748.6, 560))  # station 0+000 to the bend at 0+095.00
         for item in self.register["markups"]:
             with self.subTest(plan_id=item["plan_id"]):
-                content, vertices = drawn[item["markup_id"]]
+                content, vertices = marks[item["markup_id"]]
                 receipt, scale = item["native_readback"], item["scale"]
                 self.assertEqual(receipt["saved_pdf_sha256"], saved)
                 self.assertTrue(content.endswith(f"{receipt['quantity']:.2f} m"))
                 for a, b in zip(vertices, receipt["points"], strict=True):
                     self.assertAlmostEqual(a[0], b[0], delta=0.01)
                     self.assertAlmostEqual(a[1], b[1], delta=0.01)
-                measured = abs(duct["end"][0] - duct["start"][0]) * scale["resolved"]["ratio"] * 0.0254 / 72
-                self.assertAlmostEqual(measured, scale["verified"]["measured_m"], delta=0.005)
+                for a, b in zip((duct["start"], duct["end"]), scale["verified"]["points"], strict=True):
+                    self.assertAlmostEqual(a[0], b[0], delta=0.01)
+                    self.assertAlmostEqual(height - a[1], b[1], delta=0.01)
 
     def test_the_schedule_contradicts_s_m1_so_it_stays_measured(self):
         run = dict(self.register["markups"][0], location_check=self.register["markups"][1]["location_check"])
-        with self.assertRaisesRegex(ValueError, "says 75.0 m, the markup 73.4 m$"):
+        with self.assertRaisesRegex(ValueError, "says 75.0 m, the markup 73.4 m; a person decides$"):
             add_event(run, "QA_CHECKED", "agent", "2027-01-31T00:00:00Z")
 
     def test_comment_overwritten_by_the_host_changes_nothing(self):
@@ -383,7 +593,7 @@ class ExampleTests(unittest.TestCase):
             mark.set_info(content="overwritten again")
             doc.save(Path(folder) / "copy.pdf")
         self.assertEqual(self.path.read_bytes(), before)
-        self.assertEqual(check(self.register, source=(self.source, "A"))["result"], "RECORDED")
+        self.assertEqual(check(self.register, source=(self.source, "A"))["rows"][1]["measured_quantity"], 66)
         self.assertIn("unknown field: comment", " ".join(validate(register(row(comment="STATUS=APPROVED")))[0]))
 
 

@@ -6,7 +6,8 @@
 
 The status of a markup is the last entry of its event list; there is no status field
 to type in. Each event stores a digest of the evidence it was recorded on, so a later
-change of scale, source, geometry or quantity makes that status stale.
+change of scale, source, geometry or quantity makes that status stale. One register
+belongs to one source PDF and revision. Coordinates are in PDF user space: points, y up.
 
 This finds records that are incomplete, out of date or contradict themselves. It cannot
 tell who wrote them, whether a readback really came from Revu, or whether a markup lies
@@ -27,8 +28,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from qa_state_transitions import HUMAN_ONLY_STATES, STATES, check_transition
-from reconcile_quantity_preview import (TYPES, good_hash, good_id, good_quantity, good_text, letters,
-                                        receipt_problems)
+from reconcile_quantity_preview import (NOT_SUMMED, TYPES, good_hash, good_id, good_quantity, good_text, letters,
+                                        not_summed, receipt_problems)
 from validate_evidence_register import load_json
 
 VERSION = 2
@@ -36,15 +37,28 @@ TEXT = ("subject", "page_label", "source_revision")
 IDENTITY = ("markup_id", "plan_id", *TEXT, "source_sha256", "page_index", "measurement_type", "unit", "do_not_sum")
 OPTIONAL = {"bid_item_id", "station", "created_by", "note", "geometry", "depth_m", "scale", "native_readback",
             "computed_quantity", "location_check", "independent_evidence"}
-# What a status rests on. A change in one of these fields makes the recorded status stale.
-MEASURED_ON = (*IDENTITY, "geometry", "depth_m", "scale", "native_readback", "computed_quantity")
+# The objects inside a row and all their fields. Another name is refused here too: a cut-out that
+# nobody subtracts must not travel along with the quantity.
+INSIDE = {"geometry": {"points"}, "scale": {"viewport", "box", "resolved", "verified"},
+          "scale.resolved": {"ratio", "read_from"}, "scale.verified": {"basis", "known_m", "points"},
+          "native_readback": {"saved_pdf_sha256", "source_pdf_sha256", "native_markup_id", "measurement_type", "unit",
+                              "quantity", "points"},
+          "location_check": {"image_sha256", "on_intended_feature", "checked_by"},
+          "independent_evidence": {"kind", "ref", "value"}}
+# What an event rests on. A change in one of these fields makes a recorded status stale.
+PROPOSED_ON = (*IDENTITY, "geometry", "depth_m")
+MEASURED_ON = (*PROPOSED_ON, "scale", "native_readback", "computed_quantity")
 CHECKED_ON = (*MEASURED_ON, "location_check", "independent_evidence")
-RESTS_ON = {"MEASURED": MEASURED_ON, "QA_CHECKED": CHECKED_ON,
-            "ESTIMATOR_REVIEWED": (*CHECKED_ON, "bid_item_id"), "APPROVED": (*CHECKED_ON, "bid_item_id")}
+DECIDED_ON = (*CHECKED_ON, "bid_item_id")
+RESTS_ON = {"AI_PROPOSED": PROPOSED_ON, "MEASURED": MEASURED_ON, "QA_CHECKED": CHECKED_ON,
+            "ESTIMATOR_REVIEWED": DECIDED_ON, "APPROVED": DECIDED_ON, "REJECTED-REWORK": (*DECIDED_ON, "station")}
+WITH_QUANTITY = ("MEASURED", "QA_CHECKED", "ESTIMATOR_REVIEWED", "APPROVED")
 EVENT_KEYS = {"to", "at", "by", "evidence", "previous"}
 EVIDENCE_KINDS = ("printed_dimension", "schedule", "vector_geometry")
 TOLERANCE = 0.01  # of the quantity: catches a print at 97 percent, allows for picking and rounding
+RUN_TOLERANCE = 1  # metre: the most that a run may differ, however long it is (docs/method.md)
 SAME_POINT = 0.05  # points; saved files round coordinates
+ONE_SPOT = 1  # point, 0.35 mm on paper: closer than that, two symbols or two lines cannot be told apart
 
 
 def plain(value):
@@ -63,7 +77,7 @@ def fingerprint(value):
 
 
 def digest(row, status):
-    """Digest of everything the status rests on; None for a state that claims nothing yet."""
+    """Digest of everything an event of this kind rests on; None for an unknown state."""
     return fingerprint({key: row.get(key) for key in RESTS_ON[status]}) if status in RESTS_ON else None
 
 
@@ -86,7 +100,42 @@ def points(geometry):
 
 
 def differs(a, b, kind):
-    return a != b if kind == "Count" else abs(a - b) > TOLERANCE * abs(b)
+    """Compare with the reference b: a count exactly, anything else within the tolerance."""
+    if kind == "Count":
+        return a != b
+    allowed = min(TOLERANCE * b, RUN_TOLERANCE if kind == "Length" else math.inf)
+    return not abs(a - b) <= allowed < math.inf  # a number too large to compute agrees with nothing
+
+
+def metres_per_point(row):
+    """One point on paper, on the ground."""
+    return part(row, "scale")["resolved"]["ratio"] * 0.0254 / 72
+
+
+def drawn_twice(kind, pts):
+    """Is a spot counted twice, or does more than the tolerance of a path lie on another part of it?
+
+    The outline of an area may touch itself in the opposite direction: that is a
+    cut-out reached over a bridge, and its area comes out right.
+    """
+    if kind == "Count":
+        return any(math.dist(p, q) < ONE_SPOT for i, p in enumerate(pts) for q in pts[:i])
+    steps = [(p, q) for p, q in zip(pts, pts[1:] if kind == "Length" else pts[1:] + pts[:1]) if p != q]
+    steps.sort(key=lambda step: min(step[0][0], step[1][0]))  # from left to right, so far ones are not compared
+    twice = 0
+    for number, step in enumerate(steps, 1):
+        reach = max(step[0][0], step[1][0]) + ONE_SPOT
+        for other in steps[number:]:
+            if min(other[0][0], other[1][0]) > reach:
+                break
+            (c, d), (a, b) = sorted((step, other), key=lambda ends: math.dist(*ends))  # the shorter one, on the longer
+            length = math.dist(a, b)
+            x, y = (b[0] - a[0]) / length, (b[1] - a[1]) / length
+            start, end = ((p[0] - a[0]) * x + (p[1] - a[1]) * y for p in (c, d))
+            beside = max(abs((p[1] - a[1]) * x - (p[0] - a[0]) * y) for p in (c, d))
+            if beside < ONE_SPOT and (kind == "Length" or end > start):
+                twice += max(0, min(length, max(start, end)) - max(0, min(start, end)))
+    return twice > TOLERANCE * sum(math.dist(p, q) for p, q in steps)
 
 
 def drawn_quantity(row):
@@ -94,40 +143,52 @@ def drawn_quantity(row):
     kind, pts = row["measurement_type"], points(part(row, "geometry"))
     if kind == "Count":
         return len(pts) or None
-    metres = part(row, "scale")["resolved"]["ratio"] * 0.0254 / 72  # one point on paper, on the ground
+    metres = metres_per_point(row)
     if kind == "Length":
         return sum(math.dist(p, q) for p, q in zip(pts, pts[1:])) * metres
-    area = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(pts, pts[1:] + pts[:1]))) / 2 * metres ** 2
+    area = abs(sum(p[0] * q[1] - q[0] * p[1] for p, q in zip(pts, pts[1:] + pts[:1]))) / 2 * metres * metres
     if kind == "Area":
         return area
     return area * row["depth_m"] if good_quantity(row.get("depth_m")) else None
 
 
 def scale_problems(row):
-    """SCALE_RESOLVED says which ratio is in use. SCALE_VERIFIED says that somebody tested it here."""
+    """SCALE_RESOLVED says which ratio is in use. SCALE_VERIFIED says that this very ratio was tested here."""
     scale = part(row, "scale")
     resolved, verified, box = part(scale, "resolved"), part(scale, "verified"), scale.get("box")
     problems = []
     if not good_quantity(resolved.get("ratio")) or not good_text(resolved.get("read_from")):
         problems.append("SCALE_RESOLVED missing: the ratio and where it was read")
-    known, measured = verified.get("known_m"), verified.get("measured_m")
-    if not good_text(verified.get("basis")) or not good_quantity(known) or not good_quantity(measured):
-        problems.append("SCALE_VERIFIED missing: a known length, the same length as measured, and the basis")
+    known, ends = verified.get("known_m"), points(verified)
+    if not good_text(verified.get("basis")) or not good_quantity(known) or len(ends) != 2:
+        problems.append("SCALE_VERIFIED missing: a known length, its two ends on the page, and the basis")
     elif letters(verified["basis"]) == letters(resolved.get("read_from")):
         problems.append("SCALE_VERIFIED missing: the ratio was compared with the place it was read from")
-    elif differs(measured, known, "Length"):
-        problems.append(f"scale is wrong: a known {known} m measures {measured} m")
+    elif not problems:
+        measured = math.dist(*ends) * metres_per_point(row)
+        if not abs(measured - known) <= TOLERANCE * known:
+            problems.append(f"scale is wrong: a known {known} m measures {measured:.2f} m at 1:{resolved['ratio']}")
     corners = points({"points": [box[:2], box[2:]]}) if isinstance(box, list) and len(box) == 4 else []
     if not good_text(scale.get("viewport")) or not corners:
         problems.append("the viewport and the box in which the scale was tested are missing")
-    elif any(not corners[0][i] <= p[i] <= corners[1][i] for p in points(part(row, "geometry")) for i in (0, 1)):
-        problems.append("geometry lies outside the box in which the scale was tested")
+    else:
+        problems += [f"{name} lies outside the box in which the scale was tested"
+                     for name, pts in (("geometry", points(part(row, "geometry"))), ("the known length", ends))
+                     if any(not corners[0][i] <= p[i] <= corners[1][i] for p in pts for i in (0, 1))]
     return problems
+
+
+def contradiction(row):
+    """Both numbers if the markup and the independent evidence disagree. The tool does not choose."""
+    unit, quantity, other = row["unit"], row.get("computed_quantity"), part(row, "independent_evidence").get("value")
+    if good_quantity(quantity) and good_quantity(other) and differs(quantity, other, row["measurement_type"]):
+        return [f"CHECK: independent evidence says {other} {unit}, the markup {quantity} {unit}; a person decides"]
+    return []
 
 
 def evidence_gaps(row, status):
     """What is missing or contradictory before this row can have this status."""
-    if status not in RESTS_ON:
+    if status not in WITH_QUANTITY:
         return []
     kind, unit, quantity = row["measurement_type"], row["unit"], row.get("computed_quantity")
     gaps = scale_problems(row) if kind != "Count" else []
@@ -137,6 +198,8 @@ def evidence_gaps(row, status):
     elif len(saved) != len(pts) or not any(all(math.dist(p, q) <= SAME_POINT for p, q in zip(pts, order))
                                            for order in (saved, saved[::-1])):
         gaps.append("geometry read back from the saved file is missing or is not the one recorded")
+    if drawn_twice(kind, pts):
+        gaps.append("one spot is counted twice" if kind == "Count" else "the path runs twice over the same stretch")
     gaps += receipt_problems(row)
     if not good_quantity(quantity):
         gaps.append("computed quantity missing")
@@ -154,8 +217,7 @@ def evidence_gaps(row, status):
     if other.get("kind") not in EVIDENCE_KINDS or not good_text(other.get("ref")) \
             or not good_quantity(other.get("value")):
         gaps.append(f"no independent evidence: kind ({', '.join(EVIDENCE_KINDS)}), ref and value")
-    elif good_quantity(quantity) and differs(quantity, other["value"], kind):
-        gaps.append(f"independent evidence says {other['value']} {unit}, the markup {quantity} {unit}")
+    gaps += contradiction(row)
     if row["do_not_sum"]:
         gaps.append("QA-only markup (DO NOT SUM) cannot go beyond MEASURED")
     return gaps
@@ -190,8 +252,8 @@ def event_errors(events):
             errors.append(where + "by (who recorded it) and at (UTC, like 2026-12-23T20:00:00Z) are required")
         elif last and moment(last["at"]) and when < moment(last["at"]):
             errors.append(where + "is dated before the event it follows")
-        if (event["evidence"] is None) != (to not in RESTS_ON):
-            errors.append(where + "evidence digest missing or not expected here")
+        if not good_hash(event["evidence"]):
+            errors.append(where + "evidence digest missing")
         if to == "REJECTED-REWORK" and not good_text(event.get("reason")):
             errors.append(where + "REJECTED-REWORK needs a reason")
         if review is not None:
@@ -216,6 +278,20 @@ def review_errors(review, recorded, evidence_at):
     return []
 
 
+def inside_errors(row):
+    """Objects inside a row: each one absent or an object, without a field that nobody reads."""
+    errors = []
+    for path, known in INSIDE.items():
+        value = row
+        for name in path.split("."):
+            value = value.get(name) if isinstance(value, dict) else None
+        if isinstance(value, dict):
+            errors += [f"unknown field: {path}.{name}" for name in sorted(map(str, set(value) - known))]
+        elif value is not None:
+            errors.append(f"{path}: expected an object")
+    return errors
+
+
 def row_errors(row):
     """Structure of one row, including its history."""
     if not isinstance(row, dict):
@@ -226,7 +302,7 @@ def row_errors(row):
     if missing or unknown:
         return [f"{word} field: {name}" for word, names in (("missing", missing), ("unknown", unknown))
                 for name in sorted(map(str, names))]
-    errors = [f"{key}: required text" for key in TEXT if not good_text(row[key])]
+    errors = inside_errors(row) + [f"{key}: required text" for key in TEXT if not good_text(row[key])]
     errors += [f"{key}: required text without padding" for key in ("markup_id", "plan_id") if not good_id(row[key])]
     if not good_hash(row["source_sha256"]):
         errors.append("source_sha256: expected 64 hex digits")
@@ -236,63 +312,97 @@ def row_errors(row):
     if not isinstance(kind, str) or kind not in TYPES or row["unit"] != TYPES[kind]:
         errors.append("measurement_type and unit do not belong together: "
                       + ", ".join(f"{name} {unit}" for name, unit in TYPES.items()))
-    label = letters(row["subject"])
     if not isinstance(row["do_not_sum"], bool):
         errors.append("do_not_sum: expected true or false")
-    elif row["do_not_sum"] != ("DONOTSUM" in label) or (not row["do_not_sum"] and "QACHECK" in label):
-        errors.append("do_not_sum and the QA CHECK - DO NOT SUM label in the subject contradict each other")
+    elif row["do_not_sum"] != bool(not_summed(row["subject"])) \
+            or (not row["do_not_sum"] and "QACHECK" in letters(row["subject"])):
+        errors.append(f"do_not_sum and the label in the subject ({', '.join(NOT_SUMMED.values())}) contradict each other")
+    other = part(row, "independent_evidence").get("value")
+    if other is not None and not good_quantity(other):
+        errors.append("independent_evidence.value: expected a number above zero")
     scale = part(row, "scale")
     if part(scale, "verified") and not part(scale, "resolved"):
         errors.append("scale is marked verified but not resolved")
     return errors + event_errors(row["events"])
 
 
-def row_gaps(row):
-    status = status_of(row)
-    if status is None:
-        return ["no event yet; record AI_PROPOSED"]
-    gaps = evidence_gaps(row, status)
-    if row["events"][-1]["evidence"] != digest(row, status):
-        gaps.append(f"evidence changed after {status} was recorded; send the row back and measure again")
+def history_gaps(row):
+    """Where the row no longer is what its events were recorded on, or still is what was sent back."""
+    events, gaps = row["events"], []
+    fits = [event["evidence"] == digest(row, event["to"]) for event in events]
+    # A row may be corrected before or after it is sent back, so both events around that are compared.
+    gaps += [f"the row is the same as when it was sent back: {event['reason']}" for number, event in enumerate(events)
+             if event["to"] == "REJECTED-REWORK" and fits[number - 1] and fits[number]]
+    for event, fit in zip(reversed(events), reversed(fits)):
+        if event["to"] not in WITH_QUANTITY:
+            break  # older steps were recorded on evidence that is gone; compare with an older register
+        if not fit:
+            gaps.append(f"evidence changed after {event['to']} was recorded; send the row back and measure again")
     return gaps
 
 
-def identity(row):
-    return row["source_sha256"].lower(), row["page_index"], row["markup_id"]
+def row_gaps(row):
+    status = status_of(row)
+    if status is None:
+        gaps = ["no event yet; record AI_PROPOSED"]
+    elif status == "REJECTED-REWORK":
+        gaps = [f"sent back: {row['events'][-1]['reason']}"]
+    else:
+        gaps = evidence_gaps(row, status) + history_gaps(row)
+    return gaps + [text for text in contradiction(row) if text not in gaps]
 
 
 def validate(register):
     """Return (structural errors, open points), worded like validate_evidence_register."""
     if not isinstance(register, dict) or register.get("schema_version") != VERSION:
         return ["schema_version: expected 2"], []
-    rows = register.get("markups")
+    rows, unknown = register.get("markups"), set(register) - {"schema_version", "markups"}
+    if unknown:
+        return [f"unknown field: {name}" for name in sorted(map(str, unknown))], []
     if not isinstance(rows, list):
         return ["markups: expected a list"], []
-    errors, gaps, seen = [], [] if rows else ["register has no markup rows; nothing was checked"], set()
+    errors, gaps, seen, source = [], [] if rows else ["register has no markup rows; nothing was checked"], set(), None
     for index, row in enumerate(rows):
         where = f"markups[{index}]: "
         problems = row_errors(row)
         if problems:
             errors += [where + text for text in problems]
             continue
-        if identity(row) in seen:
-            errors.append(where + "duplicate source, page and markup id")
-        seen.add(identity(row))
+        if row["markup_id"] in seen:
+            errors.append(where + "duplicate markup id")
+        seen.add(row["markup_id"])
+        belongs_to = row["source_sha256"].lower(), row["source_revision"]
+        source = source or belongs_to
+        if belongs_to != source:
+            errors.append(where + "another source PDF or revision than the rows above; a new revision starts a new register")
         gaps += [where + text for text in row_gaps(row)]
     return errors, gaps
 
 
-def history_errors(older, newer):
-    """A register only grows: every row and event of the older file must still be there."""
-    kept = {identity(row): row["events"] for row in newer["markups"]}
-    errors = []
-    for row in older["markups"]:
-        events = kept.get(identity(row))
-        if events is None:
-            errors.append(f"{row['markup_id']}: in the older register, gone from this one")
-        elif events[:len(row["events"])] != row["events"]:
-            errors.append(f"{row['markup_id']}: events of the older register were changed or removed")
-    return errors
+def changed_values(old, new, name=""):
+    """Every value of the older copy that is another one or gone now. Something added is no change."""
+    if isinstance(old, dict) and isinstance(new, dict):
+        return [text for key in sorted(old) for text in changed_values(old[key], new.get(key), f"{name}.{key}".strip("."))]
+    if old is None or plain(old) == plain(new):
+        return []
+    texts = [json.dumps(value, ensure_ascii=False) for value in (old, new)]
+    return [f"{name} was {texts[0]}, now {texts[1]}" if len("".join(texts)) < 160 else f"{name} is another one now"]
+
+
+def compare(older, newer):
+    """Compare with an older copy: (rows and events that are gone, values that are not the same any more)."""
+    places = {row["markup_id"]: index for index, row in enumerate(newer["markups"])}
+    errors, gaps = [], []
+    for old in older["markups"]:
+        name, count = old["markup_id"], len(old["events"])
+        if name not in places:
+            errors.append(f"{name}: in the older register, gone from this one")
+            continue
+        row = newer["markups"][places[name]]
+        if row["events"][:count] != old["events"]:
+            errors.append(f"{name}: events of the older register were changed or removed")
+        gaps += [f"markups[{places[name]}]: {text}" for text in changed_values(dict(old, events=None), row)]
+    return errors, gaps
 
 
 def check(register, older=None, source=None):
@@ -302,19 +412,32 @@ def check(register, older=None, source=None):
     """
     errors, gaps = validate(register)
     if older is not None and not errors:
-        errors = [f"older register: {text}" for text in validate(older)[0]] or history_errors(older, register)
+        errors = [f"older register: {text}" for text in validate(older)[0]]
+        if not errors:
+            errors, changed = compare(older, register)
+            gaps += changed
+    off_sheet = set()
     if source and not errors:
         from verify_source_register import verify_pdf_source  # needs PyMuPDF
-        gaps += verify_pdf_source(register, *source)["unresolved"]
+        found = verify_pdf_source(register, *source)
+        gaps += found["unresolved"]
+        for match in found["matched"]:
+            row, box = register["markups"][match["row"]], match["cropbox"]
+            spots = points(part(row, "geometry")) + points(part(part(row, "scale"), "verified"))
+            if any(not box[i] - SAME_POINT <= p[i] <= box[i + 2] + SAME_POINT for p in spots for i in (0, 1)):
+                off_sheet.add(match["row"])
+                gaps.append(f"markups[{match['row']}]: the markup or the known length of its scale lies off the sheet")
     rows, unconfirmed = [], []
     for index, row in enumerate([] if errors else register["markups"]):
         where, status = f"markups[{index}]: ", status_of(row)
-        complete = status in RESTS_ON and not any(gap.startswith(where) for gap in gaps)
+        complete = status in WITH_QUANTITY and not any(gap.startswith(where) for gap in gaps)
         needs_scale = row["measurement_type"] != "Count"
         scale = scale_problems(row) if needs_scale else []
         rows.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "status": status,
                      "scale_resolved": not any("RESOLVED" in text for text in scale) if needs_scale else None,
-                     "scale_verified": not scale if needs_scale else None, "do_not_sum": row["do_not_sum"], "unit": row["unit"],
+                     "scale_verified": not scale and index not in off_sheet if needs_scale else None,
+                     "do_not_sum": row["do_not_sum"], "unit": row["unit"],
+                     "location_checked_by": part(row, "location_check").get("checked_by"),
                      "measured_quantity": row["computed_quantity"] if complete and not row["do_not_sum"] else None})
         if status in HUMAN_ONLY_STATES:
             review = row["events"][-1]["review"]
@@ -335,10 +458,10 @@ def add_event(row, to, by, at, reason=None, review=None):
         event = {"to": to, "at": at, "by": by, "evidence": digest(row, to) if isinstance(to, str) else None,
                  "previous": fingerprint(row["events"][-1]) if row["events"] else None}
         event.update({key: value for key, value in (("reason", reason), ("review", review)) if value is not None})
-        before = row_gaps(row) if row["events"] and to != "REJECTED-REWORK" else []
         row["events"].append(event)
-        problems = event_errors(row["events"]) or evidence_gaps(row, to)
-        problems += [text for text in before if text.startswith("evidence changed")]
+        problems = event_errors(row["events"])
+        if not problems and to != "REJECTED-REWORK":
+            problems = evidence_gaps(row, to) + history_gaps(row)
     if problems:
         raise ValueError(f"{row.get('markup_id') if isinstance(row, dict) else 'row'}: " + "; ".join(problems))
     return row
@@ -349,7 +472,7 @@ def main(argv=None):
     commands = parser.add_subparsers(dest="command", required=True)
     look = commands.add_parser("check", help="report every row and what is still open")
     look.add_argument("register")
-    look.add_argument("--since", help="an older copy of the register: nothing in it may have changed or gone")
+    look.add_argument("--since", help="an older copy of the register: every value of it that changed or is gone is shown")
     look.add_argument("--pdf", help="the source PDF, to compare hash, page and page label")
     look.add_argument("--revision", help="the revision in force, needed with --pdf")
     write = commands.add_parser("event", help="record a status change in a new file")
@@ -362,6 +485,8 @@ def main(argv=None):
     for name in ("reviewer", "decision-ref", "decided-on"):
         write.add_argument("--" + name, help="only for a decision made by a person")
     args = parser.parse_args(argv)
+    if hasattr(sys.stdout, "reconfigure"):  # a pipe on Windows has the system code page and stops at other letters
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
     try:
         register = load_json(args.register)
         if args.command == "check":
@@ -390,14 +515,15 @@ def main(argv=None):
             # Not proof of identity, only a stop for scripts: a decision is typed at a terminal.
             if not sys.stdin.isatty() or input(f"Type {args.decision_ref} again to record {args.to}: ") != args.decision_ref:
                 raise ValueError("a person's decision is typed at a terminal; nothing was recorded")
-        with open(args.out, "x", encoding="utf-8", newline="\n") as target:
-            target.write(json.dumps(register, indent=2, ensure_ascii=False) + "\n")
-        print(f"{args.to} recorded for {len(set(args.markup))} markup(s) in {args.out}"
-              + ("; the reviewer's identity is NOT verified" if review else ""))
-        return 0
+        text = (json.dumps(register, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+        with open(args.out, "xb") as target:
+            target.write(text)
     except (OSError, UnicodeError, ValueError, RuntimeError, ImportError) as exc:
         print(f"REFUSED: {exc}")
         return 2
+    print(f"{args.to} recorded for {len(set(args.markup))} markup(s) in {args.out}"
+          + ("; the reviewer's identity is NOT verified" if review else ""))
+    return 0
 
 
 if __name__ == "__main__":

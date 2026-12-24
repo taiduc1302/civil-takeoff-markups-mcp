@@ -41,7 +41,16 @@
         "verified": {
           "basis": "duct centreline from station 0+000 to the bend printed at STA 0+095.00",
           "known_m": 95.0,
-          "measured_m": 95.0
+          "points": [
+            [
+              210.0,
+              1024.0
+            ],
+            [
+              748.583,
+              1024.0
+            ]
+          ]
         }
       },
       "computed_quantity": 73.4,
@@ -72,17 +81,17 @@
       "events": [
         {
           "to": "AI_PROPOSED",
-          "at": "2026-12-24T03:55:31Z",
+          "at": "2026-12-24T05:38:24Z",
           "by": "agent",
-          "evidence": null,
+          "evidence": "4f08bcd22fd6d44d8893ae0126bed5e25ed95b553804bc22f877f3f125f5493c",
           "previous": null
         },
         {
           "to": "MEASURED",
-          "at": "2026-12-24T03:55:32Z",
+          "at": "2026-12-24T05:38:24Z",
           "by": "agent",
-          "evidence": "ca94c08ccdc0e16392ab4bd1b9ddec6b1a8599d925bd50f97bdc3e0af9aeb5c1",
-          "previous": "d1c855fdb68a453042b564f99e17c9121854db7f251a4ed63ffb6dc57f3fdcfa"
+          "evidence": "c1eedb6d9436b50bf5493d3d5fa4224826ebd2250feb10a94a2afd28e61a3b98",
+          "previous": "3bf43a6e91f08502962eb6eee13b805e36a20d10f6aa387a6de9496b524a1368"
         }
       ]
     },
@@ -130,7 +139,16 @@
         "verified": {
           "basis": "duct centreline from station 0+000 to the bend printed at STA 0+095.00",
           "known_m": 95.0,
-          "measured_m": 95.0
+          "points": [
+            [
+              210.0,
+              1024.0
+            ],
+            [
+              748.583,
+              1024.0
+            ]
+          ]
         }
       },
       "computed_quantity": 66.0,
@@ -170,24 +188,24 @@
       "events": [
         {
           "to": "AI_PROPOSED",
-          "at": "2026-12-24T03:55:31Z",
+          "at": "2026-12-24T05:38:24Z",
           "by": "agent",
-          "evidence": null,
+          "evidence": "723f75dd2fe36514fa6aba3fa70659f2ecbd14494e43cb00dfffd78b1f9846c2",
           "previous": null
         },
         {
           "to": "MEASURED",
-          "at": "2026-12-24T03:55:32Z",
+          "at": "2026-12-24T05:38:24Z",
           "by": "agent",
-          "evidence": "ffd2460d364722bd4d6ffb53ba04e34ce328f5273ae3172b8c1acdfbd5890539",
-          "previous": "d1c855fdb68a453042b564f99e17c9121854db7f251a4ed63ffb6dc57f3fdcfa"
+          "evidence": "468f66fb61dcb6562feed8c13e631de48264466ab75dfc5a2ec539751c619eb1",
+          "previous": "a106444509a6688ddf7815f9c4ec26f0ca90d3baca047e7524752c15c47d98b2"
         },
         {
           "to": "QA_CHECKED",
-          "at": "2026-12-24T03:55:34Z",
+          "at": "2026-12-24T05:38:25Z",
           "by": "agent",
-          "evidence": "9a1ef270f0e2afb68b7e0a5e2f32b27b41174c54df4edad258bf56ae2423409d",
-          "previous": "79f94cbbafb23caaae49597b075a46570933bc4e5a858f582ce4a0063ffbf096"
+          "evidence": "f465ba66c1473e3790b62ef50145806888a52e131c8ba7b51e06093d86544e93",
+          "previous": "8a09622f93c05760e3a7718192370d395d3f96923ddcae9b30829b7e5d7761f5"
         }
       ]
     }
