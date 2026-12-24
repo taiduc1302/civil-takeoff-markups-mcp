@@ -26,6 +26,23 @@ def _bbox(box):
     return [round(float(v), 5) for v in box]
 
 
+def _stored_cropbox(page):
+    """CropBox as stored in the file (PDF user space, y up), like the MediaBox.
+
+    PyMuPDF returns it with y counted down from the top of the MediaBox.
+    """
+    media, crop = page.mediabox, page.cropbox
+    return _bbox((crop.x0, media.y1 - crop.y1, crop.x1, media.y1 - crop.y0))
+
+
+def _visible_rect(page):
+    """Area a person can see, in the coordinate system of the vectors below."""
+    width, height = page.rect.width, page.rect.height
+    if page.rotation % 180:
+        width, height = height, width
+    return _bbox((0, 0, width, height))
+
+
 def inspect_pdf(path, page_index=0, max_items=10000):
     """Return explicit source-identified candidates, never approved quantities."""
     try:
@@ -41,6 +58,8 @@ def inspect_pdf(path, page_index=0, max_items=10000):
         raise ValueError("max_items must be in 1..100000")
     raw_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     with fitz.open(path) as document:
+        if not document.is_pdf:
+            raise ValueError("file content is not a PDF")
         if document.needs_pass:
             raise ValueError("password-protected PDF cannot be inspected")
         if page_index < 0 or page_index >= len(document):
@@ -82,8 +101,10 @@ def inspect_pdf(path, page_index=0, max_items=10000):
             "page_label": page.get_label() or str(page_index + 1),
             "rotation_degrees": page.rotation,
             "mediabox": _bbox(page.mediabox),
-            "cropbox": _bbox(page.cropbox),
+            "cropbox": _stored_cropbox(page),
+            "page_box_coordinate_system": "pdf-user-space-y-up",
             "coordinate_system": "pymupdf-unrotated-page-points-y-down",
+            "visible_rect": _visible_rect(page),
             "read_only": True,
             "feature_targeting_verified": False,
             "scale_verified": False,

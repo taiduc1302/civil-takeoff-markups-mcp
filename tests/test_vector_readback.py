@@ -1,5 +1,6 @@
 """Independent saved-PDF vector readback; synthetic data only."""
 import hashlib
+import re
 import sys
 import tempfile
 import unittest
@@ -52,6 +53,35 @@ class VectorReadbackTests(unittest.TestCase):
             value = inspect_pdf(path)
             self.assertEqual(value["rotation_degrees"], 90)
             self.assertFalse(value["scale_verified"])
+
+    def test_page_boxes_as_stored_and_visible_area_in_vector_coordinates(self):
+        """Off-centre crop, MediaBox not at 0,0, rotated and with a user unit of 2."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "boxes.pdf"
+            doc = fitz.open()
+            page = doc.new_page(width=400, height=300)
+            for key, value in (("MediaBox", "[50 70 450 370]"), ("CropBox", "[60 130 410 360]"),
+                               ("Rotate", "90"), ("UserUnit", "2")):
+                doc.xref_set_key(page.xref, key, value)
+            doc.save(path)
+            doc.close()
+            value = inspect_pdf(path)
+            with fitz.open(path) as saved:
+                for key in ("MediaBox", "CropBox"):
+                    stored = [float(v) for v in re.findall(r"-?[0-9.]+", saved.xref_get_key(saved[0].xref, key)[1])]
+                    self.assertEqual(value[key.lower()], stored)
+            self.assertEqual(value["page_box_coordinate_system"], "pdf-user-space-y-up")
+            self.assertEqual(value["visible_rect"], [0.0, 0.0, 700.0, 460.0])
+
+    def test_image_renamed_to_pdf_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            image, fake = Path(tmp) / "sheet.png", Path(tmp) / "sheet.pdf"
+            doc = fitz.open()
+            doc.new_page(width=40, height=30).get_pixmap().save(image)
+            doc.close()
+            fake.write_bytes(image.read_bytes())
+            with self.assertRaisesRegex(ValueError, "not a PDF"):
+                inspect_pdf(fake)
 
 
 if __name__ == "__main__":
