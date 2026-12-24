@@ -45,7 +45,8 @@ INSIDE = {"geometry": {"points"}, "scale": {"viewport", "box", "resolved", "veri
                               "quantity", "points"},
           "location_check": {"image_sha256", "on_intended_feature", "checked_by"},
           "independent_evidence": {"kind", "ref", "value"}}
-# What an event rests on. A change in one of these fields makes a recorded status stale.
+# What an event rests on. A change in one of these fields makes a recorded status stale. MEASURED also
+# rests on a second number that is already there: see digest().
 PROPOSED_ON = (*IDENTITY, "geometry", "depth_m")
 MEASURED_ON = (*PROPOSED_ON, "scale", "native_readback", "computed_quantity")
 CHECKED_ON = (*MEASURED_ON, "location_check", "independent_evidence")
@@ -53,7 +54,7 @@ DECIDED_ON = (*CHECKED_ON, "bid_item_id")
 RESTS_ON = {"AI_PROPOSED": PROPOSED_ON, "MEASURED": MEASURED_ON, "QA_CHECKED": CHECKED_ON,
             "ESTIMATOR_REVIEWED": DECIDED_ON, "APPROVED": DECIDED_ON, "REJECTED-REWORK": (*DECIDED_ON, "station")}
 WITH_QUANTITY = ("MEASURED", "QA_CHECKED", "ESTIMATOR_REVIEWED", "APPROVED")
-EVENT_KEYS = {"to", "at", "by", "evidence", "previous"}
+EVENT_KEYS = {"to", "at", "by", "geometry", "evidence", "previous"}
 EVIDENCE_KINDS = ("printed_dimension", "schedule", "vector_geometry")
 TOLERANCE = 0.01  # of the quantity: catches a print at 97 percent, allows for picking and rounding
 RUN_TOLERANCE = 1  # metre: the most that a run may differ, however long it is (docs/method.md)
@@ -79,9 +80,18 @@ def fingerprint(value):
     return hashlib.sha256(json.dumps(plain(value), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def digest(row, status):
-    """Digest of everything an event of this kind rests on; None for an unknown state."""
-    return fingerprint({key: row.get(key) for key in RESTS_ON[status]}) if status in RESTS_ON else None
+def digest(row, status, second_number=True):
+    """Digest of everything an event of this kind rests on; None for an unknown state.
+
+    MEASURED needs no second number. But one that is there, and maybe contradicts the markup,
+    must not go away again unnoticed.
+    """
+    if status not in RESTS_ON:
+        return None
+    fields, value = {key: row.get(key) for key in RESTS_ON[status]}, part(row, "independent_evidence").get("value")
+    if status == "MEASURED" and second_number and value is not None:
+        fields["second_number"] = value
+    return fingerprint(fields)
 
 
 def status_of(row):
@@ -287,8 +297,12 @@ def event_errors(events):
             errors.append(where + "by (who recorded it) and at (UTC, like 2026-12-23T20:00:00Z) are required")
         elif last and moment(last["at"]) and when < moment(last["at"]):
             errors.append(where + "is dated before the event it follows")
+        elif when > datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=1):  # a clock can be a little off
+            errors.append(where + "is dated in the future")
         if not good_hash(event["evidence"]):
             errors.append(where + "evidence digest missing")
+        if event["geometry"] is not None and set(part(event, "geometry")) != {"points"}:
+            errors.append(where + "geometry: expected the points at that time, or null")
         if to == "REJECTED-REWORK" and not good_text(event.get("reason")):
             errors.append(where + "REJECTED-REWORK needs a reason")
         if review is not None:
@@ -364,7 +378,8 @@ def row_errors(row):
 def history_gaps(row):
     """Where the row no longer is what its events were recorded on, or still is what was sent back."""
     events, gaps = row["events"], []
-    fits = [event["evidence"] == digest(row, event["to"]) for event in events]
+    fits = [event["evidence"] in (digest(row, event["to"]), digest(row, event["to"], second_number=False))
+            for event in events]  # a second number that was added later is no change
     # A row may be corrected before or after it is sent back, so both events around that are compared.
     gaps += [f"the row is the same as when it was sent back: {event['reason']}" for number, event in enumerate(events)
              if event["to"] == "REJECTED-REWORK" and fits[number - 1] and fits[number]]
@@ -376,6 +391,24 @@ def history_gaps(row):
     return gaps
 
 
+def not_moved(row):
+    """Why the row was sent back, as long as its geometry is the one of then and no person has decided since.
+
+    A measured row can be corrected first and sent back then; what was sent back is the geometry that was measured.
+    """
+    gaps, pts, last = [], points(part(row, "geometry")), None
+    for event in row["events"]:
+        if event["to"] in HUMAN_ONLY_STATES:
+            gaps = []
+        elif event["to"] == "REJECTED-REWORK":
+            sent_back = last if last["to"] in WITH_QUANTITY else event  # a proposal may change without a new event
+            if pts and same_path(pts, points(part(sent_back, "geometry")), ONE_SPOT):
+                gaps.append(f"sent back: {event['reason']}; the geometry is still the one that was sent back, "
+                            "a person has to confirm it")
+        last = event
+    return gaps
+
+
 def row_gaps(row):
     status = status_of(row)
     if status is None:
@@ -383,7 +416,7 @@ def row_gaps(row):
     elif status == "REJECTED-REWORK":
         gaps = [f"sent back: {row['events'][-1]['reason']}"]
     else:
-        gaps = evidence_gaps(row, status) + history_gaps(row)
+        gaps = evidence_gaps(row, status) + history_gaps(row) + not_moved(row)
     return gaps + [text for text in contradiction(row) if text not in gaps]
 
 
@@ -429,7 +462,7 @@ def changed_values(old, new, name=""):
 def compare(older, newer):
     """Compare with an older copy: (rows and events that are gone, values that are not the same any more)."""
     places = {row["markup_id"]: index for index, row in enumerate(newer["markups"])}
-    errors, gaps = [], []
+    errors, gaps = [], [] if older["markups"] else ["older register: it has no markup rows; nothing was compared"]
     for old in older["markups"]:
         name, count = old["markup_id"], len(old["events"])
         if name not in places:
@@ -492,7 +525,8 @@ def add_event(row, to, by, at, reason=None, review=None):
     problems = row_errors(row)
     if not problems:
         row = copy.deepcopy(row)
-        event = {"to": to, "at": at, "by": by, "evidence": digest(row, to) if isinstance(to, str) else None,
+        event = {"to": to, "at": at, "by": by, "geometry": copy.deepcopy(row.get("geometry")),
+                 "evidence": digest(row, to) if isinstance(to, str) else None,
                  "previous": fingerprint(row["events"][-1]) if row["events"] else None}
         event.update({key: value for key, value in (("reason", reason), ("review", review)) if value is not None})
         row["events"].append(event)

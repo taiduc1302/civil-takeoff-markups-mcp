@@ -12,6 +12,7 @@ import math
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -81,11 +82,13 @@ def drawn(kind, pts, quantity, **changes):
                   "independent_evidence": {"kind": "schedule", "ref": "synthetic list", "value": quantity}, **changes})
 
 
-class RegisterTests(unittest.TestCase):
+class RegisterCase(unittest.TestCase):
     def refused(self, item, state, words, **extra):
         with self.assertRaisesRegex(ValueError, words):
             take(item, state, **extra)
 
+
+class RegisterTests(RegisterCase):
     def test_allowed_path_to_qa_checked(self):
         item = take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")
         report = check(register(item))
@@ -192,15 +195,15 @@ class RegisterTests(unittest.TestCase):
                 self.assertEqual((report["rows"][0]["measured_quantity"], report["rows"][0]["scale_verified"]), (50, True))
 
     def test_tolerance_is_one_percent_and_a_metre_for_a_run(self):
-        measured = take(row(), "AI_PROPOSED", "MEASURED")
-        long_run = take(drawn("Length", [[0, 0], [2267.7165, 0]], 400,
-                              scale=dict(row()["scale"], box=[0, 0, 2448, 1584])), "AI_PROPOSED", "MEASURED")
-        area = take(drawn("Area", SQUARE, 625), "AI_PROPOSED", "MEASURED")
-        for item, value, agrees in ((measured, 50.49, True), (measured, 49.55, True), (measured, 50.6, False),
-                                    (measured, 49.4, False), (long_run, 400.9, True), (long_run, 403.9, False),
+        run = row()
+        long_run = drawn("Length", [[0, 0], [2267.7165, 0]], 400, scale=dict(row()["scale"], box=[0, 0, 2448, 1584]))
+        area = drawn("Area", SQUARE, 625)
+        for item, value, agrees in ((run, 50.49, True), (run, 49.55, True), (run, 50.6, False),
+                                    (run, 49.4, False), (long_run, 400.9, True), (long_run, 403.9, False),
                                     (area, 630, True), (area, 633, False), (area, 619, True), (area, 618, False)):
             with self.subTest(quantity=item["computed_quantity"], value=value):
                 item = dict(item, independent_evidence=dict(item["independent_evidence"], value=value))
+                item = take(item, "AI_PROPOSED", "MEASURED")
                 if agrees:
                     self.assertEqual(check(register(take(item, "QA_CHECKED")))["result"], "RECORDED")
                 else:
@@ -226,6 +229,15 @@ class RegisterTests(unittest.TestCase):
                     self.assertEqual((report["result"], report["rows"][0]["measured_quantity"]), ("REVIEW_REQUIRED", None))
                     self.assertEqual(report["open"][-1], f"markups[0]: CHECK: independent evidence says {value} m, "
                                                          "the markup 50 m; a person decides")
+        for change in (None, dict(measured["independent_evidence"], value=50)):  # it does not go away with its number
+            with self.subTest(change=change):
+                report = check(register(dict(measured, independent_evidence=change)))
+                self.assertEqual((report["result"], report["rows"][0]["measured_quantity"]), ("REVIEW_REQUIRED", None))
+                self.assertIn("evidence changed after MEASURED", " ".join(report["open"]))
+        full = row()["independent_evidence"]
+        for before in (None, {"kind": "schedule"}, dict(full, ref="run 1")):  # a number added later, or a better reference
+            item = take(row(independent_evidence=before), "AI_PROPOSED", "MEASURED")
+            self.assertEqual(check(register(dict(item, independent_evidence=full)))["result"], "RECORDED")
         for text in ("52 m", [52], 0):  # a number that is not read cannot contradict anything
             item = row(independent_evidence=dict(row()["independent_evidence"], value=text))
             self.assertIn("independent_evidence.value", " ".join(validate(register(item))[0]))
@@ -328,7 +340,8 @@ class RegisterTests(unittest.TestCase):
                 self.assertIn("evidence changed", " ".join(report["open"]))
                 self.refused(changed, "ESTIMATOR_REVIEWED", "evidence changed", review=REVIEW)
         again = take(take(changed, "REJECTED-REWORK", reason="looked at by another person"), "MEASURED", "QA_CHECKED")
-        self.assertEqual((check(register(again))["result"], len(again["events"])), ("RECORDED", 6))
+        self.assertEqual(len(again["events"]), 6)
+        self.assertNotIn("evidence changed", " ".join(check(register(again))["open"]))  # up to date, but see HistoryTests
 
     def test_notes_and_number_format_do_not_make_it_stale(self):
         checked = take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")
@@ -390,6 +403,10 @@ class RegisterTests(unittest.TestCase):
         self.refused(sample, "QA_CHECKED", "DO NOT SUM")
 
 
+def later(**time):
+    return (datetime.now(timezone.utc) + timedelta(**time)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class FabricatedApprovalTests(unittest.TestCase):
     def setUp(self):
         self.checked = take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")
@@ -398,8 +415,8 @@ class FabricatedApprovalTests(unittest.TestCase):
         """Write events by hand, with links and digests that fit: the file alone cannot show more than that."""
         item = copy.deepcopy(self.checked)
         for to, extra in events:
-            item["events"].append({"to": to, "at": AT, "by": "agent-7", "evidence": digest(item, to),
-                                   "previous": fingerprint(item["events"][-1]), **extra})
+            item["events"].append({"to": to, "at": AT, "by": "agent-7", "geometry": item["geometry"],
+                                   "evidence": digest(item, to), "previous": fingerprint(item["events"][-1]), **extra})
         return register(item)
 
     def test_status_cannot_be_typed_in(self):
@@ -417,10 +434,14 @@ class FabricatedApprovalTests(unittest.TestCase):
     def test_every_event_says_who_when_and_on_what(self):
         for change, words in (({"by": " "}, "by .who"), ({"at": "yesterday"}, "at .UTC"), ({"at": None}, "at .UTC"),
                               ({"at": "2026-12-23T19:59:59Z"}, "dated before"), ({"evidence": None}, "digest missing"),
-                              ({"colour": "red"}, "malformed")):
+                              ({"at": later(hours=25)}, "in the future"), ({"at": "2099-01-01T00:00:00Z"}, "in the future"),
+                              ({"colour": "red"}, "malformed"), ({"geometry": RUN}, "geometry: expected"),
+                              ({"geometry": {"points": RUN, "cutouts": [SQUARE]}}, "geometry: expected")):
             with self.subTest(change=change):
                 forged = self.forge(("REJECTED-REWORK", {"reason": "again"}), ("MEASURED", change))
                 self.assertRegex(" ".join(check(forged)["errors"]), words)
+        for fine in ({"at": later(hours=23)}, {"geometry": None}):
+            self.assertEqual(validate(self.forge(("REJECTED-REWORK", {"reason": "again", **fine})))[0], [])
 
     def test_decision_date_must_fit_the_evidence(self):
         for day, words in (("2026-11-01", "older than"), ("2027-02-01", "after it was recorded"), ("soon", "not a date")):
@@ -442,12 +463,13 @@ class FabricatedApprovalTests(unittest.TestCase):
                          "REJECTED-REWORK")
 
 
-class HistoryTests(unittest.TestCase):
+class HistoryTests(RegisterCase):
     def test_row_rewritten_after_measured_is_stale_under_every_later_status(self):
         """Only the last digest was compared, so a typed-in QA_CHECKED covered up another geometry."""
         longer = [[100, 200], [440.1575, 200]]  # 60 m instead of the 50 m that were recorded
         rewritten = dict(drawn("Length", longer, 60), events=take(row(), "AI_PROPOSED", "MEASURED")["events"])
-        rewritten["events"].append({"to": "QA_CHECKED", "at": AT, "by": "x", "evidence": digest(rewritten, "QA_CHECKED"),
+        rewritten["events"].append({"to": "QA_CHECKED", "at": AT, "by": "x", "geometry": rewritten["geometry"],
+                                    "evidence": digest(rewritten, "QA_CHECKED"),
                                     "previous": fingerprint(rewritten["events"][-1])})
         report = check(register(rewritten))
         self.assertEqual((report["errors"], report["rows"][0]["measured_quantity"]), ([], None))
@@ -467,6 +489,43 @@ class HistoryTests(unittest.TestCase):
                 again = take(take(moved, "MEASURED"), "REJECTED-REWORK", reason="still wrong")
                 with self.assertRaisesRegex(ValueError, "sent back: wrong pipe"):  # and not to the first one either
                     take(dict(back, events=again["events"]), "MEASURED")
+
+    def test_a_row_sent_back_waits_for_a_person_while_its_geometry_is_the_same(self):
+        """Only the readback and a second number were added, which every row needs, and the wrong pipe was QA_CHECKED."""
+        later = ("native_readback", "computed_quantity", "location_check", "independent_evidence")
+        back = take(take(row(**{key: None for key in later}), "AI_PROPOSED"), "REJECTED-REWORK", reason="wrong pipe")
+        reason = "markups[0]: sent back: wrong pipe; the geometry is still the one that was sent back, a person has to confirm it"
+        by_hand = [[383, 200.6], [100.4, 199.5]]  # the same line, drawn again from the other end
+        for item in (row(), drawn("Length", by_hand, 49.85)):
+            with self.subTest(points=item["geometry"]["points"]):
+                again = take(dict(item, events=back["events"]), "MEASURED", "QA_CHECKED")
+                report = check(register(again))
+                self.assertEqual((report["open"], report["rows"][0]["measured_quantity"]), ([reason], None))
+        confirmed = take(again, "ESTIMATOR_REVIEWED", review=REVIEW)
+        report = check(register(confirmed))
+        self.assertEqual((report["open"], report["rows"][0]["measured_quantity"]), ([], 49.85))
+        self.assertEqual(len(report["unconfirmed_decisions"]), 1)
+        twice = dict(take(confirmed, "REJECTED-REWORK", reason="addendum 2", review=REVIEW), station="0+000")
+        self.assertEqual(check(register(take(twice, "MEASURED")))["open"],  # only the reason since that decision
+                         [reason.replace("wrong pipe", "addendum 2")])
+        # A proposal that was moved after it was recorded: what was sent back is where it lay then.
+        moved = dict(take(row(), "AI_PROPOSED"), geometry={"points": [[100, 220], [383.4646, 220]]})
+        moved = take(moved, "REJECTED-REWORK", reason="wrong pipe")
+        moved["native_readback"].update(points=moved["geometry"]["points"])
+        self.assertEqual(check(register(take(moved, "MEASURED")))["open"], [reason])
+        self.assertEqual(check(register(take(dict(row(), events=moved["events"]), "MEASURED")))["open"], [])
+
+    def test_a_person_closes_a_contradiction_on_record(self):
+        wrong = dict(row()["independent_evidence"], value=52)
+        item = take(row(independent_evidence=wrong), "AI_PROPOSED", "MEASURED")
+        item = dict(item, independent_evidence={"kind": "printed_dimension", "ref": "answer to question 3", "value": 50})
+        self.refused(item, "QA_CHECKED", "evidence changed after MEASURED")
+        item = take(take(item, "REJECTED-REWORK", reason="the schedule is wrong, answer 3"), "MEASURED", "QA_CHECKED")
+        report = check(register(item))
+        self.assertEqual((len(report["open"]), report["rows"][0]["measured_quantity"]), (1, None))
+        self.assertIn("the schedule is wrong, answer 3", report["open"][0])
+        report = check(register(take(item, "ESTIMATOR_REVIEWED", review=REVIEW)))
+        self.assertEqual((report["open"], report["rows"][0]["measured_quantity"]), ([], 50))
 
     def test_an_older_copy_shows_every_changed_value(self):
         measured = take(row(station="0+084", note="CHECK with the designer"), "AI_PROPOSED", "MEASURED")
@@ -500,6 +559,9 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(check(register(rewritten))["result"], "RECORDED")  # every link fits: no trace in the file itself
         self.assertIn("changed or removed", " ".join(check(register(rewritten), older)["errors"]))
         self.assertIn("older register: schema_version", " ".join(check(older, {"schema_version": 1, "markups": []})["errors"]))
+        empty = check(older, register())
+        self.assertEqual((empty["result"], empty["open"]),
+                         ("REVIEW_REQUIRED", ["older register: it has no markup rows; nothing was compared"]))
 
     def test_an_older_copy_shows_what_the_links_alone_cannot(self):
         checked = take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")
@@ -627,6 +689,9 @@ class ExampleTests(unittest.TestCase):
             "markups[0]: CHECK: independent evidence says 75.0 m, the markup 73.4 m; a person decides"]))
         self.assertEqual([(r["plan_id"], r["status"], r["measured_quantity"], r["scale_verified"]) for r in report["rows"]],
                          [("S-M1", "MEASURED", None, True), ("S-M2", "QA_CHECKED", 66, True)])
+        without = copy.deepcopy(self.register)
+        del without["markups"][0]["independent_evidence"]  # the 75.0 m gone, and the question with it
+        self.assertEqual([r["measured_quantity"] for r in check(without)["rows"]], [None, 66])
         stale = check(self.register, source=(self.source, "B"))
         self.assertEqual((stale["result"], [r["measured_quantity"] for r in stale["rows"]]),
                          ("REVIEW_REQUIRED", [None, None]))
@@ -670,7 +735,7 @@ class ExampleTests(unittest.TestCase):
     def test_the_schedule_contradicts_s_m1_so_it_stays_measured(self):
         run = dict(self.register["markups"][0], location_check=self.register["markups"][1]["location_check"])
         with self.assertRaisesRegex(ValueError, "says 75.0 m, the markup 73.4 m; a person decides$"):
-            add_event(run, "QA_CHECKED", "agent", "2027-01-31T00:00:00Z")
+            add_event(run, "QA_CHECKED", "agent", run["events"][-1]["at"])
 
     def test_comment_overwritten_by_the_host_changes_nothing(self):
         # The host did this in the example: the comment is its own text and no longer says who, what or which status.

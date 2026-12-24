@@ -81,17 +81,41 @@
       "events": [
         {
           "to": "AI_PROPOSED",
-          "at": "2026-12-24T05:38:24Z",
+          "at": "2026-12-24T06:49:39Z",
           "by": "agent",
+          "geometry": {
+            "points": [
+              [
+                238.35,
+                1024.0
+              ],
+              [
+                654.47,
+                1024.0
+              ]
+            ]
+          },
           "evidence": "4f08bcd22fd6d44d8893ae0126bed5e25ed95b553804bc22f877f3f125f5493c",
           "previous": null
         },
         {
           "to": "MEASURED",
-          "at": "2026-12-24T05:38:24Z",
+          "at": "2026-12-24T06:49:39Z",
           "by": "agent",
-          "evidence": "c1eedb6d9436b50bf5493d3d5fa4224826ebd2250feb10a94a2afd28e61a3b98",
-          "previous": "3bf43a6e91f08502962eb6eee13b805e36a20d10f6aa387a6de9496b524a1368"
+          "geometry": {
+            "points": [
+              [
+                238.35,
+                1024.0
+              ],
+              [
+                654.47,
+                1024.0
+              ]
+            ]
+          },
+          "evidence": "db9baa63ea0cdb8ee09b9e21c4f2e599c78c8ee9e90950df7fac22fed4da7115",
+          "previous": "dd08b2420f73a96a3d79f4ec7a459ea0f06308792153a8ea51ba69252345b84c"
         }
       ]
     },
@@ -188,24 +212,72 @@
       "events": [
         {
           "to": "AI_PROPOSED",
-          "at": "2026-12-24T05:38:24Z",
+          "at": "2026-12-24T06:49:39Z",
           "by": "agent",
+          "geometry": {
+            "points": [
+              [
+                686.22,
+                1024.0
+              ],
+              [
+                748.58,
+                1024.0
+              ],
+              [
+                1054.41,
+                1084.78
+              ]
+            ]
+          },
           "evidence": "723f75dd2fe36514fa6aba3fa70659f2ecbd14494e43cb00dfffd78b1f9846c2",
           "previous": null
         },
         {
           "to": "MEASURED",
-          "at": "2026-12-24T05:38:24Z",
+          "at": "2026-12-24T06:49:39Z",
           "by": "agent",
-          "evidence": "468f66fb61dcb6562feed8c13e631de48264466ab75dfc5a2ec539751c619eb1",
-          "previous": "a106444509a6688ddf7815f9c4ec26f0ca90d3baca047e7524752c15c47d98b2"
+          "geometry": {
+            "points": [
+              [
+                686.22,
+                1024.0
+              ],
+              [
+                748.58,
+                1024.0
+              ],
+              [
+                1054.41,
+                1084.78
+              ]
+            ]
+          },
+          "evidence": "e463e3bc7ebdb7ddda02a4e98096e7a44a19eea6b2e1682630d34041531ee3b0",
+          "previous": "fb359dfd98bbc8910dec3408dc63db07959c930fcd3a88a79047ba130b1bf79d"
         },
         {
           "to": "QA_CHECKED",
-          "at": "2026-12-24T05:38:25Z",
+          "at": "2026-12-24T06:49:39Z",
           "by": "agent",
+          "geometry": {
+            "points": [
+              [
+                686.22,
+                1024.0
+              ],
+              [
+                748.58,
+                1024.0
+              ],
+              [
+                1054.41,
+                1084.78
+              ]
+            ]
+          },
           "evidence": "f465ba66c1473e3790b62ef50145806888a52e131c8ba7b51e06093d86544e93",
-          "previous": "8a09622f93c05760e3a7718192370d395d3f96923ddcae9b30829b7e5d7761f5"
+          "previous": "0d172d3d4f98660d2ad746597932521ae664fb1c48a1217d64ea4b9d8e6d52ff"
         }
       ]
     }
