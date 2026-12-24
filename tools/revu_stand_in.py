@@ -100,7 +100,7 @@ class StandIn(Transport):
         self.calls.append(method)
         planned = self.fail.get(method)
         what = planned.pop(0) if planned else None
-        if isinstance(what, Exception):
+        if isinstance(what, BaseException):
             raise what
         return what
 

@@ -390,6 +390,11 @@ def send(transport, plan, journal, batch):
     return states
 
 
+def on_disk(target):
+    """{operation id: native id} of the markups in the saved file."""
+    return {operation_in(mark["subject"]): mark["native_id"] for mark in read_saved(target)["markups"]}
+
+
 def still_ours(plan, journal, target):
     """Is the file the approved one, or that one plus what this bridge wrote into it under the same plan?"""
     if not target.is_file():
@@ -399,8 +404,7 @@ def still_ours(plan, journal, target):
     sent = [entry["plan"] for entry in journal.entries if entry["event"] == "sending"]
     if plan["digest"] not in sent or set(sent[sent.index(plan["digest"]):]) != {plan["digest"]}:
         return False
-    saved = {operation_in(mark["subject"]): mark["native_id"] for mark in read_saved(target)["markups"]}
-    names = {op["operation_id"] for op in plan["operations"]}
+    saved, names = on_disk(target), {op["operation_id"] for op in plan["operations"]}
     ours = {name: native_id for name, (event, native_id) in journal.last_words().items() if event == "found" and name in names}
     return all(saved.get(name) == native_id for name, native_id in ours.items()) \
         and not same_sheets(plan["source_pdf"], target, {op["page_index"] for op in plan["operations"]})
@@ -454,24 +458,25 @@ def write(plan, approval, transport, batch_size=BATCH):
 
 
 def finish(plan, transport, journal, before, states):
-    """Save if there is something new, and say plainly if a person still has to."""
-    target, problems, saved = Path(plan["target_pdf"]), [], False
-    present = [entry["state"] for entry in states.values() if entry["state"] in DONE]
-    if present:
+    """Save if the file lacks something, look whether it is there now, and say plainly if a person still has to save."""
+    target, problems = Path(plan["target_pdf"]), []
+    present = {name: entry["native_id"] for name, entry in states.items() if entry["state"] in DONE}
+    missing = present.items() - on_disk(target).items()
+    if missing:
         try:
-            saved = transport.save() is True
+            said = transport.save()
+            missing = present.items() - on_disk(target).items()
+            if said is True and missing:
+                problems.append(problem("document", "NOT_SAVED", "the host says it saved, but the file on disk lacks a markup"))
         except (HostError, HostTimeout) as exc:
             problems.append(classify(exc))
-        after = file_hash(target)
-        if after != before:
-            journal.add("saved", sha256=after)
-        elif saved and "WRITTEN" in present:
-            saved = False
-            problems.append(problem("document", "NOT_SAVED", "the host says it saved, but the file on disk did not change"))
+        if file_hash(target) != before:
+            journal.add("saved", sha256=file_hash(target))
+    saved = bool(present) and not missing
     complete = saved and not problems and len(present) == len(states)
     return {"schema_version": 1, "kind": "bridge write", "plan_digest": plan["digest"], "host": plan["host"],
             "stand_in": plan["host"]["stand_in"], "result": "WRITTEN" if complete else "OPEN", "operations": states,
-            "saved": saved, "person_has_to_save": bool(present) and not saved, "problems": problems, "status_moved": False}
+            "saved": saved, "person_has_to_save": bool(missing), "problems": problems, "status_moved": False}
 
 
 # --- read back and reconcile ------------------------------------------------------------------------------------
