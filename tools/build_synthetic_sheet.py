@@ -226,7 +226,22 @@ pg.insert_text(fitz.Point(x, 1436), "PLAN AND PROFILE", fontsize=12)
 pg.insert_text(fitz.Point(x, 1490), "DWG NO.  SYN-U-0002        REV A", fontsize=10)
 pg.insert_text(fitz.Point(x, 1536), "SHEET 2 OF 3", fontsize=10)
 
-doc.save(os.path.join(OUT, "synthetic_sheet.pdf"))
+
+def is_current(path):
+    """True if the file shows exactly this page and carries no markups."""
+    try:
+        with fitz.open(path) as saved:
+            return (len(saved) == 1 and saved[0].rect == pg.rect and not saved[0].annot_xrefs()
+                    and saved[0].read_contents() == pg.read_contents())
+    except RuntimeError:  # missing or not a PDF
+        return False
+
+
+# A register names the sheet by the hash of its bytes. Those differ from run to run (the PDF
+# ID) and between PyMuPDF versions, so a sheet that already shows this page stays as it is.
+sheet = os.path.join(OUT, "synthetic_sheet.pdf")
+if not is_current(sheet):
+    doc.save(sheet)
 pg.get_pixmap(dpi=80).save(os.path.join(OUT, "synthetic_sheet_preview.png"))
 
 

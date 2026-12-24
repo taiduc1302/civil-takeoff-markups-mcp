@@ -147,6 +147,18 @@ class EvidenceRegisterTests(unittest.TestCase):
         d["schema_version"] = 999
         self.assertIn("schema_version", " ".join(validate(d)[0]))
 
+    def test_command_refuses_a_key_given_twice_and_a_number_that_is_none(self):
+        good = json.dumps(register())
+        cases = {good: 0, good.replace('"scale_verified": false', '"scale_verified": true, "scale_verified": false'): 2,
+                 good.replace('"page_index": 0', '"page_index": NaN'): 2}
+        self.assertEqual(len(cases), 3)
+        with tempfile.TemporaryDirectory() as tmp:
+            for number, (text, expected) in enumerate(cases.items()):
+                path = Path(tmp) / f"register{number}.json"
+                path.write_text(text, encoding="utf-8")
+                with self.subTest(number), contextlib.redirect_stdout(io.StringIO()) as out:
+                    self.assertEqual(main([str(path)]), expected, out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

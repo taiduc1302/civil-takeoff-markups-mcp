@@ -1,10 +1,13 @@
-"""Why the marked PDF holds 21 markups and the generator makes 17 candidates (#2).
+"""The example files: 21 markups in the marked PDF against 17 candidates (#2), and rebuilding the sheet.
 
-This compares two files of this repository. It is not a live Revu test and says
+This compares files of this repository. It is not a live Revu test and says
 nothing about whether a candidate lies on the right feature.
 """
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -48,6 +51,33 @@ class MarkedExampleTests(unittest.TestCase):
                 for a, e in zip(actual, expected):
                     self.assertAlmostEqual(a[0], e[0], delta=TOLERANCE)
                     self.assertAlmostEqual(a[1], e[1], delta=TOLERANCE)
+
+
+class RebuildTests(unittest.TestCase):
+    def test_rebuilding_keeps_the_sheet_that_a_register_names_by_its_hash(self):
+        """README, "Try it": the generator wrote other bytes on every run, so a register check after it failed."""
+        known = ROOT / "examples/synthetic_sheet.pdf"
+        with tempfile.TemporaryDirectory() as tmp:
+            tool, sheet = Path(tmp) / "tools/build_synthetic_sheet.py", Path(tmp) / "examples/synthetic_sheet.pdf"
+            for folder in (tool.parent, sheet.parent):
+                folder.mkdir()
+            shutil.copy(ROOT / "tools/build_synthetic_sheet.py", tool)
+
+            def rebuild(content):
+                if content is not None:
+                    sheet.write_bytes(content)
+                subprocess.run([sys.executable, str(tool)], check=True, capture_output=True)
+                return sheet.read_bytes()
+
+            self.assertEqual(rebuild(known.read_bytes()), known.read_bytes())
+            sheet.unlink()
+            for name, content in (("missing", None), ("not a PDF", b"broken"),
+                                  ("carries markups", (ROOT / "examples/synthetic_sheet_marked.pdf").read_bytes())):
+                with self.subTest(name):
+                    rebuild(content)
+                    with fitz.open(sheet) as drawn, fitz.open(known) as original:
+                        self.assertEqual(drawn[0].read_contents(), original[0].read_contents())
+                        self.assertEqual(drawn[0].annot_xrefs(), [])
 
 
 if __name__ == "__main__":

@@ -12,10 +12,10 @@ New tools/reconcile_quantity_preview.py returns a deterministic JSON **NOT FOR B
 
 Acceptance rules:
 - Every non-QA row must match declared current PDF hash and revision; status at least QA_CHECKED in the provided register; length/area/volume/count unit matches its type; scale and independent visual evidence fields present.
-- Every row requires stable plan + markup ID, bid-item mapping, finite nonnegative numeric quantity, and a structured native receipt with matching ID/source/quantity/units and a saved-output SHA.
+- Every row requires stable plan + markup ID, bid-item mapping, finite numeric quantity above zero, and a structured native receipt with matching ID/source/quantity/units and a saved-output SHA.
 - An old boolean native_readback=true does not count.
 - Duplicated contributions, mixed units under one bid item, missing mapping, stale revisions or one invalid non-QA row block the ENTIRE preview. No partial totals.
-- DO NOT SUM/QA-only rows are explicitly listed in excluded, never added.
+- DO NOT SUM/QA-only rows, and rows whose subject says NOT COUNTED or SUPERSEDED, are explicitly listed in excluded, never added.
 - A matching paper receipt and a human_review name are NOT authenticated evidence. Results always explicitly set native_receipt_authenticated=false, human_review_authenticated=false and commercial_handoff_authorized=false. Never auto-approve, print a ready-for-bid verdict or update BAX.
 
 ## Run
@@ -48,6 +48,12 @@ Defects found by trying to get a wrong total released, each fixed with a regress
 - A trailing space or another letter case split one bid item in two, which also hid mixed units; padded markup ids hid a duplicate.
 - A zero quantity, a count without a native count behind it, a "saved" file identical to the source, and receipts from different saved files were accepted.
 - An empty or QA-only register returned `PREVIEW_ONLY`, exit 0. It now blocks.
+
+An independent review the same day found three more, each fixed with a regression test:
+
+- A file that gives `do_not_sum` twice, first true and then false, turned 99 m of check geometry into quantity: JSON keeps the last value. A key given twice is now refused in both input files, exit 2.
+- A label inside a `subject` that is not text (a list, an object) went unread and the row was added. Such a row now blocks.
+- A markup relabelled `NOT COUNTED` or `SUPERSEDED`, as `docs/field-lessons.md` advises, was still added. It is now excluded and listed.
 
 Known gap: two different markups drawn over the same line are two contributions here, because a version 1 row carries no geometry.
 

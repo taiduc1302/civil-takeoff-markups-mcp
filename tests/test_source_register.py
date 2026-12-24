@@ -84,7 +84,7 @@ class SourceRegisterTests(unittest.TestCase):
 
     def run_cli(self, register, pdf=None, revision="A"):
         path = Path(self.tmp.name) / "register.json"
-        path.write_text(json.dumps(register), encoding="utf-8")
+        path.write_text(register if isinstance(register, str) else json.dumps(register), encoding="utf-8")
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             code = main([str(path), str(pdf or self.pdf), revision])
@@ -138,6 +138,25 @@ class SourceRegisterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not a PDF"):
             verify_pdf_source(self.register, fake, "A")
         self.assertEqual(self.run_cli({"schema_version": 1, "markups": [self.full_row()]}, fake)[0], 2)
+
+    def test_password_protected_source_is_refused(self):
+        locked = self.pdf.with_name("locked.pdf")
+        with fitz.open(self.pdf) as doc:
+            doc.save(locked, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="synthetic", owner_pw="synthetic-owner")
+        self.row["source_sha256"] = hashlib.sha256(locked.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(ValueError, "encrypted"):
+            verify_pdf_source(self.register, locked, "A")
+        code, text = self.run_cli({"schema_version": 1, "markups": [self.full_row()]}, locked)
+        self.assertEqual(code, 2)
+        self.assertIn("encrypted", text)
+
+    def test_key_given_twice_is_refused(self):
+        """JSON keeps the last of two equal keys, so a file could carry a second, unseen revision."""
+        text = json.dumps({"schema_version": 1, "markups": [self.full_row(source_revision="B")]})
+        self.assertEqual(self.run_cli(text)[0], 1)
+        code, out = self.run_cli(text.replace('"source_revision": "B"', '"source_revision": "B", "source_revision": "A"'))
+        self.assertEqual(code, 2)
+        self.assertIn("given twice", out)
 
     def test_missing_page_label_is_reported_as_a_fallback(self):
         doc = fitz.open()

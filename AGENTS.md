@@ -30,7 +30,7 @@ python tools/qa_state_transitions.py AI_PROPOSED APPROVED --actor automation
 python tools/validate_municipal_checks.py examples/municipal_checks_synthetic.json
 ```
 
-The final two commands intentionally refuse success (nonzero exit code) for the forbidden approval and the unresolved fictional jurisdiction checks. The commands do not make a real estimate ready. PyMuPDF is currently needed for `tools/build_synthetic_sheet.py`; the municipal tests are standard library only.
+The final two commands intentionally refuse success (nonzero exit code) for the forbidden approval and the unresolved fictional jurisdiction checks. The commands do not make a real estimate ready. PyMuPDF is needed by every tool and test that opens a PDF; the municipal tests are standard library only.
 
 ## Civil takeoff safety contracts (fail closed)
 

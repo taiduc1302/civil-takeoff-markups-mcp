@@ -45,7 +45,7 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `examples/` | A register with two measured runs; synthetic drawings and derived geometry (17 candidates); the marked PDF with 21 markups, which are the same 17 plus 4 text labels; fictional municipal-check register |
 | `tests/test_municipal_checks.py` | Dependency-free municipal-review tests |
 | `tests/test_place_markups.py` | Offline regression tests for the 17 current candidate markups, geometry, and payload shapes |
-| `tests/test_marked_example.py` | Compares the saved marked PDF with the current candidates: same subjects, same coordinates |
+| `tests/test_marked_example.py` | Compares the saved marked PDF with the current candidates: same subjects, same coordinates. Rebuilding the sheet leaves a current one unchanged |
 | `tests/test_qa_transitions.py` / `tests/test_register.py` | Tests of existing lifecycle and legacy traceability-string validators |
 | `tests/test_markup_register.py` | Attempts to get a wrong or invented quantity through the register |
 | `tools/validate_candidates.py` | Fail-closed structural validation before creating a proposed MCP payload |
@@ -61,14 +61,14 @@ All of these run offline. None of them claims that it selected the correct drawi
 
 ```bash
 pip install pymupdf
-python tools/build_synthetic_sheet.py     # writes examples/synthetic_sheet.pdf + derived_markups.json
+python tools/build_synthetic_sheet.py     # writes examples/derived_markups.json, and synthetic_sheet.pdf if it is not current
 python tools/place_markups.py             # validates current candidates; prints 17 add_markup payloads
 python tools/qa_state_transitions.py AI_PROPOSED APPROVED --actor automation   # exits 1, as it should
 ```
 
 **Fixture distinction:** the current generator builds **17 candidates** (4 runs, 4 areas, 8 static point shapes and 1 QA-only path). The older marked PDF holds **21 markups**: the same 17, at the same coordinates, and 4 text labels that the generator does not make. A synthetic candidate is not a verified live native measurement.
 
-Then open `examples/synthetic_sheet.pdf` in a markup tool with an MCP connector, set the page scale to 1 mm = 0.5 m, and have your agent send the payloads. Read the markups back: the tool computes the lengths and areas, not the model.
+Then open a copy of `examples/synthetic_sheet.pdf` in a markup tool with an MCP connector, set the page scale to 1 mm = 0.5 m, and have your agent send the payloads. Read the markups back: the tool computes the lengths and areas, not the model.
 
 On the reference run the tool returned 73.40, 66.00, 14.00 and 75.00 m. The sheet's own schedule prints 75.0 m for the first run — deliberately. That run is the point of the whole exercise: the agent does not pick a winner, it writes `CHECK` and shows both numbers.
 
@@ -113,7 +113,7 @@ No proprietary drawings, tool libraries or company data are included here, and n
 ## Limitations
 
 - **It does not see the drawing.** Geometry comes from the PDF's vector content. Scanned sheets have none, and the method falls back to a person drawing the measurement.
-- **It will assert a negative from the folder it happened to search.** An agent once reported "no marking standard in the package" after reading 25 PDFs in one tree; the standard was among 253 in another. A negative is only as good as the tree searched, and the register records which trees were searched so the claim can be checked rather than believed.
+- **It will assert a negative from the folder it happened to search.** An agent once reported "no marking standard in the package" after reading 25 PDFs in one tree; the standard was among 253 in another. A negative is only as good as the tree searched, so the claim has to name the folders it rests on; then it can be checked rather than believed. The register has no field for that.
 - **It reads clauses wider than they are written.** The same agent read a clause about temporary raised markers as the permanent painted pattern. The check that caught it was a second session opening the clause itself before accepting the citation. Citations carry page and clause, and someone other than the author of the claim reads them.
 - **Withdrawals are logged, not deleted.** A blank cell with a reason beats a filled one with a guess.
 - **Counts** cannot be created as live count measurements through the connector in the environment this was built in.

@@ -12,13 +12,14 @@ import math
 import re
 import sys
 from collections import defaultdict
-from pathlib import Path
 
-from validate_evidence_register import validate
+from validate_evidence_register import load_json, validate
 
 HASH = re.compile(r"[a-fA-F0-9]{64}\Z")
 TYPES = {"Length": "m", "Area": "m2", "Volume": "m3", "Count": "ea"}
 ELIGIBLE_FOR_PREVIEW = {"QA_CHECKED", "ESTIMATOR_REVIEWED", "APPROVED"}
+# Words in a subject that keep a markup out of every total, as letters() writes them.
+NOT_SUMMED = {"DONOTSUM": "DO NOT SUM", "NOTCOUNTED": "NOT COUNTED", "SUPERSEDED": "SUPERSEDED"}
 
 
 def good_hash(value):
@@ -37,6 +38,11 @@ def good_id(value):
 def letters(value):
     """Upper-case letters and digits only, so spacing or punctuation cannot hide a label."""
     return re.sub(r"[\W_]+", "", value).upper() if isinstance(value, str) else ""
+
+
+def not_summed(subject):
+    """The label that takes a markup with this subject out of the totals, or None."""
+    return next((shown for plain, shown in NOT_SUMMED.items() if plain in letters(subject)), None)
 
 
 def good_quantity(value):
@@ -96,16 +102,18 @@ def preview_quantities(register, source_control):
         if not isinstance(row, dict):
             continue  # already reported as a structural error
         label = f"row {idx} ({row.get('markup_id', 'no-id')})"
-        subject = letters(row.get("subject"))
-        if row.get("do_not_sum") is True or "DONOTSUM" in subject:
-            excluded.append(f"{label}: QA-only DO NOT SUM excluded")
+        out = not_summed(row.get("subject"))
+        if row.get("do_not_sum") is True or out:
+            excluded.append(f"{label}: {out or 'do_not_sum'} excluded")
             continue
         prefix = f"markups[{idx}]: "
         problems = [gap[len(prefix):] for gap in gaps if gap.startswith(prefix)]
         if not isinstance(row.get("do_not_sum"), bool):
             problems.append("do_not_sum must be explicit boolean")
-        elif "QACHECK" in subject:
+        elif "QACHECK" in letters(row.get("subject")):
             problems.append("subject says QA CHECK but do_not_sum is false")
+        if not isinstance(row.get("subject", ""), str):
+            problems.append("subject must be text; a label inside anything else would go unread")
         # One native markup is one contribution, whatever plan row or page it is
         # listed under: the same line under two plan ids is still one length.
         markup_id = row.get("markup_id")
@@ -166,8 +174,7 @@ def main(argv=None):
         print("Usage: python tools/reconcile_quantity_preview.py register.json current_source.json")
         return 2
     try:
-        report = preview_quantities(json.loads(Path(argv[0]).read_text(encoding="utf-8")),
-                                    json.loads(Path(argv[1]).read_text(encoding="utf-8")))
+        report = preview_quantities(load_json(argv[0]), load_json(argv[1]))
         print(json.dumps(report, indent=2))
         return 1 if report["result"] == "BLOCKED" else 0
     except (OSError, ValueError, TypeError) as exc:

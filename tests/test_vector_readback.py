@@ -1,5 +1,8 @@
 """Independent saved-PDF vector readback; synthetic data only."""
+import contextlib
 import hashlib
+import io
+import json
 import re
 import sys
 import tempfile
@@ -10,7 +13,7 @@ import fitz
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from vector_readback import inspect_pdf  # noqa: E402
+from vector_readback import inspect_pdf, main  # noqa: E402
 
 
 class VectorReadbackTests(unittest.TestCase):
@@ -72,6 +75,39 @@ class VectorReadbackTests(unittest.TestCase):
                     self.assertEqual(value[key.lower()], stored)
             self.assertEqual(value["page_box_coordinate_system"], "pdf-user-space-y-up")
             self.assertEqual(value["visible_rect"], [0.0, 0.0, 700.0, 460.0])
+
+    def test_markups_saved_in_the_file_are_left_out(self):
+        """The marked example is the same sheet with 21 markups and the captions they carry."""
+        sheet, marked = (inspect_pdf(ROOT / "examples" / name)
+                         for name in ("synthetic_sheet.pdf", "synthetic_sheet_marked.pdf"))
+        self.assertEqual((sheet["annotations_left_out"], marked["annotations_left_out"]), (0, 21))
+        self.assertGreater(len(sheet["vectors"]), 500)
+        for key in ("vectors", "text_blocks"):
+            self.assertEqual(marked[key], sheet[key])
+
+    def test_password_protected_pdf_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "locked.pdf"
+            doc = fitz.open()
+            doc.new_page()
+            doc.save(path, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="synthetic", owner_pw="synthetic-owner")
+            doc.close()
+            with self.assertRaisesRegex(ValueError, "password"):
+                inspect_pdf(path)
+
+    def test_command_prints_any_text_through_a_windows_pipe(self):
+        """A pipe or a file gets the system code page there; a letter outside it used to end the output."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "letters.pdf"
+            doc = fitz.open()
+            doc.new_page().insert_text((50, 50), "\u56fe 1", fontname="china-s")  # "drawing 1"
+            doc.save(path)
+            doc.close()
+            pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+            with contextlib.redirect_stdout(pipe):
+                self.assertEqual(main([str(path)]), 0)
+            pipe.seek(0)
+            self.assertEqual(json.loads(pipe.read())["text_blocks"][0]["text"], "\u56fe 1")
 
     def test_image_renamed_to_pdf_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:

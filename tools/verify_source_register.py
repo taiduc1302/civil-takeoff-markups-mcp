@@ -90,8 +90,8 @@ def main(argv=None):
         print("Usage: python tools/verify_source_register.py register.json source.pdf CURRENT_REVISION")
         return 2
     try:
-        from validate_evidence_register import validate
-        register = json.loads(Path(argv[0]).read_text(encoding="utf-8"))
+        from validate_evidence_register import load_json, validate
+        register = load_json(argv[0])
         invalid, pending = validate(register)
         if invalid:
             print(json.dumps({"invalid": invalid, "pending": pending}, indent=2))
