@@ -78,8 +78,8 @@ class StandIn(Transport):
 
     fail: {method: [what happens at the next calls]}, for tests. An exception is raised instead of the call. For
     add_markups also "timeout after" (done, but no answer), "timeout late" (done after the next look), "timeout
-    later" (done at the moment of the next write), "partial" (half of it, then an error) and "answer" (done, but the answer is useless);
-    for save "lie" (says yes, saves nothing). None is a normal call. distort: a function that may change a markup
+    later" (done at the moment of the next write), "partial" (half of it, then an error) and "answer" (done, but the
+    answer is useless); for save "lie" (says yes, saves nothing). None is a normal call. distort: a function that may change a markup
     before it is written.
     """
 

@@ -102,10 +102,10 @@ For somebody with Windows, a Revu version with the connector and half an hour. U
 1. Write down the exact version of Revu (Help, About), of the connector or client, and of Windows, and the date.
 2. Save the list of tools that the client shows. It decides the tier `CURRENT_SURFACE_EXPOSED`.
 3. Copy `examples/synthetic_sheet.pdf`, open the copy, set the page scale to 1:500, save, close every other document.
-4. Make a register with one length, one area and one `QA CHECK - DO NOT SUM` line on the plan view, and a plan with `payload`.
+4. Make a register with one length, one area and one `QA CHECK - DO NOT SUM` line on the plan view, and a plan with `payload`. Let a person run `approve` for it.
 5. Send the payload once. Keep the answer as it came, also if it is an error.
 6. Send **nothing** again. List the markups and look for the operation ids. Is each there exactly once?
-7. Save. Run `readback` on the saved file. Every operation has to be `RECONCILED`.
+7. Save. Run `readback` on the saved file, with the version, `--created-by MCP` and the approval. Every operation has to be `RECONCILED`.
 8. Change one line in Revu by hand, save, run `readback` again. That operation has to be `OPEN`.
 9. Provoke what can be provoked safely: another document in front, the copy opened read-only, a page without a scale, the program closed before saving. Write down the exact text of each error.
 10. Create a count by hand and save. Keep the file: it is the example that `saved_markups.py` lacks.
@@ -125,6 +125,7 @@ Not tested, and not claimed:
 Limits:
 
 - A write that takes effect after the bridge has looked is found by the next run before anything is sent. If it takes effect in the short time between that look and the next call, there are two markups. The run then reports `DUPLICATE`.
+- An agent that sends the payload over its own connection has no journal. If it sends twice, there are two markups; the readback finds them and leaves the operation open.
 - The journal and the plan are text files. They stop a mistake, not somebody who edits them. The same goes for the signature of the stand-in.
 - Reconciled means that the saved file holds the planned geometry at the tested scale. It says nothing about whether the line lies on the right feature. That is the location check of the register.
 - After a write, a foreign markup that somebody adds to the copy ends the approval. A foreign markup that somebody only edits is not noticed.
