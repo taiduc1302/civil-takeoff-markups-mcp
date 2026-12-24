@@ -29,26 +29,31 @@ So the comment field is the tool's. Structured traceability goes in the register
 
 ## Register: the authoritative record
 
-One row per markup, in a workbook, CSV or JSON kept alongside the drawing. Keyed on the markup's own ID plus page, so a subject rename can never orphan it.
+One row per markup, in a JSON file kept alongside the drawing. Keyed on the source file, the page and the markup's own ID, so a subject rename can never orphan it.
 
-| Column | Purpose |
+| Field | Purpose |
 |---|---|
-| `Markup_ID` | The annotation's own ID, returned when it is created |
-| `Page` | Page index |
-| `PLAN_ID` | Ties the markup back to the takeoff plan row it fulfils |
-| `SHEET` | The page **label** |
-| `SOURCE` | Which drawing file and revision this was measured from |
-| `BIDITEM` | The bid item this quantity feeds |
-| `STA` | Station range or a plain-language location |
-| `STATUS` | QA lifecycle state — see `qa-lifecycle.md` |
-| `SCALE_VERIFIED` | Whether and how scale was confirmed before creating this |
-| `CREATED_BY` | `MCP` or `GUI` — record honestly |
-| `NOTE` | Free text: why a value looks unusual, what was ambiguous |
+| `markup_id` | The annotation's own ID, returned when it is created |
+| `page_index`, `page_label` | Page counted from zero, and the **label** that people call the sheet by |
+| `plan_id` | Ties the markup back to the takeoff plan row it fulfils |
+| `source_sha256`, `source_revision` | Which drawing file and revision this was measured from |
+| `bid_item_id` | The bid item this quantity feeds |
+| `station` | Station range or a plain-language location |
+| `events` | QA lifecycle state and how it got there, see `qa-lifecycle.md` |
+| `scale` | Which scale was used, and how it was tested at this spot |
+| `created_by` | `MCP` or `GUI` — record honestly |
+| `note` | Free text: why a value looks unusual, what was ambiguous |
 
-`tools/validate_register.py` checks a row string against this contract:
+[markup-register-v2.md](markup-register-v2.md) has all fields, what each status needs, and what the register cannot show. `tools/markup_register.py` checks it:
 
 ```bash
-python tools/validate_register.py "PLAN_ID=S-M1;SHEET=C-101;SOURCE=SYN-U-0002 rev A;BIDITEM=33.01;STA=0+005.00-0+078.40;STATUS=MEASURED;SCALE_VERIFIED=Y (page-level);CREATED_BY=MCP;NOTE=reconciled against printed schedule"
+python tools/markup_register.py check examples/markup_register_synthetic.json
+```
+
+Before the register existed, some of this was written into comments as one string. `tools/validate_register.py` still reads such a string, but only on request. Even a complete one is not evidence:
+
+```bash
+python tools/validate_register.py --legacy-comment "PLAN_ID=S-M1;SHEET=C-101;SOURCE=SYN-U-0002 rev A;BIDITEM=33.01;STA=0+005.00-0+078.40;STATUS=MEASURED;SCALE_VERIFIED=Y (page-level);CREATED_BY=MCP;NOTE=reconciled against printed schedule"
 ```
 
 ## The DO NOT SUM rule

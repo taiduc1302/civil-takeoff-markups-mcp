@@ -1,5 +1,7 @@
 # External markup evidence register (schema version 1)
 
+**Superseded by [version 2](markup-register-v2.md)** for new registers. Version 1 keeps no history and takes the readback on trust; its files stay readable.
+
 **Status:** initial offline safety contract. This is a structured evidence-presence validator, **not** an authentication service, proof of drawing correctness, proof of successful native measurement, or commercial approval.
 
 The register lives **outside Bluebeam's mutable measurement Comment field**. This deliberately coexists with legacy `tools/validate_register.py`, which only checks a semicolon-separated string and must not be treated as a source of approval.
@@ -30,15 +32,15 @@ The register lives **outside Bluebeam's mutable measurement Comment field**. Thi
 `python tools/validate_evidence_register.py path/to/synthetic-register.json`
 
 - Exit **2**: structurally invalid record.
-- Exit **1**: recorded evidence is incomplete and human review/field evidence is needed.
+- Exit **1**: recorded evidence is incomplete, or a row says that a person decided, which version 1 cannot support.
 - Exit **0**: record has the required *fields*, not that the quantity is true, reviewer authenticated, or the bid approved.
 - The documented page index is **zero-based** here. The vendor MCP creation tool may require a **one-based** page number, so an adapter must explicitly convert and verify it.
 
 ## State-specific fields
 
 - `AI_PROPOSED`: no quantity needs to be invented.
-- `MEASURED`: record `native_readback` and finite `computed_quantity` from the host; this initial validator checks field presence only.
-- `QA_CHECKED`: additionally for scale-dependent measurements require `scale_resolved=true`, `scale_verified=true`, nonempty `scale_basis`, `visual_location_checked=true`, and nonempty `independent_evidence`.
+- `MEASURED`: record `native_readback` and finite `computed_quantity` from the host; this initial validator checks field presence only. Since 2026-12-23 a length, area or volume also needs `scale_resolved=true`, `scale_verified=true` and a nonempty `scale_basis`. A `Count` in `ea` needs no scale, and nothing else may use `ea`.
+- `QA_CHECKED`: additionally require `visual_location_checked=true` and nonempty `independent_evidence`.
 - `ESTIMATOR_REVIEWED` and `APPROVED`: additionally log `human_review` with `reviewer`, `reviewed_on` and `decision_ref`. `APPROVED` requires `decision=APPROVE`. **Names and flags are not authenticated**: no agent may self-authorize these statuses. True signed/access-controlled decisions remain a separate integration gate.
 - `do_not_sum=true` with a QA or later state remains an unresolved quantity-eligibility problem. QA-only markup geometry must never contribute to rollups.
 

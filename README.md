@@ -30,6 +30,7 @@ The file supplies the geometry. A person decides what to measure. The model does
 |---|---|
 | `docs/method.md` | The pipeline, step by step |
 | `docs/traceability-contract.md` | How every markup is named, and why the record lives outside the PDF |
+| `docs/markup-register-v2.md` | The register: its fields, what each status needs, and what it cannot show |
 | `docs/qa-lifecycle.md` | The status ladder. What an agent may set, and what only a person may set |
 | `docs/failure-modes.md` | Ways this fooled me, and the checks that survived |
 | `docs/field-lessons.md` | Rules from several months of agent-assisted takeoffs, with project data removed |
@@ -37,14 +38,16 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `docs/mcp-notes.md` | Practical notes on the connector: payload shape, measurement intents, what it can't do |
 | `tools/build_synthetic_sheet.py` | Generates the synthetic plan-and-profile sheet and derives the markup geometry from it |
 | `tools/place_markups.py` | Turns that geometry into ready `add_markup` payloads |
-| `tools/validate_register.py` | Checks a register row against the traceability contract |
+| `tools/markup_register.py` | Checks the register and records each step in it. No measured length, area or volume without a tested scale |
+| `tools/validate_register.py` | Reads old comment strings, on request only. They are not evidence |
 | `tools/qa_state_transitions.py` | Checks a proposed status change against the lifecycle |
 | `tools/validate_municipal_checks.py` | Checks the municipal evidence register and flags unanswered questions |
-| `examples/` | Synthetic drawings and derived geometry (17 candidates); the marked PDF with 21 markups, which are the same 17 plus 4 text labels; fictional municipal-check register |
+| `examples/` | A register with two measured runs; synthetic drawings and derived geometry (17 candidates); the marked PDF with 21 markups, which are the same 17 plus 4 text labels; fictional municipal-check register |
 | `tests/test_municipal_checks.py` | Dependency-free municipal-review tests |
 | `tests/test_place_markups.py` | Offline regression tests for the 17 current candidate markups, geometry, and payload shapes |
 | `tests/test_marked_example.py` | Compares the saved marked PDF with the current candidates: same subjects, same coordinates |
 | `tests/test_qa_transitions.py` / `tests/test_register.py` | Tests of existing lifecycle and legacy traceability-string validators |
+| `tests/test_markup_register.py` | Attempts to get a wrong or invented quantity through the register |
 | `tools/validate_candidates.py` | Fail-closed structural validation before creating a proposed MCP payload |
 | `tools/vector_readback.py` | Reads vector geometry and text back from a saved PDF ([notes](docs/vector-readback.md)) |
 | `tools/verify_source_register.py` | Checks that the PDF named in a register is still the same file, revision and page ([evidence](docs/testing/SOURCE_REGISTER_OFFLINE_2026-11-17.md)) |
@@ -81,9 +84,15 @@ python tools/validate_municipal_checks.py examples/municipal_checks_synthetic.js
 python -m unittest discover -s tests -v
 ```
 
-## External evidence-register validation (under development)
+## The register
 
-A versioned external markup register can now be checked offline with [the evidence-register v1 contract](docs/evidence-register-v1.md) and `python tools/validate_evidence_register.py <register.json>`. This checks evidence presence and completeness; it **cannot** authenticate a reviewer or prove that quantities came from a live Revu session. The legacy semicolon-string helper remains separate.
+The PDF tool may overwrite a markup's comment, so the record lives in a file next to the drawing. The example describes two runs of the synthetic sheet:
+
+```bash
+python tools/markup_register.py check examples/markup_register_synthetic.json --pdf examples/synthetic_sheet.pdf --revision A
+```
+
+It refuses a quantity without a tested scale and shows when the evidence behind a status has changed. It **cannot** authenticate a reviewer or prove that a quantity came from a live Revu session. See [docs/markup-register-v2.md](docs/markup-register-v2.md). Files in the older [version 1](docs/evidence-register-v1.md) can still be read with `tools/validate_evidence_register.py`.
 
 ## The three rules
 
@@ -91,7 +100,7 @@ A versioned external markup register can now be checked offline with [the eviden
 
 **2. Some geometry is not quantity.** Markups that exist only to check other markups carry `QA CHECK - DO NOT SUM` in the subject, and the roll-up excludes them by rule, not by memory.
 
-**3. Approval is not a machine state.** An agent may set `AI_PROPOSED`, `MEASURED`, `QA_CHECKED`. It may never set `ESTIMATOR_REVIEWED` or `APPROVED`. `tools/qa_state_transitions.py` enforces this so a prompt can't talk its way past it.
+**3. Approval is not a machine state.** An agent may set `AI_PROPOSED`, `MEASURED`, `QA_CHECKED`. It may never set `ESTIMATOR_REVIEWED` or `APPROVED`. `tools/qa_state_transitions.py` refuses the step, and whatever a register file says, `tools/markup_register.py` reports such a status as a decision to confirm with the person named, never as an approved quantity.
 
 ## What this is not
 
