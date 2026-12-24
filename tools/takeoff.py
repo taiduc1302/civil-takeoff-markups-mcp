@@ -27,6 +27,7 @@ import argparse
 import copy
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
@@ -56,6 +57,7 @@ WORDS = {None: "NOT PROPOSED", "AI_PROPOSED": "PROPOSED", "MEASURED": "MEASURED"
 BY_EYE = 5  # points; how far a line drawn by hand may pass beside the points of the plan, 0.9 m on the ground at 1:500
 AROUND = 60  # points of the sheet shown around a line in a picture
 ADOPTED = "drawn by a person in the PDF tool, taken over from the saved file"
+file_key = os.path.normcase  # on Windows Marked.pdf and marked.pdf are one file
 NOTE, CONFIRM = "note: ", "confirm: "  # neither blocks a total: a remark, and a decision that the file ascribes to a person
 
 
@@ -565,13 +567,13 @@ def open_readings(job):
         file = data["file"]
         for name in data["agrees"]:
             against.pop(name, None)
-            last[name] = file
+            last[name] = file_key(file)
         for item in data["open"]:
             against[plan_name(item)] = item
-        extra[file] = data["not_planned"]
+        extra[file_key(file)] = [(file, item) for item in data["not_planned"]]
         for name, seen_in in last.items():
             row = rows.get(name)
-            if seen_in == file and row and status_of(row) in WITH_QUANTITY and row["markup_id"] not in data["ids"]:
+            if seen_in == file_key(file) and row and status_of(row) in WITH_QUANTITY and row["markup_id"] not in data["ids"]:
                 against[name] = {"why": differs(row, f"it is gone from {file}"), "quantity": None, "events": len(row["events"])}
     against = {name: (item["why"], item["quantity"]) for name, item in against.items() if name in rows
                and not any(event["to"] == "REJECTED-REWORK" for event in rows[name]["events"][item["events"]:])}
@@ -588,7 +590,7 @@ def open_readings(job):
         if digest and status_of(row) in WITH_QUANTITY and digest not in known:
             notes.append((row["plan_id"], "the readback file that its number comes from is gone from the folder"))
     mine = {(row["markup_id"], without_operation(row["subject"])) for row in rows.values() if status_of(row) in WITH_QUANTITY}
-    return against, [(file, item["subject"]) for file, items in extra.items() for item in items
+    return against, [(file, item["subject"]) for items in extra.values() for file, item in items
                      if (item["native_id"], without_operation(item["subject"])) not in mine], notes
 
 

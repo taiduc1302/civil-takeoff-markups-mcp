@@ -473,6 +473,17 @@ class NotQuietlyTests(JobCase):
         self.read(("DUCT | S-2 | synthetic", OTHER, "50.00 m"), name=first, first=2)
         self.assertIn(f"it is gone from {first}", self.run_it("exceptions", code=1))
 
+    def test_file_name_in_other_capitals_is_the_same_file_where_the_system_says_so(self):
+        one, two = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m")
+        self.second_round(one)
+        self.read(one, two, name="marked.pdf")
+        self.read(two, name="Marked.pdf", first=2)
+        for rule, words in ((str.lower, "it is gone from Marked.pdf"), (str, "note: it is not in the file that was read last")):
+            with self.subTest(rule=rule), mock.patch.object(takeoff, "file_key", rule):
+                self.assertIn("S-1: ", text := self.run_it("exceptions", code=1))
+                self.assertIn(words, text)
+        self.assertEqual(takeoff.file_key("Marked.pdf") == "marked.pdf", sys.platform == "win32")
+
     def test_readback_that_was_deleted_is_missed(self):
         self.measured()
         self.run_it("look", "--plan-id", "S-1", "--by", "agent")
