@@ -28,7 +28,7 @@ import hashlib
 import math
 import re
 import unicodedata
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evidence_gaps, fingerprint, moment, part,
@@ -238,7 +238,9 @@ def judge(rows, source):
 
 def left_behind(register, before, dropped):
     """(open points, notes, dropped rows): plan rows that counted on an earlier revision and do not count here."""
-    here = {alike(row["plan_id"]) for row in register["markups"] if not row["do_not_sum"]}
+    def names(rows):
+        return Counter(alike(row["plan_id"]) for row in rows if not row["do_not_sum"])
+    here, times = names(register["markups"]), Counter()
     gaps, notes, missing = [], [], {}
     for revision, older in before:
         if older is None:
@@ -246,14 +248,19 @@ def left_behind(register, before, dropped):
             continue
         if not older:
             notes.append(f"revision {revision} never had a register; whether something was measured on it is not known here")
+        there = names(older.get("markups", ()))
         for row in older.get("markups", ()):
-            if not row["do_not_sum"] and alike(row["plan_id"]) not in here:
-                missing[alike(row["plan_id"])] = {"plan_id": row["plan_id"], "last_on_revision": revision}
+            name = alike(row["plan_id"])
+            if not row["do_not_sum"] and there[name] > here[name]:
+                missing[name], times[name] = {"plan_id": row["plan_id"], "last_on_revision": revision}, there[name]
     said = {alike(name) for name in dropped}
     if said - set(missing):
         raise ValueError(f"nothing of that name is missing: {', '.join(sorted(said - set(missing)))}")
     gaps += [f"{item['plan_id']} was in the register of revision {item['last_on_revision']} and does not count in this one; "
-             "measure it again, or name it as dropped" for name, item in missing.items() if name not in said]
+             "measure it again, or name it as dropped" if not here[name] else
+             f"{item['plan_id']} was there {times[name]} times in the register of revision {item['last_on_revision']} and counts "
+             f"{here[name]} time in this one; measure the others under names of their own, then name it as dropped"
+             for name, item in missing.items() if name not in said]
     return gaps, notes, [missing[name] for name in sorted(said)]
 
 

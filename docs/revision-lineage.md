@@ -51,7 +51,7 @@ Every line has the reason and both sides: quantity, geometry and scale before an
 
 - the row belongs to the last revision of the lineage, and its page has that label there;
 - it is at least `QA_CHECKED` and has a bid item; one bid item has one unit and one spelling;
-- every plan row that counted on an earlier revision counts here too; a `REFERENCE` or QA row of that name is not enough. If it is no longer on the drawing, name it with `--dropped`; the export lists it;
+- every plan row that counted on an earlier revision counts here too; a `REFERENCE` or QA row of that name is not enough. If it is no longer on the drawing, name it with `--dropped`; the export lists it. If an earlier register has one name for two rows, one row of that name is not enough either: give the others names of their own, and then say with `--dropped` that none is forgotten;
 - its readback does not come from a file of an earlier revision, as the registers of the lineage know them;
 - no markup id, plan id or proposal is there twice, also not in other capitals;
 - two markups of one bid item do not lie on each other over more than 1 percent of the smaller one, and share no counted spot. Lines closer than 1 pt count as one line. A common stretch under 5 pt is taken for a crossing or a joint, and for lines that cross at a flat angle, down to 10 degrees, as much more as the angle explains. Between two bid items it is a note, because a pipe and its trench may share a line.

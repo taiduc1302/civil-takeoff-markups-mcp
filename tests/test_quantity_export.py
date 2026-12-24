@@ -148,6 +148,18 @@ class TotalTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nothing of that name is missing: s-m1"):
             result([("A", register(*PIPES))], ["S-M1", "S-M2"])
 
+    def test_a_name_that_was_there_twice_is_not_satisfied_by_one_row(self):
+        now, source = row("S-M1", "Length", line(100, 200, 50), 50, revision="B"), current(lineage("A", "B"))
+        second = row("s-m1", "Length", line(100, 300, 62), 62, markup_id="ID-second")
+        before = [("A", register(PIPES[0], second))]
+        report = total_quantities(register(now), source, before)
+        self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
+        self.assertIn("s-m1 was there 2 times in the register of revision A and counts 1 time in this one", report["open"][0])
+        renamed = row("S-M1b", "Length", line(100, 300, 62), 62, revision="B")
+        report = total_quantities(register(now, renamed), source, before, ["S-M1"])
+        self.assertEqual((report["result"], report["totals"][0]["quantity"]), ("TOTALS", 112))
+        self.assertEqual(report["dropped"], [{"plan_id": "s-m1", "last_on_revision": "A"}])
+
     def test_a_row_that_is_only_kept_for_reference_has_not_been_measured_again(self):
         source, before = current(lineage("A", "B")), [("A", register(*PIPES))]
         counts = row("S-M1", "Length", line(100, 200, 50), 50, revision="B")
