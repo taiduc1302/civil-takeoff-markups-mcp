@@ -59,6 +59,9 @@ TOLERANCE = 0.01  # of the quantity: catches a print at 97 percent, allows for p
 RUN_TOLERANCE = 1  # metre: the most that a run may differ, however long it is (docs/method.md)
 SAME_POINT = 0.05  # points; saved files round coordinates
 ONE_SPOT = 1  # point, 0.35 mm on paper: closer than that, two symbols or two lines cannot be told apart
+# Picking the two ends of a known length by hand is about half a point off in all. On less than 50 points
+# that alone is more than the tolerance, so a shorter length tests nothing. A 25 m bar at 1:1000 has 71 points.
+SHORTEST_KNOWN = 0.5 / TOLERANCE
 
 
 def plain(value):
@@ -97,6 +100,11 @@ def points(geometry):
         isinstance(p, list) and len(p) == 2 and all(
             isinstance(c, (int, float)) and not isinstance(c, bool) and abs(c) < 1e7 for c in p) for p in found)
     return found if ok else []
+
+
+def same_path(a, b, within):
+    """The same points, whichever end the path was drawn from."""
+    return len(a) == len(b) and any(all(math.dist(p, q) <= within for p, q in zip(a, order)) for order in (b, b[::-1]))
 
 
 def differs(a, b, kind):
@@ -153,17 +161,23 @@ def drawn_quantity(row):
 
 
 def scale_problems(row):
-    """SCALE_RESOLVED says which ratio is in use. SCALE_VERIFIED says that this very ratio was tested here."""
+    """SCALE_RESOLVED says which ratio is in use. SCALE_VERIFIED says that a known length comes out right with it here."""
     scale = part(row, "scale")
     resolved, verified, box = part(scale, "resolved"), part(scale, "verified"), scale.get("box")
     problems = []
     if not good_quantity(resolved.get("ratio")) or not good_text(resolved.get("read_from")):
         problems.append("SCALE_RESOLVED missing: the ratio and where it was read")
-    known, ends = verified.get("known_m"), points(verified)
+    known, ends, pts = verified.get("known_m"), points(verified), points(part(row, "geometry"))
     if not good_text(verified.get("basis")) or not good_quantity(known) or len(ends) != 2:
         problems.append("SCALE_VERIFIED missing: a known length, its two ends on the page, and the basis")
     elif letters(verified["basis"]) == letters(resolved.get("read_from")):
         problems.append("SCALE_VERIFIED missing: the ratio was compared with the place it was read from")
+    elif row["measurement_type"] == "Length" and pts and same_path(ends, [pts[0], pts[-1]], ONE_SPOT):
+        problems.append("SCALE_VERIFIED missing: the known length is the markup itself; "
+                        "use another printed dimension or the scale bar")
+    elif math.dist(*ends) < SHORTEST_KNOWN:
+        problems.append(f"SCALE_VERIFIED missing: the known length is {math.dist(*ends):.1f} points on paper; "
+                        f"under {SHORTEST_KNOWN:.0f} the picking alone can exceed the tolerance")
     elif not problems:
         measured = math.dist(*ends) * metres_per_point(row)
         if not abs(measured - known) <= TOLERANCE * known:
@@ -173,8 +187,30 @@ def scale_problems(row):
         problems.append("the viewport and the box in which the scale was tested are missing")
     else:
         problems += [f"{name} lies outside the box in which the scale was tested"
-                     for name, pts in (("geometry", points(part(row, "geometry"))), ("the known length", ends))
-                     if any(not corners[0][i] <= p[i] <= corners[1][i] for p in pts for i in (0, 1))]
+                     for name, spots in (("geometry", pts), ("the known length", ends))
+                     if any(not corners[0][i] <= p[i] <= corners[1][i] for p in spots for i in (0, 1))]
+    return problems
+
+
+def two_ratios(rows):
+    """{index: problem} for every row whose viewport, known by its name or its box, has another ratio in another row.
+
+    Only rows that give a quantity: one that was sent back or is not summed may keep the ratio that was wrong.
+    """
+    viewports, problems = {}, {}
+    for index, row in enumerate(rows):
+        scale = part(row, "scale")
+        ratio, box = part(scale, "resolved").get("ratio"), scale.get("box")
+        if status_of(row) in WITH_QUANTITY and row["measurement_type"] != "Count" and not row["do_not_sum"] \
+                and good_quantity(ratio):
+            for known_by in filter(None, (letters(scale.get("viewport")), box and fingerprint(box))):
+                viewports.setdefault((row["page_index"], known_by), []).append((ratio, index))
+    for used in viewports.values():
+        (low, one), (high, other) = min(used), max(used)
+        if high > low * (1 + TOLERANCE):  # a scale that is set by hand is never quite the printed one
+            text = (f"SCALE_VERIFIED missing: this viewport is 1:{low} in {rows[one]['markup_id']} "
+                    f"and 1:{high} in {rows[other]['markup_id']}; send the wrong one back")
+            problems.update((index, text) for _, index in used)
     return problems
 
 
@@ -195,8 +231,7 @@ def evidence_gaps(row, status):
     pts, saved = points(part(row, "geometry")), points(part(row, "native_readback"))
     if len(pts) < {"Count": 1, "Length": 2}.get(kind, 3):
         gaps.append("geometry of the markup missing")
-    elif len(saved) != len(pts) or not any(all(math.dist(p, q) <= SAME_POINT for p, q in zip(pts, order))
-                                           for order in (saved, saved[::-1])):
+    elif not same_path(pts, saved, SAME_POINT):
         gaps.append("geometry read back from the saved file is missing or is not the one recorded")
     if drawn_twice(kind, pts):
         gaps.append("one spot is counted twice" if kind == "Count" else "the path runs twice over the same stretch")
@@ -376,6 +411,8 @@ def validate(register):
         if belongs_to != source:
             errors.append(where + "another source PDF or revision than the rows above; a new revision starts a new register")
         gaps += [where + text for text in row_gaps(row)]
+    if not errors:
+        gaps += [f"markups[{index}]: {text}" for index, text in sorted(two_ratios(rows).items())]
     return errors, gaps
 
 
@@ -427,7 +464,7 @@ def check(register, older=None, source=None):
             if any(not box[i] - SAME_POINT <= p[i] <= box[i + 2] + SAME_POINT for p in spots for i in (0, 1)):
                 off_sheet.add(match["row"])
                 gaps.append(f"markups[{match['row']}]: the markup or the known length of its scale lies off the sheet")
-    rows, unconfirmed = [], []
+    rows, unconfirmed, clash = [], [], {} if errors else two_ratios(register["markups"])
     for index, row in enumerate([] if errors else register["markups"]):
         where, status = f"markups[{index}]: ", status_of(row)
         complete = status in WITH_QUANTITY and not any(gap.startswith(where) for gap in gaps)
@@ -435,7 +472,7 @@ def check(register, older=None, source=None):
         scale = scale_problems(row) if needs_scale else []
         rows.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "status": status,
                      "scale_resolved": not any("RESOLVED" in text for text in scale) if needs_scale else None,
-                     "scale_verified": not scale and index not in off_sheet if needs_scale else None,
+                     "scale_verified": not scale and index not in off_sheet and index not in clash if needs_scale else None,
                      "do_not_sum": row["do_not_sum"], "unit": row["unit"],
                      "location_checked_by": part(row, "location_check").get("checked_by"),
                      "measured_quantity": row["computed_quantity"] if complete and not row["do_not_sum"] else None})
@@ -511,6 +548,9 @@ def main(argv=None):
             place = ids.index(name)
             register["markups"][place] = add_event(register["markups"][place], args.to, args.by, now,
                                                    args.reason, review)
+        clash = {ids[index]: text for index, text in two_ratios(register["markups"]).items() if ids[index] in args.markup}
+        if clash:
+            raise ValueError("; ".join(f"{name}: {text}" for name, text in clash.items()))
         if review:
             # Not proof of identity, only a stop for scripts: a decision is typed at a terminal.
             if not sys.stdin.isatty() or input(f"Type {args.decision_ref} again to record {args.to}: ") != args.decision_ref:

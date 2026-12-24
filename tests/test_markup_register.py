@@ -61,6 +61,11 @@ def register(*rows):
     return {"schema_version": 2, "markups": list(rows)}
 
 
+def scale_at(ratio, known, ends):
+    return {"viewport": "plan", "box": [0, 0, 1000, 500], "resolved": {"ratio": ratio, "read_from": "title block"},
+            "verified": {"basis": "printed stations", "known_m": known, "points": ends}}
+
+
 def with_scale(**changes):
     scale = copy.deepcopy(row()["scale"])
     scale.update(changes)
@@ -133,6 +138,58 @@ class RegisterTests(unittest.TestCase):
         self.assertFalse(check(register(take(half, "AI_PROPOSED")))["rows"][0]["scale_verified"])
         by_hand = with_scale(verified=dict(half["scale"]["verified"], measured_m=95))
         self.assertIn("unknown field: scale.verified.measured_m", " ".join(validate(register(by_hand))[0]))
+
+    def test_the_markup_itself_is_no_known_length(self):
+        """With its own ends and its own 25 m as the known length, a run of 50 m was verified at 1:250."""
+        bent = [RUN[0], [240, 260], RUN[1]]
+        for run, ends in ((RUN, RUN), (RUN, RUN[::-1]), (RUN, [[100.5, 200.5], [383, 200]]), (bent, RUN)):
+            with self.subTest(run=run, ends=ends):
+                metres = sum(math.dist(p, q) for p, q in zip(run, run[1:])) * 250 * 0.0254 / 72
+                item = drawn("Length", run, metres, scale=scale_at(250, 25, ends))
+                self.refused(take(item, "AI_PROPOSED"), "MEASURED", "use another printed dimension or the scale bar")
+                self.assertFalse(check(register(take(item, "AI_PROPOSED")))["rows"][0]["scale_verified"])
+        beside = drawn("Length", RUN, 50, scale=scale_at(500, 50, [[100, 210], [383.4646, 210]]))
+        self.assertEqual(take(beside, "AI_PROPOSED", "MEASURED")["events"][-1]["to"], "MEASURED")  # its dimension line
+
+    def test_a_known_length_is_long_enough_to_test_a_scale(self):
+        """A length of 0.1 pt came out right at every ratio, because its own number was as small."""
+        for ratio, metres, enough in ((500, 0.018, False), (500, 8.7, False), (500, 8.9, True),
+                                      (1000, 25, True), (1000, 10, False)):  # 25 m is a usual scale bar: 71 pt
+            with self.subTest(ratio=ratio, metres=metres):
+                ends = [[100, 300], [100 + metres / (ratio * 0.0254 / 72), 300]]
+                item = take(drawn("Length", RUN, ratio / 10, scale=scale_at(ratio, metres, ends)), "AI_PROPOSED")
+                if enough:
+                    self.assertEqual(take(item, "MEASURED")["events"][-1]["to"], "MEASURED")
+                else:
+                    self.refused(item, "MEASURED", r"known length is \d+\.\d points on paper; under 50 the picking")
+
+    def test_one_viewport_has_one_ratio(self):
+        """The same two ends were 95 m in one row and 47.5 m in the next, and both scales were verified."""
+        def second(ratio=250, number=2, **changes):
+            name, pts = f"SYN-00{number}", [[100, 200 + 10 * number], [383.4646, 200 + 10 * number]]
+            item = drawn("Length", pts, ratio / 10,
+                         **{"markup_id": name, "scale": scale_at(ratio, ratio * 0.19, KNOWN), **changes})
+            item["native_readback"]["native_markup_id"] = name
+            return item
+        first = take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")
+        named = "this viewport is 1:250 in SYN-002 and 1:500 in SYN-001"
+        box = {**scale_at(250, 47.5, KNOWN), "viewport": "Plan view"}  # another name for the same box
+        name = {**scale_at(250, 47.5, KNOWN), "viewport": "PLAN", "box": [0, 0, 1000, 499]}  # the same name, another box
+        for changes in ({}, {"scale": box}, {"scale": name}):
+            with self.subTest(changes=changes):
+                wrong = take(dict(second(), **changes), "AI_PROPOSED", "MEASURED")
+                report = check(register(first, wrong))
+                self.assertEqual([(r["measured_quantity"], r["scale_verified"]) for r in report["rows"]], [(None, False)] * 2)
+                self.assertEqual([named in text for text in report["open"]], [True, True])
+        apart = {**scale_at(250, 25, [[100, 310], [383.4646, 310]]), "viewport": "detail 1", "box": [0, 0, 700, 320]}
+        for other in (take(second(), "AI_PROPOSED"), take(wrong, "REJECTED-REWORK", reason="wrong scale"),  # not in use
+                      take(second(do_not_sum=True, subject="SUPERSEDED by SYN-001"), "AI_PROPOSED", "MEASURED"),
+                      take(second(page_index=1, page_label="2"), "AI_PROPOSED", "MEASURED"),
+                      take(second(scale=apart), "AI_PROPOSED", "MEASURED"),
+                      take(second(ratio=501), "AI_PROPOSED", "MEASURED")):  # the same scale, set by hand
+            with self.subTest(status=other["events"][-1]["to"], page=other["page_index"], scale=other["scale"]):
+                report = check(register(first, other))
+                self.assertEqual((report["rows"][0]["measured_quantity"], report["rows"][0]["scale_verified"]), (50, True))
 
     def test_tolerance_is_one_percent_and_a_metre_for_a_run(self):
         measured = take(row(), "AI_PROPOSED", "MEASURED")
@@ -494,6 +551,19 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.run_main("check", third, "--pdf", ROOT / "examples/synthetic_sheet.pdf")[0], 2)  # which revision?
         self.assertEqual(self.run_main("check", third, "--since", second)[0], 0)
         self.assertEqual(self.run_main("check", second, "--since", third)[0], 2)
+
+    def test_a_second_ratio_for_one_viewport_is_not_recorded(self):
+        half = drawn("Length", [[100, 220], [383.4646, 220]], 25, markup_id="SYN-002", scale=scale_at(250, 47.5, KNOWN))
+        half["native_readback"]["native_markup_id"] = "SYN-002"
+        first = self.save(register(take(row(), "AI_PROPOSED", "MEASURED"), take(half, "AI_PROPOSED")))
+        out = self.folder / "2.json"
+        code, text = self.run_main("event", first, "--markup", "SYN-002", "--to", "MEASURED", "--by", "agent", "--out", out)
+        self.assertEqual((code, out.exists()), (2, False))
+        self.assertIn("this viewport is 1:250 in SYN-002 and 1:500 in SYN-001", text)
+        back = ("event", first, "--markup", "SYN-001", "--to", "REJECTED-REWORK", "--by", "agent", "--reason", "wrong scale")
+        self.assertEqual(self.run_main(*back, "--out", out)[0], 0)  # the way out: the wrong one goes back first
+        self.assertEqual(self.run_main("event", out, "--markup", "SYN-002", "--to", "MEASURED", "--by", "agent",
+                                       "--out", self.folder / "3.json")[0], 0)
 
     def test_a_decision_cannot_be_recorded_by_a_script(self):
         checked = self.save(register(take(row(), "AI_PROPOSED", "MEASURED", "QA_CHECKED")))
