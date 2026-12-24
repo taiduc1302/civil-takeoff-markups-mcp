@@ -478,6 +478,12 @@ class WriteTests(BridgeCase):
                            by_hand("Duct S-M10", moved, "50.00 m"), by_hand("DUCT | S-M2 | from S-M1 on", moved, "50.00 m"), label)
         self.assertEqual(len(self.plan(self.register(self.row()), self.host())["operations"]), 1)
 
+    def test_measurement_that_the_source_itself_has(self):
+        self.source = self.draw(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"), start=self.copy)
+        self.copy = self.fresh_copy()  # the same bytes, and the measurement is in them
+        self.refused("OLD_VERSION", self.plan, self.register(self.row()))
+        self.refused("OLD_VERSION", self.plan, self.register(self.row()), self.host())
+
     def test_renamed_copy_without_the_id_is_not_written_again(self):
         self.written(self.register(self.row()))
         with fitz.open(self.copy) as doc:
@@ -520,6 +526,42 @@ class WriteTests(BridgeCase):
         before = self.copy.read_bytes()
         self.refused("UNSAVED", write, plan, approval, host)
         self.assertEqual(self.copy.read_bytes(), before)
+
+    def write_the_corrected_row(self, first):
+        """The row is written and nobody saves. Then it is corrected and written into the same open document: refused."""
+        plan, host = self.plan(self.register(first), self.host()), self.host(fail={"save": [False]})
+        self.assertTrue(write(plan, approve(plan, "Fictional Estimator", "SYN-1"), host)["person_has_to_save"])
+        before = self.copy.read_bytes()
+        plan = self.plan(self.register(self.row(pts=[[100, 220], [383.4646, 220]])), host)
+        self.refused("UNSAVED", write, plan, approve(plan, "Fictional Estimator", "SYN-2"), host)
+        self.assertEqual((host.calls.count("add_markups"), self.copy.read_bytes()), (1, before))
+
+    def test_old_version_that_is_not_saved_yet_on_whatever_page(self):
+        for first in (self.row(), self.row(page_index=1, page_label="2")):
+            with self.subTest(page=first["page_label"]):
+                self.copy = self.dir / f"page-{first['page_label']}.pdf"
+                make_copy(self.source, self.copy, [(0, None, 500), (1, None, 500)])
+                self.write_the_corrected_row(first)
+
+    def test_annotation_without_an_id_does_not_hide_an_unsaved_markup(self):
+        line = "<< /Type /Annot /Subtype /Line /Rect [ 10 10 90 90 ] /L [ 10 10 90 90 ] /Subj (Line) >>"
+        self.put_into_copy(line, line)
+        with fitz.open(self.copy) as doc:
+            for xref, *_ in doc[0].annot_xrefs():
+                doc.xref_set_key(xref, "NM", "null")
+            data = doc.tobytes()
+        self.copy.write_bytes(data)
+        self.write_the_corrected_row(self.row())
+        self.copy = self.dir / "another.pdf"
+        self.copy.write_bytes(data)
+        plan = self.plan(self.reg, self.host())  # the two lines alone are no obstacle, also not after a lost answer
+        approval, host = approve(plan, "Fictional Estimator", "SYN-1"), self.host(fail={"add_markups": [HostTimeout()]})
+        self.assertEqual(self.states(write(plan, approval, host)), ["NOT_WRITTEN"] * 3)
+        self.assertEqual(self.states(write(plan, approval, host)), ["WRITTEN"] * 3)
+
+    def test_link_on_the_sheet_is_no_new_markup(self):
+        self.put_into_copy("<< /Type /Annot /Subtype /Link /Rect [ 10 10 90 90 ] >>")
+        self.assertEqual(self.written(self.reg)[3]["result"], "WRITTEN")
 
     def test_source_that_was_replaced_after_the_approval(self):
         plan = self.plan(self.reg, self.host())
@@ -582,7 +624,9 @@ class WriteTests(BridgeCase):
         host = self.host()
         real, host.add_markups = host.add_markups, lambda payload: [f"ID{i}" for i, _ in enumerate(real(payload))]
         plan = self.plan(self.reg, self.host())
-        self.assertEqual(self.states(write(plan, approve(plan, "F", "1"), host)), ["WRONG_ID"] * 3)
+        for _ in range(3):  # it does not settle itself by running again
+            self.assertEqual(self.states(write(plan, approve(plan, "F", "1"), host)), ["WRONG_ID"] * 3)
+        self.assertEqual(host.calls.count("add_markups"), 1)
         for name, what, person, kinds in (("lie", "lie", True, ["NOT_SAVED"]), ("person", "no", True, [])):
             with self.subTest(name=name):
                 self.copy = self.dir / f"{name}.pdf"
@@ -844,6 +888,36 @@ class ReadbackTests(BridgeCase):
         updated = record(register, receipt, "agent")[0]
         self.assertIn("no such row", record(updated, receipt, "agent")[2][0]["why"])  # not a second time
 
+    def measured(self, **options):
+        """A row that a person drew, and that was read back from saved.pdf as HAND0."""
+        register, receipt = self.hand(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"), **options)
+        return record(register, receipt, "agent", AT)[0]["markups"][0]
+
+    def test_old_markup_of_a_row_that_was_corrected_is_an_old_version(self):
+        """The id of a measured row is the one of its markup. Drawn again, the row must not vouch for the old one."""
+        sent_back = add_event(self.measured(start=self.copy), "REJECTED-REWORK", "agent", AT, reason="wrong trench")
+        moved = [[100, 220], [383.4646, 220]]
+        corrected = add_event(dict(sent_back, geometry={"points": moved}), "AI_PROPOSED", "agent", AT)
+        replaced = self.row(pts=moved, markup_id="IN-ITS-PLACE")
+        shutil.copy(self.dir / "saved.pdf", self.copy)
+        for name, rows in (("corrected", [corrected]), ("replaced", [sent_back, replaced])):
+            with self.subTest(name=name):
+                self.refused("OLD_VERSION", self.plan, self.register(*rows))
+                self.refused("OLD_VERSION", self.plan, self.register(*rows), self.host())
+                self.assertEqual(make_plan(self.register(*rows), self.source, "A", self.fresh_copy())["operations"][0]["points"], moved)
+
+    def test_proposal_that_is_measured_or_listed_already(self):
+        near = by_hand("DUCT | S-M1 | synthetic run", [[383.1, 199.8], [100.4, 200.3]], "49.87 m")  # half a point off
+        register, receipt = self.hand(near)
+        measured = record(register, receipt, "agent", AT)[0]["markups"][0]
+        again, fresh = self.row(markup_id="AGAIN"), self.fresh_copy()
+        self.refused("SAME_TWICE", make_plan, self.register(measured, again), self.source, "A", fresh)
+        self.refused("SAME_TWICE", make_plan, self.register(self.row(), again), self.source, "A", fresh, markups=["AGAIN"])
+        trace = self.row(markup_id="TRACE", subject="QA CHECK - DO NOT SUM | S-M1 | trace", do_not_sum=True)
+        piece = self.row(markup_id="PIECE", pts=[[100, 220], [383.4646, 220]])
+        plan = make_plan(self.register(measured, trace, piece), self.source, "A", fresh)
+        self.assertEqual([op["markup_id"] for op in plan["operations"]], ["TRACE", "PIECE"])
+
     def test_real_example_of_this_repository(self):
         """synthetic_sheet_marked.pdf was saved by the real program; version and connector were not written down."""
         register = json.loads((ROOT / "examples/markup_register_synthetic.json").read_text(encoding="utf-8"))
@@ -969,6 +1043,48 @@ class CommandTests(BridgeCase):
             self.assertFalse(receipt.exists() or out.exists())
         code, text = self.call(*common, "--created-by", "GUI", "--receipt", receipt, "--out", out)
         self.assertEqual((code, json.loads(text)["measured"]), (0, ["HAND0"]))
+
+    def test_second_batch_in_the_same_copy(self):
+        first, line = by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"), [[100, 400], [383.4646, 400]]
+        second = by_hand("DUCT | S-M2 | synthetic run", line, "50.00 m")
+        register, plan = self.file("register.json", self.register(self.row(), self.row("S-M2", pts=line))), self.file("plan.json")
+        common = ["--pdf", self.source, "--revision", "A", "--target", self.copy, "--out"]
+        read = ["--by", "agent", "--host-version", "21.10", "--created-by", "GUI", "--receipt"]
+        self.assertEqual(self.call("payload", register, *common, plan, "--markup", "NEW-S-M1")[0], 0)
+        saved, after = self.draw(first, start=self.copy), self.file("register-2.json")
+        self.assertEqual(self.call("readback", plan, register, "--saved", saved, *read, self.file("r.json"), "--out", after)[0], 0)
+        shutil.copy(saved, self.copy)
+        plan = self.file("plan-2.json")
+        self.assertEqual(self.call("payload", after, *common, plan)[0], 0)
+        stretched = by_hand("DUCT | S-M1 | synthetic run", [[100, 200], [666.9291, 200]], "100.00 m")
+        nobody = by_hand("DUCT | S-M9 | extra", [[100, 450], [300, 450]], "35.28 m")
+        for number, (marks, code, still_open, extra) in enumerate((
+                ([first, second], 0, [], []), ([stretched, second], 1, ["HAND0"], []), ([first, second, nobody], 1, [], ["HAND2"]),
+                ([first.replace("<<", "<< /NM (HAND0) /F 2", 1), second], 1, ["HAND0"], []))):
+            with self.subTest(number=number):
+                found, text = self.call("readback", plan, after, "--saved", self.draw(*marks, start=self.source), *read,
+                                        self.file(f"r-{number}.json"), "--out", self.file(f"out-{number}.json"))
+                report = json.loads(text)
+                self.assertEqual((found, report["measured"], [item["markup_id"] for item in report["open"]],
+                                  [mark["native_id"] for mark in report["measurements_not_in_the_plan"]]),
+                                 (code, ["HAND1"], still_open, extra))
+                if marks[0] is stretched:
+                    self.assertIn("50.0 m, the saved file now has 100.0 m", report["open"][0]["why"])
+
+    def test_measured_row_that_contradicts_its_evidence_is_open(self):
+        for value, code in ((50, 0), (80, 1)):
+            with self.subTest(value=value):
+                evidence = {"kind": "printed_dimension", "ref": "sheet 1", "value": value}
+                register = self.file(f"register-{value}.json", self.register(self.row(independent_evidence=evidence)))
+                plan, out = self.file(f"plan-{value}.json"), self.file(f"out-{value}.json")
+                self.call("payload", register, "--pdf", self.source, "--revision", "A", "--target", self.copy, "--out", plan)
+                found, text = self.call("readback", plan, register, "--saved", self.draw(by_hand(
+                    "DUCT | S-M1 | synthetic run", RUN, "50.00 m")), "--by", "agent", "--host-version", "21.10", "--created-by", "GUI",
+                    "--receipt", self.file(f"r-{value}.json"), "--out", out)
+                report = json.loads(text)
+                self.assertEqual((found, report["measured"], [item["markup_id"] for item in report["open"]]),
+                                 (code, ["HAND0"], ["HAND0"] * code))
+                self.assertEqual("independent evidence says 80 m" in text, bool(code))
 
     def test_refusals_end_with_exit_2_and_leave_nothing(self):
         register = self.file("register.json", self.register(self.row()))

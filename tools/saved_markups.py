@@ -209,6 +209,21 @@ def _scales(page_obj):
     return found
 
 
+def _hidden_by_layers(layer, switched_off):
+    """Why a markup on this layer, or on this group of layers with a policy (/OCMD), may not be visible."""
+    from fitz import mupdf
+    if _get(layer, "Type")["Type"] != "/OCMD":
+        off = mupdf.pdf_to_num(layer) in switched_off
+    elif not mupdf.pdf_is_null(mupdf.pdf_dict_gets(layer, "VE")):
+        return ["whether its layers show it is a rule (/VE) that this reader does not know"]
+    else:
+        listed, policy = mupdf.pdf_dict_gets(layer, "OCGs"), _get(layer, "P")["P"]
+        listed = [mupdf.pdf_array_get(listed, i) for i in range(mupdf.pdf_array_len(listed))] if mupdf.pdf_is_array(listed) else [listed]
+        states = [mupdf.pdf_to_num(one) in switched_off for one in listed if mupdf.pdf_is_dict(one)]
+        off = bool(states) and {"/AllOn": any(states), "/AnyOff": not any(states), "/AllOff": not all(states)}.get(policy, all(states))
+    return ["it is on a layer that is switched off"] if off else []
+
+
 def read_saved(path):
     """Everything about the markups of one saved PDF. The file is read once, so the hash belongs to the content."""
     import fitz
@@ -240,8 +255,7 @@ def read_saved(path):
                 markup = _markup(obj, page.number, label)
                 if unit not in (None, 1):
                     markup["problems"].append("the page has a unit of its own (/UserUnit), so its points are not points")
-                if mupdf.pdf_to_num(mupdf.pdf_dict_gets(obj, "OC")) in switched_off:
-                    markup["problems"].append("it is on a layer that is switched off")
+                markup["problems"] += _hidden_by_layers(mupdf.pdf_dict_gets(obj, "OC"), switched_off)
                 belongs = not mupdf.pdf_is_null(mupdf.pdf_dict_gets(obj, "IRT"))
                 (grouped if belongs else markups).append(markup)
     ids = [markup["native_id"] for markup in markups]

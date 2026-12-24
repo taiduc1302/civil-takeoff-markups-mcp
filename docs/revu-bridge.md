@@ -8,7 +8,7 @@
 
 | Step | What it does | Refused if |
 |---|---|---|
-| preflight | compares register, source PDF, working copy and, with a transport, the host | the register is malformed, the source is another file or revision, the geometry or scale of a row is not good enough, the copy is the source under another name, shows another drawing, or has a measurement already that carries the plan id or lies in the place of a row, the wrong document is in front, or its scale is not the tested one |
+| preflight | compares register, source PDF, working copy and, with a transport, the host | the register is malformed, the source is another file or revision, the geometry or scale of a row is not good enough, the same line is listed twice or measured already, the copy is the source under another name, shows another drawing, or has a measurement already that carries the plan id or lies in the place of a row, also if it came with the source, the wrong document is in front, or its scale is not the tested one |
 | payload | writes the plan: one `add_markup` entry for each row that is `AI_PROPOSED`, and everything that later steps compare with | the preflight found anything. One bad row stops the plan; leave it out by naming the others |
 | approval to write | records who let exactly this payload be written into exactly this file by this version of the host | the plan was edited |
 | write | looks what is there already, sends the rest once, looks again, saves | there is no approval, or the payload, the file or the host changed since |
@@ -22,7 +22,7 @@ The approval is one to **write proposals into a copy**. It is not a review of an
 
 Each operation has an id, `OP-` and twelve digits, made from source, revision, page, plan row, kind and geometry. It stands at the end of the subject, because the subject survives in the saved file. The same proposal has the same id on every try.
 
-Before anything is sent, the bridge looks for the id in the document and in its journal, `<copy>.journal.jsonl`. The journal is written before and after every call. After every call, whatever the answer was, the bridge looks at the document again. What it finds decides, not the answer.
+Before anything is sent, the bridge looks for the id in the document and in its journal, `<copy>.journal.jsonl`. The journal is written before and after every call. If something of an earlier run may not be saved yet, it looks at every page, and anything that the approved file does not have stops the run: save the copy and make a new plan. After every call, whatever the answer was, the bridge looks at the document again. What it finds decides, not the answer.
 
 | State | Meaning |
 |---|---|
@@ -31,8 +31,10 @@ Before anything is sent, the bridge looks for the id in the document and in its 
 | `UNKNOWN` | sent, and the document could not be read. Nothing is sent until it can be |
 | `LOST` | it was there and is gone. A person decides; a fresh copy starts again |
 | `DUPLICATE` | two markups with one id. A person removes one |
-| `WRONG_ID` | another markup than the host named, or one that may be there without its operation id, also after a run that broke off. It is not sent again; a person looks |
+| `WRONG_ID` | another markup than the host named, or one that may be there without its operation id, also after a run that broke off. It is not sent again, and another run does not settle it; a person looks, and a fresh copy starts again |
 | `NOT_SENT` | an earlier one has to be settled first |
+
+A row that was measured, sent back and corrected is a new proposal with a new id. Its old markup has to go first: a person removes it from the copy, or the row is drawn into a fresh copy.
 
 A second run on the same copy is refused while the first one is writing. A run that was killed leaves `<copy>.lock` behind; a person deletes it.
 
@@ -70,7 +72,7 @@ python tools/revu_bridge.py readback plan.json register.json --saved copy.pdf --
 
 If an agent sends the payload over its own connection, that is a write as well: run `approve` first, and give the approval to `readback` with `--created-by MCP --approval approval.json`. The file that is read has to be the approved copy. Somebody has to say who drew the markups, `GUI` or `MCP`; nothing is assumed, and nothing checks the answer.
 
-A markup is found by the operation id in its subject. Without one it is found by the plan id, if exactly one measurement in the file carries it and its subject is the planned one. A line drawn by hand may be up to 1 pt off the proposal, with any number of extra clicks, as long as it goes the same way from end to end; the register then holds the points that were drawn. Measurements in the file that nobody planned are listed, and the command ends with exit code 1.
+A markup is found by the operation id in its subject. Without one it is found by the plan id, if exactly one measurement in the file carries it and its subject is the planned one. A line drawn by hand may be up to 1 pt off the proposal, with any number of extra clicks, as long as it goes the same way from end to end; the register then holds the points that were drawn. Measurements in the file that nobody planned are listed, and the command ends with exit code 1. What an earlier batch measured in the same copy is not listed again. If it is another one now, its row is named as open; the row itself keeps its old number until somebody sends it back. A row that became `MEASURED` and contradicts its independent evidence is named as open too.
 
 ## What may be claimed
 
@@ -129,6 +131,7 @@ Limits:
 - The journal, the plan, the approval and the receipt are text files. They stop a mistake, not somebody who edits them. The same goes for the signature of the stand-in.
 - Reconciled means that the saved file holds the planned geometry at the tested scale. It says nothing about whether the line lies on the right feature. That is the location check of the register.
 - An outline that touches itself without crossing is accepted: a cut-out over a bridge, or two parts that meet in a point. How the program measures those was not tried.
+- A foreign markup without an id of its own (`/NM`) is known by its subject only. An unsaved one that takes the place of a deleted one with the same subject is not noticed.
 - After a write, a foreign markup that somebody adds to the copy ends the approval. A foreign markup that somebody only edits is not noticed.
 - Where a detail scale lies inside a page scale, two scales cover the markup and the preflight refuses it. A transport for a real host has to say which one applies.
 - A copy counts as the same drawing if its pages look the same at 72 dpi with the markups left out, and have the same size, rotation and label.

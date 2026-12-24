@@ -33,17 +33,20 @@ from pathlib import Path
 
 from bridge_host import (AUTHOR, SHAPES, VERSION, Refused, asked, capability_refusals, classify, count_route, describe,
                          document_refusals, file_hash, problem, scale_refusals)
-from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, add_event, differs, digest, drawn_quantity, drawn_twice,
-                             fingerprint, moment, part, points, proposal_key, scale_problems, status_of, two_ratios,
+from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, WITH_QUANTITY, add_event, differs, digest, drawn_quantity, drawn_twice,
+                             fingerprint, moment, part, points, proposal_key, same_path, scale_problems, status_of, two_ratios,
                              typed_again, validate)
 from reconcile_quantity_preview import good_text, not_summed
-from saved_markups import path_length, read_saved, ring_area
+from saved_markups import UNSEEN, path_length, read_saved, ring_area
 from validate_candidates import parse_path
 from validate_evidence_register import load_json, utf8_output
 
 OPERATION = re.compile(r"\s*\|\s*(OP-[0-9A-F]{12})\s*\Z")
+NO_ID = "no id: "
 BATCH = 50  # markups in one call; batches of about a hundred were safe with the real connector
 DONE = ("WRITTEN", "ALREADY_THERE")
+LISTED = ("native_id", "subject", "page_index", "measurement_type", "unit", "quantity", "points", "problems")
+SAME_PLACE = ("plan_id", "page_index", "measurement_type", "do_not_sum")
 
 
 def now_text():
@@ -169,18 +172,22 @@ def chosen(register, markups=None):
 
 def register_refusals(register, rows, cropboxes):
     """What is wrong with the rows to draw. cropboxes: {index of the row: box} of the rows that fit the source."""
-    refusals, names = [], {}
+    refusals, names, measured = [], {}, [row for row in register["markups"] if status_of(row) in WITH_QUANTITY]
     for index, row in enumerate(register["markups"]):
+        if status_of(row) == "AI_PROPOSED" and points(part(row, "geometry")):  # also one that is left out this time
+            names.setdefault(operation_id(row), []).append(row)
         if not any(row is other for other in rows):
             continue
         refusals += row_refusals(row)
         pts, box = points(part(row, "geometry")), cropboxes.get(index)
         if box and any(not box[i] <= p[i] <= box[i + 2] for p in pts for i in (0, 1)):
             refusals.append(problem("register", "OFF_SHEET", "the geometry lies off the visible sheet", row["markup_id"]))
-        if pts:
-            names.setdefault(operation_id(row), []).append(row["markup_id"])
-    return refusals + [problem("register", "SAME_TWICE", f"one proposal is listed as {' and as '.join(ids)}")
-                       for ids in names.values() if len(ids) > 1]
+        refusals += [problem("register", "SAME_TWICE", f"this is measured already as {other['markup_id']}", row["markup_id"])
+                     for other in measured if all(other[key] == row[key] for key in SAME_PLACE) and same_shape(
+                         points(part(other, "geometry")), pts, row["measurement_type"] == "Area", ONE_SPOT)]
+    return refusals + [problem("register", "SAME_TWICE", "one proposal is listed as "
+                               + " and as ".join(row["markup_id"] for row in same))
+                       for same in names.values() if len(same) > 1 and any(row is other for row in same for other in rows)]
 
 
 def copy_refusals(source, target, register, rows, by_hand):
@@ -189,12 +196,13 @@ def copy_refusals(source, target, register, rows, by_hand):
         return [problem("document", "NO_COPY", "the working copy does not exist; copy the source PDF first")]
     if target.samefile(source):  # also under another name, as a link
         return [problem("document", "IS_THE_SOURCE", "the target is the source PDF itself; markups go into a copy")]
-    if file_hash(target) == file_hash(source):
-        return []
-    found = [problem("document", "WRONG_CONTENT", f"the working copy: {text}")
-             for text in same_sheets(source, target, {row["page_index"] for row in rows})]
-    known = {row["markup_id"] for row in register["markups"]} | {
-        operation_id(row) for row in register["markups"] if points(part(row, "geometry"))}
+    found = [] if file_hash(target) == file_hash(source) else [
+        problem("document", "WRONG_CONTENT", f"the working copy: {text}")
+        for text in same_sheets(source, target, {row["page_index"] for row in rows})]
+    # A row that was sent back vouches for no markup, and one that is drawn now only for its new geometry.
+    valid = [row for row in register["markups"] if status_of(row) != "REJECTED-REWORK"]
+    known = {row["markup_id"] for row in valid if row not in rows} | {
+        operation_id(row) for row in valid if points(part(row, "geometry"))}
     drawn, saved = {operation_id(row) for row in rows}, read_saved(target)
     for mark in saved["markups"] + saved["grouped_or_replies"]:
         name = operation_in(mark["subject"])
@@ -394,9 +402,9 @@ def on_disk(target):
 
 
 def others_on_disk(target, operations):
-    """Native ids of everything in the saved file that is not one of these operations."""
+    """Native ids of everything in the saved file that is not one of these operations; without an id, its subject."""
     names, saved = {op["operation_id"] for op in operations}, read_saved(target)
-    return sorted(str(mark["native_id"]) for mark in saved["markups"] + saved["grouped_or_replies"]
+    return sorted(mark["native_id"] or NO_ID + mark["subject"] for mark in saved["markups"] + saved["grouped_or_replies"]
                   if operation_in(mark["subject"]) not in names)
 
 
@@ -415,22 +423,22 @@ def page_count(path):
         return len(doc)
 
 
-def look_up(transport, plan, sent=()):
-    """({operation id: [native ids]}, every id on the planned pages) of the document in front, or Refused.
+def look_up(transport, plan, sent=(), everywhere=False):
+    """({operation id: [native ids]}, {every id on the planned pages: subject}) of the document in front, or Refused.
 
     What was sent and is not on its page is looked for on all the others: a host that puts it on the wrong page
-    must not get it a second time.
+    must not get it a second time. everywhere: the ids of all pages, not only of the planned ones.
     """
-    found, seen = {op["operation_id"]: [] for op in plan["operations"]}, set()
+    found, seen = {op["operation_id"]: [] for op in plan["operations"]}, {}
     planned = sorted({op["page_index"] for op in plan["operations"]})
     for page in planned + [index for index in range(page_count(plan["target_pdf"])) if index not in planned]:
-        if page not in planned and all(found[name] for name in sent):
+        if page not in planned and not everywhere and all(found[name] for name in sent):
             break
         listed = asked(transport.list_markups, page)
         if not isinstance(listed, list) or not all(
                 isinstance(mark, dict) and good_text(mark.get("id")) and isinstance(mark.get("subject"), str) for mark in listed):
             raise Refused([problem("connector", "MALFORMED_ANSWER", "the list of markups cannot be read")])
-        seen |= {mark["id"] for mark in listed if page in planned}
+        seen |= {mark["id"]: mark["subject"] for mark in listed if everywhere or page in planned}
         for mark in listed:
             if operation_in(mark["subject"]) in found:
                 found[operation_in(mark["subject"])].append(mark["id"])
@@ -449,6 +457,11 @@ def nameless(what):
     return state("WRONG_ID", None, f"no markup carries this operation id, but {what}; a person looks, it is not sent again")
 
 
+def other_id(answered, native_id):
+    return state("WRONG_ID", None, f"the host answered {answered}, the document has {native_id}; a person looks, and a fresh "
+                 "working copy starts again")
+
+
 def settle(transport, plan, journal, names, reason, seen, ids):
     """After a call, ask the document what is there. If it cannot be asked, the operations stay UNKNOWN.
 
@@ -460,14 +473,18 @@ def settle(transport, plan, journal, names, reason, seen, ids):
         return {name: state("UNKNOWN", None, f"{reason}; reading the document failed too: {exc}") for name in names}
     there = {name: found[name][0] for name in names if len(found[name]) == 1}
     missing = [name for name in names if not found[name]]
-    strangers = sorted(now - seen - {native_id for listed in found.values() for native_id in listed})
+    strangers = sorted(set(now) - set(seen) - {native_id for listed in found.values() for native_id in listed})
     what = f"the host answered {', '.join(ids)}" if ids else f"{', '.join(strangers)} appeared without one" if strangers else None
-    if there:
-        journal.add("found", operations=there)
+    answered = dict(zip(names, ids or []))
+    other = {name: native_id for name, native_id in there.items() if answered.get(name, native_id) != native_id}
+    for event, group in (("found", {name: there[name] for name in there if name not in other}), ("other id", other)):
+        if group:
+            journal.add(event, operations=group)
     if missing:
         journal.add("without its id" if what else "not there", operations=dict.fromkeys(missing), reason=what or reason)
-    return {name: state("WRITTEN", there[name]) if name in there else twice(found[name]) if name not in missing
-            else nameless(what) if what else state("NOT_WRITTEN", None, reason) for name in names}
+    return {name: other_id(answered[name], there[name]) if name in other else state("WRITTEN", there[name]) if name in there
+            else twice(found[name]) if name not in missing else nameless(what) if what
+            else state("NOT_WRITTEN", None, reason) for name in names}
 
 
 def send(transport, plan, journal, batch, seen):
@@ -481,11 +498,7 @@ def send(transport, plan, journal, batch, seen):
     except Exception as exc:  # also a broken connection: the call may have taken effect
         fault = classify(exc)
         reason = f"{fault['about']}/{fault['kind']}: {fault['text']}"
-    states = settle(transport, plan, journal, names, reason, seen, ids)
-    for name, answered in zip(names, ids or []):
-        if states[name]["state"] == "WRITTEN" and states[name]["native_id"] != answered:
-            states[name] = state("WRONG_ID", None, f"the host answered {answered}, the document has {states[name]['native_id']}")
-    return states
+    return settle(transport, plan, journal, names, reason, seen, ids)
 
 
 def still_ours(plan, journal, target):
@@ -502,6 +515,17 @@ def still_ours(plan, journal, target):
             if event == "found" and name in names}
     return ours.items() <= saved.items() and others_on_disk(target, plan["operations"]) == plan["target_markups"] \
         and not same_sheets(plan["source_pdf"], target, {op["page_index"] for op in plan["operations"]})
+
+
+def not_in_file(seen, in_file, ours):
+    """Ids in the document that the approved file has not. A markup that has no id in the file is known by its subject."""
+    nameless, new = [text for text in in_file if text.startswith(NO_ID)], []
+    for native_id in sorted(set(seen) - set(in_file) - ours):
+        if NO_ID + seen[native_id] in nameless:
+            nameless.remove(NO_ID + seen[native_id])
+        else:
+            new.append(native_id)
+    return new
 
 
 def write(plan, approval, transport, batch_size=BATCH):
@@ -531,16 +555,17 @@ def write(plan, approval, transport, batch_size=BATCH):
                                    "this bridge; make a new plan")])
         rows = [{"markup_id": op["markup_id"], "page_index": op["page_index"], "geometry": {"points": op["points"]},
                  "scale": {"resolved": {"ratio": op["ratio"]}}} for op in operations]
-        refusals = document_refusals(transport, target, not_saved_yet(target, journal.entries)) \
+        unsaved = not_saved_yet(target, journal.entries)  # then something of an earlier plan may be on any page
+        refusals = document_refusals(transport, target, unsaved) \
             or scale_refusals(transport, rows)
         if refusals:
             raise Refused(refusals)
         words = last_words(journal.entries)
-        there, seen = look_up(transport, plan, [op["operation_id"] for op in operations if op["operation_id"] in words])
+        there, seen = look_up(transport, plan, [op["operation_id"] for op in operations if op["operation_id"] in words], unsaved)
         before, states, waiting = file_hash(target), {}, []
-        new = sorted(seen - set(plan["target_markups"]) - {native_id for listed in there.values() for native_id in listed})
+        new = not_in_file(seen, plan["target_markups"], {native_id for listed in there.values() for native_id in listed})
         unsettled = {name for name, ids in there.items() if not ids and words.get(name, ("",))[0] in ("sending", "not there", "without its id")}
-        if new and not unsettled and "None" not in plan["target_markups"]:
+        if new and not unsettled:
             raise Refused([problem("document", "UNSAVED", f"the document has markups that the approved file has not: {', '.join(new)}")])
         for op in operations:
             name = op["operation_id"]
@@ -549,11 +574,13 @@ def write(plan, approval, transport, batch_size=BATCH):
                 states[name] = twice(there[name])
             elif there[name] and event == "found" and native_id != there[name][0]:
                 states[name] = state("WRONG_ID", None, f"it was {native_id} before, now it is {there[name][0]}")
+            elif there[name] and event == "other id":
+                states[name] = other_id("another id when it was drawn", there[name][0])
             elif there[name]:
                 states[name] = state("ALREADY_THERE", there[name][0])
                 if event != "found":
                     journal.add("found", operations={name: there[name][0]})
-            elif event == "found":
+            elif event in ("found", "other id"):
                 states[name] = state("LOST", None, "it was in the document before and is gone; a person decides, and a fresh "
                                      "working copy starts again")
             elif event == "without its id":
@@ -774,7 +801,7 @@ def read_back(plan, saved_pdf, written=None, host=None, approval=None):
             "route": "bridge" if written else "by hand", "stand_in": stand_in, "host": plan["host"] if written else host,
             "host_authenticated": False, "approval": written["approval"] if written else approval,
             "source_sha256": plan["source_sha256"], "source_revision": plan["source_revision"], "saved_pdf_sha256": report["file_sha256"], "operations": results,
-            "measurements_not_in_the_plan": [{"native_id": mark["native_id"], "subject": mark["subject"]} for mark in marks
+            "measurements_not_in_the_plan": [{key: mark[key] for key in LISTED} for mark in marks
                                              if mark["looks_measured"] and id(mark) not in used],
             "warning": "SIMULATED: no program measured this" if stand_in else "NOT APPROVED / NOT FOR BID"}
 
@@ -826,6 +853,23 @@ def record(register, receipt, by, at=None):
     if errors:
         raise Refused([problem("register", "MALFORMED", text) for text in dict.fromkeys(errors)])
     return register, list(recorded.values()), still_open
+
+
+def beside_the_plan(register, receipt):
+    """(measurements that no row knows, [{markup_id, why}] of the rows measured before that the file shows differently now)."""
+    before, unknown, changed = {row["markup_id"]: row for row in register["markups"] if status_of(row) in WITH_QUANTITY}, [], []
+    for mark in receipt["measurements_not_in_the_plan"]:
+        row = before.get(mark["native_id"])
+        if row is None:
+            unknown.append(mark)
+        elif len(mark["problems"]) > (mark["measurement_type"] in UNSEEN) or any(  # the reader objects to each of these once
+                mark[key] != value for key, value in (("quantity", row.get("computed_quantity")), *((key, row[key]) for key in (
+                    "subject", "page_index", "measurement_type", "unit")))) \
+                or not same_path(mark["points"], points(part(row, "geometry")), SAME_POINT):
+            changed.append({"markup_id": row["markup_id"], "why": "; ".join([
+                f"changed since it was measured: the register has {row.get('computed_quantity')} {row['unit']}, the saved file now has "
+                f"{mark['quantity']} {mark['unit']}, or it is another path, page or subject", *mark["problems"]])})
+    return unknown, changed
 
 
 # --- command line -----------------------------------------------------------------------------------------------
@@ -917,10 +961,14 @@ def run(args):
     receipt = read_back(plan, args.saved, load_json(args.written) if args.written else None,
                         {"host": f"as typed in by {args.by}", "host_version": args.host_version, "created_by": args.created_by},
                         load_json(args.approval) if args.approval else None)
-    register, recorded, still_open = record(load_json(args.register), receipt, args.by)
+    before = load_json(args.register)
+    register, recorded, still_open = record(before, receipt, args.by)
     save_new(args.receipt, receipt)
     save_new(args.out, register)
-    extra = receipt["measurements_not_in_the_plan"]
+    extra, changed = beside_the_plan(before, receipt)
+    still_open += changed + [{"markup_id": row["markup_id"], "why": f"recorded, and still open: {text.split(': ', 1)[1]}"}
+                             for index, row in enumerate(register["markups"]) if row["markup_id"] in recorded
+                             for text in validate(register)[1] if text.startswith(f"markups[{index}]: ")]
     return {"result": receipt["result"], "stand_in": receipt["stand_in"], "measured": recorded, "open": still_open,
             "measurements_not_in_the_plan": extra, "warning": receipt["warning"]}, 1 if still_open or extra else 0
 
