@@ -611,6 +611,8 @@ def beside_the_plan(receipt, rows, marks):
             said.append(f'its subject is "{mark["subject"]}"')
         if mark["page_index"] != row["page_index"]:
             said.append(f"it is on page_index {mark['page_index']}")
+        if ids.count(mark["native_id"]) != 1 and not said:  # the reader does not compare the ids in groups with the others
+            said.append("another markup has the same id")
         if said or not unchanged(row, mark["native_id"], mark):
             changed.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "quantity": mark["quantity"],
                             "why": differs(row, "; ".join(said) or f"{amount(mark['quantity'], row['unit'])}, or another path")})
@@ -643,7 +645,8 @@ def readback(args):
                                      "why": measured_before(op, before.get(plan_name(op)), item["why"])}
                                     for op in receipt["operations"] for item in still_open
                                     if item["markup_id"] == op["markup_id"]) if item["why"]]
-    marks = read_saved(args.saved)["markups"]
+    saved = read_saved(args.saved)
+    marks = saved["markups"] + saved["grouped_or_replies"]  # a measured markup that is in a group now is still in the file
     extra, changed = beside_the_plan(receipt, job.rows(), marks)
     ids, against = [mark["native_id"] for mark in marks], {plan_name(item) for item in still_open + changed}
     for item in still_open + changed:

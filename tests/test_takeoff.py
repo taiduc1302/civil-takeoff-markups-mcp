@@ -433,6 +433,27 @@ class NotQuietlyTests(JobCase):
         self.assertIn("S-1: it is QA_CHECKED with 50.00 m, but the file", text)
         self.assertNotIn("| 33.01 |", text)
 
+    def test_earlier_markup_that_is_grouped_now(self):
+        """In a group a changed number is a changed number, and the same one is no news."""
+        one, two = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m")
+        self.second_round(one)
+        shorter = ("DUCT | S-1 | synthetic", [RUN[0], [270.0787, 200]], "30.00 m")
+        for number, (first, code) in enumerate(((shorter, 1), (one, 0))):
+            file, grouped = self.saved(first, two), self.dir / f"grouped-{number}.pdf"
+            with fitz.open(file) as doc:
+                xref = {doc.xref_get_key(xref, "NM")[1]: xref for xref in range(1, doc.xref_length())}
+                doc.xref_set_key(xref["NATIVE1"], "IRT", f"{xref['NATIVE2']} 0 R")
+                doc.xref_set_key(xref["NATIVE1"], "RT", "/Group")
+                doc.save(grouped)
+            with self.subTest(first=first):
+                text = self.run_it("readback", "--saved", grouped, "--by", "agent", "--host-version", VERSION, code=code)
+                self.assertNotIn("not planned", text)
+                if not number:
+                    self.run_it("look", "--plan-id", "S-2", "--by", "agent")
+                text = self.run_it("report", code=code)
+                self.assertEqual("QA_CHECKED with 50.00 m, but the file that was read last says something else: 30.00 m" in text, bool(code))
+                self.assertEqual("| 33.01 | 100 m | S-1, S-2 |" in text, not code)
+
     def test_unplanned_measurement_of_an_earlier_file_stays_open(self):
         one, two = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m")
         self.second_round(one, ("DUCT | S-9 | synthetic", [[100, 400], [440, 400]], "59.97 m"))
