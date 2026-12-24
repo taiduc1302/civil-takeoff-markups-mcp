@@ -753,12 +753,13 @@ LIKE_A_SCALE = re.compile(r"\d\s*:\s*1\s*:\s*\d|\d\s*(?:\"|\u201d|'')\s*=\s*\d")
 NO_SCALE_BEGINS = re.compile(r"\b(?:NO|NOT|NOT[\s-]+DRAWN|NOT[\s-]+(?:DRAWN[\s-]+)?TO)[\s-]*$", re.I)
 NO_SCALE_GOES_ON = re.compile(r"(?:DRAWN|TO|SCALE)\b", re.I)
 EXAGGERATED = re.compile(r"\bEXAG", re.I)  # the scale up is another one than the scale across
-RISE = re.compile(r"\b(?:H\s*:\s*V|V\s*:\s*H)\b|\bSLOPE[SD]?\b|\bBATTER(?:S|ED)?\b|\bTAPER(?:S|ED)?\b|\bCROSSFALL\b|"
+RISE = re.compile(r"\b(?:H\s*:\s*V|V\s*:\s*H)\b|\b(?:SIDE|BACK|FORE)?SLOPE[SD]?\b|\bBATTER(?:S|ED)?\b|\bTAPER(?:S|ED)?\b|\bCROSSFALL\b|"
                   r"\bBEVEL\b|\bCHAMFER\b|\bSPLAY\b", re.I)
-WITH_A_SLOPE = re.compile(r"\b(?:MAX|MIN|MAXIMUM|MINIMUM|TYP|APPROX|AT|OR|SIDE|CUT|FILL|EXISTING|FLATTER|STEEPER)\b|"
+WITH_A_SLOPE = re.compile(r"\b(?:MAX|MIN|MAXIMUM|MINIMUM|TYP|APPROX|AT|OR|OF|IS|ARE|TO\s+BE|SIDE|BACK|FORE|CUT|FILL|EXISTING|FLATTER|STEEPER)\b|"
                           r"\d+(?:\.\d+)?\s*%", re.I)
 STEEP = 5  # details are drawn at 1:5 and smaller; 1:3 right beside the word slope is a slope, whatever else the text says
-BESIDE_A_SLOPE = re.compile(r"\b(?:SLOPES?|BATTERS?|TAPERS?)\W*1\s*[:\u2236]|1\s*[:\u2236]\s*[\d.]+\W*(?:SLOPES?|BATTERS?|TAPERS?)\b", re.I)
+BESIDE_A_SLOPE = re.compile(r"\b(?:(?:SIDE|BACK|FORE)?SLOPES?|BATTERS?|TAPERS?)\W*1\s*[:\u2236]|"
+                            r"1\s*[:\u2236]\s*[\d.]+\W*(?:(?:SIDE|BACK|FORE)?SLOPES?|BATTERS?|TAPERS?)\b", re.I)
 DRAWING = re.compile(r"\b(?:SCALES?|DETAILS?|SECTIONS?|PLANS?|PROFILES?|ELEVATIONS?|VIEWS?|INSETS?)\b", re.I)
 
 
