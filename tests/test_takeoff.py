@@ -255,6 +255,30 @@ class NotQuietlyTests(JobCase):
         self.assertIn("the plan was changed", text)
         self.assertIn("S-2: nobody has looked for it", text)
 
+    def test_plan_that_says_something_else_after_the_measurement(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        half = dict(VIEW, resolved={"ratio": 250, "read_from": "title block"}, verified=dict(VIEW["verified"], known_m=47.5))
+        cases = {"the printed number is 60": self.plan(asked(printed={"kind": "schedule", "ref": "row 1", "value": 60})),
+                 "leads to another line": self.plan(asked(near=OTHER)), "do_not_sum is true":
+                 self.plan(asked(subject="REFERENCE | S-1 | synthetic", do_not_sum=True)),
+                 "the ratio of the view is 250": self.plan(asked(printed=None), views=[half]),
+                 "gives no scale for it now": self.plan(asked(), views=[dict(VIEW, verified=None)]),
+                 'bid_item_id is "33.02"': self.plan(asked(bid_item_id="33.02"))}
+        for words, path in cases.items():
+            with self.subTest(words=words):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    takeoff.main(["candidates", str(self.job), "--plan", str(path)])
+                text = self.run_it("report", code=1)
+                self.assertIn(words, text)
+                self.assertNotIn("| 33.01 | 50 m |", text)
+        self.assertIn("corrected   S-1: bid item 33.02", self.run_it("propose", "--by", "agent"))
+        self.assertIn("| 33.02 | 50 m | S-1 |", self.run_it("report"))
+
+    def test_small_quantity_does_not_look_like_zero(self):
+        self.assertEqual([takeoff.amount(value, "m") for value in (0.004, 0.5, 1, 73.398, None)],
+                         ["0.004 m", "0.5 m", "1.00 m", "73.40 m", "no number"])
+
     def test_markup_changed_after_it_was_measured(self):
         right = self.measured()
         self.run_it("look", "--plan-id", "S-1", "--by", "agent")
@@ -311,7 +335,7 @@ class SentBackTests(JobCase):
         self.measured()
         self.run_it("send-back", "--plan-id", "S-1", "--by", "agent", "--reason", "this is the kerb", code=1)
         self.assertIn("SENT BACK", self.run_it("report", code=1))
-        self.assertIn("same line again", self.run_it("propose", "--by", "agent", code=1))
+        self.assertIn("same row again", self.run_it("propose", "--by", "agent", code=1))
         self.assertEqual(self.statuses(), {"S-1": "REJECTED-REWORK"})
         self.run_it("candidates", "--plan", self.plan(asked(near=OTHER)))
         self.run_it("propose", "--by", "agent")

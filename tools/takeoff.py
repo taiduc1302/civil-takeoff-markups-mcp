@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import json
 import re
 import sys
 from pathlib import Path
@@ -36,7 +37,9 @@ from reconcile_quantity_preview import TYPES, good_text
 from register_proposals import add_proposals, as_text, now, plan_name, same_shape, write_new
 from revision_lineage import (add_revision, attach_register, compare_revisions, current, earlier, lineage_notes,
                               load_registers, newest, not_from, read_sheets, sha256)
-from revu_bridge import approve, checklist, make_plan, operation_in, read_back, record, row_refusals, without_operation, write
+from revu_bridge import (approve, checklist, make_plan, operation_in, read_back, record, row_refusals, without_operation,
+                         write)
+from revu_bridge import same_shape as paths_agree
 from saved_markups import read_saved
 from target_paths import _hash, check_views, choose_path, preview_length, proposed_row
 from target_vectors import TargetRefusal
@@ -286,7 +289,8 @@ def picture_name(folder, kind, number, index, plan_id):
 # ---- commands: each returns (lines to print, is something open) ----
 
 def amount(value, unit):
-    return f"{value:.2f} {unit}" if value is not None else "no number"
+    """Two decimals, but a small quantity must not look like zero."""
+    return "no number" if value is None else f"{value:.2f} {unit}" if value >= 1 else f"{value:.3g} {unit}"
 
 
 def start(args):
@@ -362,6 +366,27 @@ def propose(args):
     return take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB")
 
 
+def plan_differs(proposal, row):
+    """What the plan and the drawing say now that this row of the register does not say."""
+    found = [f"{name} is {json.dumps(now_said)} in the plan and {json.dumps(before)} in the register" for name, now_said, before in (
+        ("subject", " ".join(proposal["subject"].split()), " ".join(without_operation(row["subject"]).split())),
+        *((name, proposal.get(name), row.get(name)) for name in ("measurement_type", "page_index", "do_not_sum", "bid_item_id")),
+        ("the printed number", part(proposal, "independent_evidence").get("value"),
+         part(row, "independent_evidence").get("value") if part(proposal, "independent_evidence") else None),
+        ("the ratio of the view", *(part(part(item, "scale"), "resolved").get("ratio") for item in (proposal, row))))
+        if now_said != before]
+    if not same_shape(row["measurement_type"], points(part(proposal, "geometry")), points(part(row, "geometry")), 1) \
+            and not on_one_path(proposal, row):
+        found.append("the plan leads to another line or shape now")
+    return found
+
+
+def on_one_path(proposal, row):
+    """A person who draws by hand may click more often. The bridge has compared the paths when it was measured."""
+    return row.get("native_readback") is not None and paths_agree(points(part(proposal, "geometry")), points(part(row, "geometry")),
+                                                                  row["measurement_type"] == "Area", 1)
+
+
 def take_in(job, wanted, by, after):
     """Proposals into the register: new ones, and another line for a row that was sent back. All of them or none."""
     register, new, lines, at = copy.deepcopy(job.register), [], [], now()
@@ -370,15 +395,19 @@ def take_in(job, wanted, by, after):
         status = status_of(twins[0][1]) if twins else None
         if status in (None, "AI_PROPOSED"):
             new.append(proposal)
+        elif status in ("MEASURED", "QA_CHECKED") and proposal.get("bid_item_id") != twins[0][1].get("bid_item_id"):
+            index, row = twins[0]  # the bid item is no part of what was measured
+            register["markups"][index] = dict(copy.deepcopy(row), bid_item_id=proposal.get("bid_item_id"))
+            lines.append(f"corrected   {proposal['plan_id']}: bid item {proposal.get('bid_item_id')}, it was {row.get('bid_item_id')}")
         elif status != "REJECTED-REWORK":
             lines.append(f"left alone  {proposal['plan_id']}: it is {status} already. To measure it again, send it back first")
-        elif same_shape(proposal["measurement_type"], points(proposal["geometry"]), points(part(twins[0][1], "geometry")), 1):
-            lines.append(f"still open  {proposal['plan_id']}: it was sent back, and the plan leads to the same line again")
+        elif not plan_differs(proposal, twins[0][1]):
+            lines.append(f"still open  {proposal['plan_id']}: it was sent back, and the plan leads to the same row again")
         else:
             index, row = twins[0]
             register["markups"][index] = add_event(dict(copy.deepcopy(proposal), events=copy.deepcopy(row["events"])),
                                                    "AI_PROPOSED", by, at)
-            lines.append(f"proposed    {proposal['plan_id']}: another line than the one that was sent back")
+            lines.append(f"proposed    {proposal['plan_id']}: another row than the one that was sent back")
     if new:
         register, report = add_proposals(register, new, by, at)
         if report["conflicts"]:
@@ -491,7 +520,7 @@ def adopt(args):
     plan, saved = load_plan(path), read_saved(args.saved)
     if saved["file_sha256"] == job.source["sha256"]:
         raise ValueError("this is the untouched drawing; there is nothing of a person in it")
-    known, wanted, lines, reports = {plan_name(row) for row in job.rows()}, [], [], {}
+    known, wanted, lines, reports = {plan_name(row) for row in job.rows() if status_of(row) != "REJECTED-REWORK"}, [], [], {}
     for asked in plan["rows"]:
         marks = [mark for mark in saved["markups"] if mark["measurement_type"]
                  and without_operation(mark["subject"]).split() == asked["subject"].split()]
@@ -545,6 +574,8 @@ def look(args):
                                                    "checked_by": args.by})
     given = {key: value for key, value in (("kind", args.evidence), ("ref", args.ref), ("value", args.value)) if value is not None}
     if given:
+        if len(given) < 3:
+            raise ValueError("independent evidence needs all three: --evidence, --ref and --value")
         if part(row, "independent_evidence") and part(row, "independent_evidence") != given:
             raise ValueError("the row has other independent evidence already; it is not exchanged here. Send the row back")
         row["independent_evidence"] = given
@@ -635,6 +666,11 @@ def overview(job, dropped=()):
                      "verified": status in WITH_QUANTITY[1:] and seen["measured_quantity"] is not None and not contradicted})
         if name not in asked_for:
             problems.append((row["plan_id"], "it is in the register but not in the takeoff plan"))
+        elif status != "REJECTED-REWORK" and name in looked:
+            now_found = looked[name]
+            problems += [(row["plan_id"], text) for text in plan_differs(now_found["proposal"], row)] if now_found["proposal"] \
+                else [(row["plan_id"], f"the plan gives no scale for it now: {'; '.join(now_found['reasons'])}")] \
+                if now_found["state"] == "NO_SCALE" else []
         if status == "MEASURED" and not row["do_not_sum"] and not part(row, "location_check"):
             problems.append((row["plan_id"], "nobody has looked at the picture of the saved markup yet"))
     if job.register:
