@@ -29,7 +29,7 @@ The segments of one drawing object follow each other as the file says, up to whe
 Refused, each with a list of the lines nearby, their style and the reason:
 
 - no line through the points, or more than one: a duplicate on top, a parallel existing service, a leader, the edge of a restoration area, a curve and its chord. A point between can decide it;
-- a line that fits while another one lies nearer to one of the points, or while other lines run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
+- a line that fits while another one lies nearer to one of the points, or while other lines, of one style or several, run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
 - a line that fits while others that meet end to end, of whatever style, come past all points as well, for example between the same two manholes. A point between can decide it;
 - a way that would have to turn at a branch or change its style;
 - a line that fits, but is not the only way: other lines of its style, in one piece or several, leave it at one place and come back to it at another. The drawing program may have written either way as one stroke, so that decides nothing. A point between the two places decides, if only the wanted way passes it. Lines touch where an end or a corner of one lies on the other; elsewhere they only cross;

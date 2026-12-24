@@ -401,6 +401,13 @@ class NeighbourTests(PathCase):
         found = choose_path(self.report(cases["the same end points"][0]), [a, (250, 320), b])
         self.assertEqual(found["style"]["color"], [0.6, 0.6, 0.6])
 
+    def test_a_main_that_changes_its_width_beside_the_line(self):
+        """The main at y=200 is drawn with three widths, none of them for half of the way. The grey line is no main."""
+        main = " 1 w" + way((50, 200), (180, 200)) + " 1.5 w" + way((180.5, 200), (320, 200)) + " 2 w" + way((320.5, 200), (450, 200))
+        report = self.report(main + " q 0.6 G 0.6 w" + way((50, 200.8), (450, 200.8)) + " Q")
+        self.refused("others run along it, .* for (99|100)% of the way: .* 1.0 pt .* 1.5 pt .* 2.0 pt", report,
+                     [(50, 200.45), (450, 200.45)])
+
     def test_lines_that_only_cross_are_no_rivals(self):
         """A hatch over the line, steeper than 18 degrees, and a tick at its end."""
         hatch = " q 0.3 w" + "".join(way((x, 190), (x + 20, 210)) for x in range(40, 400, 5)) + " Q "

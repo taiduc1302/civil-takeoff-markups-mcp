@@ -423,14 +423,14 @@ def _covered(pieces, style):
 def _alongside(line, chosen, lines, near, tolerance, reach):
     """Other lines that lie within the tolerance of the chosen one for more than a crossing.
 
-    Refuses if lines of one style go the same way within the reach, for a good part of it: the wanted line may be
-    drawn in pieces, and then no single one of them comes past all points.
+    Refuses if lines go the same way within the reach, for a good part of it: the wanted line may be drawn in pieces,
+    also of several styles, and then no single one of them comes past all points.
     """
-    length, together, pieces, styles = path_length(chosen), defaultdict(float), defaultdict(float), {}
+    length, together, shared, styles = path_length(chosen), defaultdict(float), 0, {}
     steps = min(2000, math.ceil(length / 2))
     for step in range(steps):
         place, (x, y) = along(chosen, (step + 0.5) * length / steps)
-        close, same_way = set(), set()
+        close, same_way = set(), False
         for (number, segment), distance in near.at(place, max(tolerance, reach)).items():
             if lines[number] is line:
                 continue
@@ -438,18 +438,16 @@ def _alongside(line, chosen, lines, near, tolerance, reach):
                 close.add(number)
             (a, b), (c, d) = lines[number]["points"][segment:segment + 2]
             if distance <= reach and abs((c - a) * x + (d - b) * y) > 0.95 * math.dist((a, b), (c, d)):  # 18 degrees
-                styles[key := json.dumps(lines[number]["style"])] = lines[number]["style"]
-                same_way.add(key)
+                styles[json.dumps(lines[number]["style"])] = lines[number]["style"]
+                same_way = True
         for number in close:
             together[number] += length / steps
-        for key in same_way:
-            pieces[key] += length / steps
-    for key, shared in pieces.items():
-        if shared >= RIVAL * length:
-            raise TargetRefusal(
-                f"a line fits, but others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
-                f"{styles[key]['color']} {styles[key]['width']} pt {styles[key]['dashes']}. They may be the wanted line, drawn "
-                "in pieces. Give the points more exactly, or a smaller tolerance")
+        shared += same_way * length / steps
+    if shared >= RIVAL * length:
+        raise TargetRefusal(
+            f"a line fits, but others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
+            + "; ".join(f"{style['color']} {style['width']} pt {style['dashes']}" for style in styles.values())
+            + ". They may be the wanted line, drawn in pieces. Give the points more exactly, or a smaller tolerance")
     return [{"style": lines[number]["style"], "kind": lines[number]["kind"], "length_pt": round(shared, 1)}
             for number, shared in sorted(together.items()) if shared > max(BESIDE, 5 * tolerance)]
 
