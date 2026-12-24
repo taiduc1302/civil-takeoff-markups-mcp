@@ -547,20 +547,28 @@ def _without(line, on_chosen, nodes):
     return [_line(pieces, line["style"], "line", line["drawings"]) for low, high in left if (pieces := _cut(line, low, high))]
 
 
+def _symbol(line):
+    """A small closed outline, such as a valve or a catch basin."""
+    xs, ys = zip(*line["points"])
+    return math.dist(line["points"][0], line["points"][-1]) <= JOIN and max(max(xs) - min(xs), max(ys) - min(ys)) <= SYMBOL
+
+
 def _other_ways(pieces, line, places, near, lines, index, tolerance):
     """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
 
     The lines of one way may have several styles, as in a main that changes its width at a lateral, and at one place it
-    may go on from the side of a line of another style; see _groups. from and to: how far along the stretch. open: a line of the chosen style leaves it or comes back to it, and no given point between
-    these two places tells which way is meant.
+    may go on from the side of a line of another style; see _groups. from and to: how far along the stretch. open: a line
+    of the chosen style leaves it or comes back to it, and no given point between these two places tells which way is meant.
     The rest of the chosen line itself, before and after the stretch, counts as another line.
     """
     stretch = _line(pieces, line["style"], "line", [])
     on_it, nodes = Near([stretch]), _nodes(stretch)
     by = {number for x, y in on_it.cells for i in (-1, 0, 1) for j in (-1, 0, 1)
           for number, _ in index.cells.get((x + i, y + j), ())}
-    rest = [part for number, other in enumerate(lines)
-            for part in (_without(other, on_it, nodes) if number in by else [other])]
+    rest, small = [], []
+    for number, other in enumerate(lines):
+        rest += _without(other, on_it, nodes) if number in by else [other]
+        small += [_symbol(other)] * (len(rest) - len(small))  # as it was drawn: one side of it may lie on the chosen line
     there = Near(rest)
     (group, sides), touched, alike = _groups(rest, there), defaultdict(set), set()
     meets = [(number, node) for number, other in enumerate(rest) for node in _nodes(other)]
@@ -582,14 +590,12 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     ways = [(sorted(set().union(*(touched[key] for key in keys))),
              [at_point for at_point, passed in zip(given[1:-1], beside) if passed.isdisjoint(keys)],
              [other for number, other in enumerate(rest) if group[number] in keys], not alike.isdisjoint(keys))
-            for keys in [*((key,) for key in touched), *pairs]]
+            for keys in [*((key,) for key in touched), *pairs]
+            if not all(symbol for number, symbol in enumerate(small) if group[number] in keys)]
     ways += [(sorted(at), given[1:-1], [stretch], True) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
     found = []
     for at, decided, way, same_style in ways:
-        xs, ys = zip(*(p for other in way for p in other["points"]))
-        symbol = max(max(xs) - min(xs), max(ys) - min(ys)) <= SYMBOL \
-            and all(math.dist(other["points"][0], other["points"][-1]) <= JOIN for other in way)
-        if at and at[-1] - at[0] > 2 * JOIN and not symbol:
+        if at and at[-1] - at[0] > 2 * JOIN:
             undecided = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not any(p < point < q for point in decided)]
             found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided) and same_style, way))
     return found

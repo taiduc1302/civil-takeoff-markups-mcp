@@ -273,7 +273,12 @@ class JoinTests(PathCase):
             with self.subTest(name):
                 found = choose_path(self.report(way(a, b) + content), [a, b])
                 self.assertEqual((found["length_pt"], found["other_ways"]), (400, []))
-        for name, content in (("larger", diamond(200, 11)), ("a way over the symbol", diamond(200) + way((200, 206), (200, 300), (350, 300), (350, 200)))):
+        for name, content in (("one side on the line", " 194 200 12 8 re S 294 200 m 306 200 l 300 210 l h S"),
+                              ("two that touch", diamond(194) + diamond(206))):
+            with self.subTest(name):
+                found = choose_path(self.report(way(a, b) + content), [a, b])
+                self.assertEqual((found["length_pt"], found["other_ways"]), (400, []))
+        for name, content in (("larger, one side on the line", " 194 200 21 8 re S"), ("larger", diamond(200, 11)), ("a way over the symbol", diamond(200) + way((200, 206), (200, 300), (350, 300), (350, 200)))):
             with self.subTest(name):
                 self.refused("not the only way", self.report(way(a, b) + content), [a, b])
 
