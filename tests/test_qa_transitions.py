@@ -34,6 +34,12 @@ class QATransitionTests(unittest.TestCase):
                                      ("APPROVED", "MEASURED")):
             self.assertTrue(check_transition(previous, next_state, "human"))
 
+    def test_every_state_can_be_sent_back_and_only_a_person_reopens_an_approval(self):
+        for state in ("AI_PROPOSED", "MEASURED", "QA_CHECKED", "ESTIMATOR_REVIEWED"):
+            self.assertEqual(check_transition(state, "REJECTED-REWORK", "automation"), [])
+        self.assertIn("only a person", " ".join(check_transition("APPROVED", "REJECTED-REWORK", "automation")))
+        self.assertEqual(check_transition("APPROVED", "REJECTED-REWORK", "human"), [])
+
     def test_unknown_state_fails(self):
         self.assertTrue(check_transition("MADE_UP", "QA_CHECKED", "automation"))
         self.assertTrue(check_transition("MEASURED", "MADE_UP", "automation"))

@@ -4,7 +4,7 @@ Enforce legal QA state transitions for the lifecycle defined in
 docs/qa-lifecycle.md:
 
     AI_PROPOSED -> MEASURED -> QA_CHECKED -> ESTIMATOR_REVIEWED -> APPROVED
-                                                                 -> REJECTED-REWORK -> (AI_PROPOSED | MEASURED)
+    any of these -> REJECTED-REWORK -> (AI_PROPOSED | MEASURED)
 
 Usage:
     python qa_state_transitions.py <from_state> <to_state> [--actor human|automation]
@@ -27,11 +27,11 @@ STATES = [
 
 # Forward progression plus the rework loop.
 LEGAL_TRANSITIONS = {
-    "AI_PROPOSED": {"MEASURED"},
-    "MEASURED": {"QA_CHECKED"},
-    "QA_CHECKED": {"ESTIMATOR_REVIEWED"},
+    "AI_PROPOSED": {"MEASURED", "REJECTED-REWORK"},
+    "MEASURED": {"QA_CHECKED", "REJECTED-REWORK"},
+    "QA_CHECKED": {"ESTIMATOR_REVIEWED", "REJECTED-REWORK"},
     "ESTIMATOR_REVIEWED": {"APPROVED", "REJECTED-REWORK"},
-    "APPROVED": set(),  # terminal, short of an explicit human-directed rework
+    "APPROVED": {"REJECTED-REWORK"},  # only a person can direct this, see below
     "REJECTED-REWORK": {"AI_PROPOSED", "MEASURED"},
 }
 
@@ -62,6 +62,8 @@ def check_transition(from_state: str, to_state: str, actor: str) -> list:
             f"'{to_state}' may only be set by a human estimator (or automation executing an "
             f"explicit, logged human instruction) - refusing to set it as actor='{actor}'"
         )
+    if from_state == "APPROVED" and actor != "human":
+        problems.append("only a person sends an APPROVED quantity back")
 
     return problems
 
@@ -83,6 +85,8 @@ def main() -> int:
 
     if not problems:
         print(f"LEGAL: {from_state} -> {to_state} (actor={actor})")
+        if to_state in HUMAN_ONLY_STATES:
+            print("This checks the rule only. It does not show that a person decided anything.")
         return 0
 
     print(f"ILLEGAL: {from_state} -> {to_state} (actor={actor})")
