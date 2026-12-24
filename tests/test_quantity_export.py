@@ -139,7 +139,8 @@ class TotalTests(unittest.TestCase):
             return report["result"], "; ".join(report["open"]), [item["plan_id"] for item in report["dropped"]]
         self.assertEqual(result([("A", register(PIPES[0]))]), ("TOTALS", "", []))
         self.assertEqual(result([("A", register(*PIPES))]), (
-            "BLOCKED", "S-M2 counted on revision A and does not count in this register; measure it again, or name it as dropped", []))
+            "BLOCKED", "S-M2 was in the register of revision A and does not count in this one; "
+                       "measure it again, or name it as dropped", []))
         self.assertEqual(result([("A", register(*PIPES))], ["s-m2"]), ("TOTALS", "", ["S-M2"]))
         self.assertIn("revision A is missing", result([("A", None)])[1])
         self.assertEqual(result([("A", {})]), ("TOTALS", "", []))
@@ -154,7 +155,7 @@ class TotalTests(unittest.TestCase):
                     subject="REFERENCE - DO NOT SUM | S-M2 | old line", states=("AI_PROPOSED", "MEASURED"))
         report = total_quantities(register(counts, aside), source, before)
         self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
-        self.assertIn("S-M2 counted on revision A and does not count in this register", "; ".join(report["open"]))
+        self.assertIn("S-M2 was in the register of revision A and does not count in this one", "; ".join(report["open"]))
         report = total_quantities(register(counts, aside), source, before, ["S-M2"])
         self.assertEqual((report["result"], report["totals"][0]["quantity"]), ("TOTALS", 50))
         # The other way round nothing is missing: a check line of revision A never counted, so it need not come back.
@@ -540,17 +541,18 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn(name, text)
         self.assertIn("SYN-1", text)
         self.assertEqual(verify_export(export)["result"], "INTACT")
-        for path in ("C:\\Users\\somebody\\list.xlsx", "see /home/somebody/list", "\\\\server\\share", "file:///x", "W:Shared\\list.xlsx",
-                     "W:My lists\\list.xlsx", "/c/Users/somebody/list", "(/w/Shared/list)", "//server/share/list", "~/list", "~somebody/list",
+        for path in ("C:\\Users\\somebody\\list.xlsx", "see /home/somebody/list", "\\\\server\\share", "file:///x",
+                     "W:Shared\\list.xlsx", "W:My lists\\list.xlsx", "/c/Users/somebody/list", "(/w/Shared/list)",
+                     "//server/share/list", "~/list", "~somebody/list",
                      "%USERPROFILE%\\list", "$HOME/list", "${HOME}/list", "$env:USERPROFILE\\list", "/Volumes/disk/list",
                      "/srv/lists/one", "\\Users\\somebody\\list", "Users\\somebody\\list", "smb://server/share"):
             bad = register(row("S-M1", "Length", line(100, 200, 50), 50,
                                independent_evidence={"kind": "schedule", "ref": path, "value": 50}))
             with self.subTest(path=path), self.assertRaisesRegex(ValueError, "looks like a path of this computer"):
                 build_export(bad, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, bad), {})
-        for text in ("profile: sheet 1:500, and/or list", "1/2 in, 5/8 in", "0.45 m/s, 12 m3/h", "C.E. 0+005.00 to 0+055.00", "W: 1.9 m, H: 2 m",
-                     "https://example.org/lists/one.html", "S/W and N/E", "slope 2H:1V", "list 12/23/2026", "50%/50%", "~5/8 in", "A / B / C",
-                     "$/m, about $12/m", "N/A", "sheet C-101/C-102"):
+        for text in ("profile: sheet 1:500, and/or list", "1/2 in, 5/8 in", "0.45 m/s, 12 m3/h", "C.E. 0+005.00 to 0+055.00",
+                     "W: 1.9 m, H: 2 m", "https://example.org/lists/one.html", "S/W and N/E", "slope 2H:1V", "list 12/23/2026",
+                     "50%/50%", "~5/8 in", "A / B / C", "$/m, about $12/m", "N/A", "sheet C-101/C-102"):
             fine = register(row("S-M1", "Length", line(100, 200, 50), 50,
                                 independent_evidence={"kind": "schedule", "ref": text, "value": 50}))
             with self.subTest(text=text):
@@ -627,7 +629,8 @@ class CommandTests(unittest.TestCase):
         whole, edited = json.dumps(newer), copy.deepcopy(newer)
         edited["revisions"][1]["note"] = "typed in by hand"
         other = self.dir / "lineage-2.json"
-        for name, content in (("saved with a byte order mark", b"\xef\xbb\xbf" + whole.encode()), ("edited", json.dumps(edited).encode()),
+        for name, content in (("saved with a byte order mark", b"\xef\xbb\xbf" + whole.encode()),
+                              ("edited", json.dumps(edited).encode()),
                               ("cut off", whole[:-40].encode()), ("empty", b""), ("in UTF-16", whole.encode("utf-16"))):
             other.write_bytes(content)
             with self.subTest(name):

@@ -213,7 +213,10 @@ def next_in_order(before, name):
 
 
 def lineage_notes(lineage):
-    """What a person should know about the order and about sheets that are gone; no error, because offices count their revisions differently."""
+    """What a person should know about the order and about sheets that are gone.
+
+    No error: offices count their revisions differently, and a sheet can be withdrawn.
+    """
     notes, entries = [], lineage["revisions"]
     for number, entry in enumerate(entries):
         name, before = entry["revision"], entries[number - 1]["revision"] if number else None

@@ -6,9 +6,10 @@
     python tools/quantity_export.py verify export.json [--sha256 HASH]
 
 There is a total only if every row that counts has nothing open, belongs to the current revision of the lineage and
-is at least QA_CHECKED. One row with a gap blocks all totals, and so does a plan row that was measured on an earlier
-revision and is missing now; --dropped says that it is no longer on the drawing. Two markups that lie on each other under one bid item
-block too; under two bid items they are a note, because a pipe and its trench may share a line.
+is at least QA_CHECKED. One row with a gap blocks all totals, and so does a plan row that counted on an earlier
+revision and does not count now; --dropped says that it is no longer on the drawing. Two markups that lie on each
+other under one bid item block too; under two bid items they are a note, because a pipe and its trench may share a
+line. A reader of the totals has to look at the notes and the exclusions as well.
 
 The export holds geometry, scale, readback, evidence, decisions, source, totals, exclusions and open points as
 separate parts, with the SHA-256 of each in a manifest. verify needs neither the drawing nor PyMuPDF. It works the
@@ -251,7 +252,7 @@ def left_behind(register, before, dropped):
     said = {alike(name) for name in dropped}
     if said - set(missing):
         raise ValueError(f"nothing of that name is missing: {', '.join(sorted(said - set(missing)))}")
-    gaps += [f"{item['plan_id']} counted on revision {item['last_on_revision']} and does not count in this register; "
+    gaps += [f"{item['plan_id']} was in the register of revision {item['last_on_revision']} and does not count in this one; "
              "measure it again, or name it as dropped" for name, item in missing.items() if name not in said]
     return gaps, notes, [missing[name] for name in sorted(said)]
 

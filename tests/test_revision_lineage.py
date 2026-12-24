@@ -65,7 +65,8 @@ def row(plan_id, pts, metres, page_index, label, revision, digest):
             "scale": {"viewport": "plan", "box": [0, 0, 800, 400], "resolved": {"ratio": 500, "read_from": "title"},
                       "verified": {"basis": "printed 100 m bar", "known_m": 100, "points": [[50, 50], [616.9291, 50]]}},
             "computed_quantity": metres,
-            "native_readback": {"saved_pdf_sha256": hashlib.sha256(digest.encode()).hexdigest(), "source_pdf_sha256": digest, "native_markup_id": ident,
+            "native_readback": {"saved_pdf_sha256": hashlib.sha256(digest.encode()).hexdigest(),
+                                "source_pdf_sha256": digest, "native_markup_id": ident,
                                 "measurement_type": "Length", "unit": "m", "quantity": metres, "points": pts},
             "location_check": {"image_sha256": "c" * 64, "on_intended_feature": True, "checked_by": "agent"},
             "independent_evidence": {"kind": "schedule", "ref": "synthetic list", "value": metres}, "events": []}
@@ -509,7 +510,8 @@ class CarryTests(ThreeRevisions):
         for name in "ABC":  # the same drawing three times; only B says that the drain is wrong
             found = add_revision(found, name, dict(read_sheets(self.pdf["A"]), pdf_sha256=name.lower() * 64))
         registers["A"] = register(row("S-D1", DRAIN, 25, 1, "C-102", "A", "a" * 64))
-        sent_back = add_event(row("S-D1", DRAIN, 25, 1, "C-102", "B", "b" * 64), "REJECTED-REWORK", "agent", AT, reason="wrong pipe")
+        sent_back = add_event(row("S-D1", DRAIN, 25, 1, "C-102", "B", "b" * 64), "REJECTED-REWORK", "agent", AT,
+                              reason="wrong pipe")
         found["revisions"][0]["registers"] = [{"file": "a.json", "sha256": "1" * 64}]
         carry = lambda: carry_over(found, registers, "A", ["S-D1"], "agent", AT)[1]["result"]  # noqa: E731
         self.assertEqual(carry(), "ADDED")
