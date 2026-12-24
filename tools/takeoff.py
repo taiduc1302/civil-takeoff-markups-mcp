@@ -53,6 +53,7 @@ WORDS = {None: "NOT PROPOSED", "AI_PROPOSED": "PROPOSED", "MEASURED": "MEASURED"
          "ESTIMATOR_REVIEWED": "HUMAN REVIEW, reviewed", "APPROVED": "HUMAN REVIEW, approved",
          "REJECTED-REWORK": "SENT BACK"}
 AROUND = 60  # points of the sheet shown around a line in a picture
+ADOPTED = "drawn by a person in the PDF tool, taken over from the saved file"
 NOTE, CONFIRM = "note: ", "confirm: "  # neither blocks a total: a remark, and a decision that the file ascribes to a person
 
 
@@ -144,7 +145,8 @@ class Job:
         """The newest file of this kind if it belongs to the revision in force, or None."""
         path = latest(self.folder, kind)
         data = load_json(path) if path else None
-        return data if data and data.get("source_sha256") == self.source["sha256"] else None
+        mine = (self.source["sha256"], self.source["revision"])
+        return data if data and (data.get("source_sha256"), data.get("source_revision")) == mine else None
 
 
 # ---- the takeoff plan ----
@@ -214,7 +216,7 @@ def given_row(asked, report, revision, spots, scale, created_by, note):
     row = {"plan_id": asked["plan_id"], "subject": asked["subject"], "source_sha256": report["source_sha256"],
            "source_revision": revision, "page_index": report["page_index"], "page_label": report["page_label"],
            "measurement_type": asked["measurement_type"], "unit": TYPES[asked["measurement_type"]],
-           "do_not_sum": asked["do_not_sum"], "created_by": created_by, "note": asked.get("note", note),
+           "do_not_sum": asked["do_not_sum"], "created_by": created_by, "note": note,
            "geometry": {"points": [list(p) for p in spots]}, "scale": copy.deepcopy(scale),
            **{key: asked[key] for key in ("bid_item_id", "station") if asked.get(key) is not None}}
     return {**row, "markup_id": "OP-" + proposal_key(row)[:12].upper()}
@@ -232,7 +234,7 @@ def candidate(asked, report, revision, views):
         scale, reasons = given_shape(report, asked["points"], asked["measurement_type"], views)
         found["beside"] = ["the points come from the plan; nothing here compared them with the drawing"]
         row = given_row(asked, report, revision, asked["points"], scale, "person",
-                        "points typed in the takeoff plan, not read from the drawing")
+                        asked.get("note", "points typed in the takeoff plan, not read from the drawing"))
     else:
         try:
             choice = choose_path(report, asked["near"], asked.get("tolerance_pt", 1.0), asked.get("part", False))
@@ -363,22 +365,31 @@ def propose(args):
     wanted = [row["proposal"] for row in found_candidates(job)["rows"] if row["state"] == "FOUND"]
     if not wanted:
         raise ValueError("no row of the plan was found, so there is nothing to propose")
-    return take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB")
+    return take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB", load_plan(latest(job.folder, "plan")))
 
 
-def plan_differs(proposal, row):
-    """What the plan and the drawing say now that this row of the register does not say."""
-    found = [f"{name} is {json.dumps(now_said)} in the plan and {json.dumps(before)} in the register" for name, now_said, before in (
-        ("subject", " ".join(proposal["subject"].split()), " ".join(without_operation(row["subject"]).split())),
-        *((name, proposal.get(name), row.get(name)) for name in ("measurement_type", "page_index", "do_not_sum", "bid_item_id")),
-        ("the printed number", part(proposal, "independent_evidence").get("value"),
-         part(row, "independent_evidence").get("value") if part(proposal, "independent_evidence") else None),
-        ("the ratio of the view", *(part(part(item, "scale"), "resolved").get("ratio") for item in (proposal, row))))
-        if now_said != before]
-    if not same_shape(row["measurement_type"], points(part(proposal, "geometry")), points(part(row, "geometry")), 1) \
+def plan_differs(asked, row, found=None):
+    """What the plan says now that this row of the register does not say. found: the same row in the candidates."""
+    printed, proposal = asked.get("printed"), (found or {}).get("proposal")
+    said = [("subject", " ".join(asked["subject"].split()), " ".join(without_operation(row["subject"]).split())),
+            *((name, asked.get(name), row.get(name)) for name in ("measurement_type", "page_index", "do_not_sum", "bid_item_id"))]
+    if printed is not None:
+        said.append(("the printed number", part(asked, "printed").get("value"), part(row, "independent_evidence").get("value")))
+    if proposal:
+        said.append(("the ratio of the view", *(part(part(item, "scale"), "resolved").get("ratio") for item in (proposal, row))))
+    differences = [f"{name} is {json.dumps(now_said)} in the plan and {json.dumps(before)} in the register"
+                   for name, now_said, before in said if now_said != before]
+    if found and not proposal and (found["state"] == "NO_SCALE" or found["state"] == "REFUSED" and not drawn_by_hand(row)):
+        differences.append(f"the plan does not lead to it now: {'; '.join(found['reasons'])}")
+    if proposal and not same_shape(row["measurement_type"], points(part(proposal, "geometry")), points(part(row, "geometry")), 1) \
             and not on_one_path(proposal, row):
-        found.append("the plan leads to another line or shape now")
-    return found
+        differences.append("the plan leads to another line or shape now")
+    return differences
+
+
+def drawn_by_hand(row):
+    """Taken over with adopt: the plan never led to a line of the drawing."""
+    return row.get("note") == ADOPTED
 
 
 def on_one_path(proposal, row):
@@ -387,9 +398,10 @@ def on_one_path(proposal, row):
                                                                   row["measurement_type"] == "Area", 1)
 
 
-def take_in(job, wanted, by, after):
+def take_in(job, wanted, by, after, plan):
     """Proposals into the register: new ones, and another line for a row that was sent back. All of them or none."""
     register, new, lines, at = copy.deepcopy(job.register), [], [], now()
+    asked = {plan_name(row): row for row in plan["rows"]}
     for proposal in wanted:
         twins = [(index, row) for index, row in enumerate(job.rows()) if plan_name(row) == plan_name(proposal)]
         status = status_of(twins[0][1]) if twins else None
@@ -401,7 +413,7 @@ def take_in(job, wanted, by, after):
             lines.append(f"corrected   {proposal['plan_id']}: bid item {proposal.get('bid_item_id')}, it was {row.get('bid_item_id')}")
         elif status != "REJECTED-REWORK":
             lines.append(f"left alone  {proposal['plan_id']}: it is {status} already. To measure it again, send it back first")
-        elif not plan_differs(proposal, twins[0][1]):
+        elif not plan_differs(asked[plan_name(proposal)], twins[0][1], {"proposal": proposal}):
             lines.append(f"still open  {proposal['plan_id']}: it was sent back, and the plan leads to the same row again")
         else:
             index, row = twins[0]
@@ -466,11 +478,38 @@ def measured_before(op, row, why):
     if row is None or status_of(row) not in WITH_QUANTITY:
         return why
     found, said = op["native_readback"] or {}, "; ".join(op["problems"])
-    if op["state"] == "RECONCILED" and (found["native_markup_id"], found["quantity"], found["points"]) == \
-            (row["markup_id"], row.get("computed_quantity"), part(row, "geometry").get("points")):
+    if op["state"] == "RECONCILED" and unchanged(row, found["native_markup_id"], found):
         return None
+    return differs(row, said or "another markup, number or path")
+
+
+def unchanged(row, native_id, saved):
+    return (native_id, saved["quantity"], [list(p) for p in saved["points"] or ()]) == \
+        (row["markup_id"], row.get("computed_quantity"), [list(p) for p in part(row, "geometry").get("points") or ()])
+
+
+def differs(row, said):
     return (f"it is {status_of(row)} with {amount(row.get('computed_quantity'), row['unit'])}, but the file that was read "
-            f"last says something else: {said or 'another markup, number or path'}. Send the row back, or read the right file")
+            f"last says something else: {said}. Send the row back, or read the right file")
+
+
+def beside_the_plan(receipt, rows, marks):
+    """(measurements that nobody planned, rows of an earlier round that the file shows differently now).
+
+    The payload holds only what waited to be drawn. What was measured before is no surprise in the file, if it is the same.
+    A row of an earlier round that is not in this file is fine: every round may have a copy of its own.
+    """
+    planned, extra, changed = {plan_name(op) for op in receipt["operations"]}, [], []
+    before = {row["markup_id"]: row for row in rows if status_of(row) in WITH_QUANTITY and plan_name(row) not in planned}
+    for item in receipt["measurements_not_in_the_plan"]:
+        row, same = before.get(item["native_id"]), [mark for mark in marks if mark["native_id"] == item["native_id"]]
+        if row is None or len(same) != 1:
+            extra.append(item)
+        elif not unchanged(row, item["native_id"], same[0]) or same[0]["problems"]:
+            said = "; ".join(same[0]["problems"]) or f"{amount(same[0]['quantity'], row['unit'])}, or another path"
+            changed.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "quantity": same[0]["quantity"],
+                            "why": differs(row, said)})
+    return extra, changed
 
 
 def readback(args):
@@ -493,11 +532,14 @@ def readback(args):
             pictures.append({"plan_id": op["plan_id"], "markup_id": found["native_markup_id"],
                              **picture(args.saved, page, found["points"], name, op["unit"] == "m2", width=1)})
     before, after = ({plan_name(row): row for row in rows} for rows in (job.rows(), register["markups"]))
-    still_open = [item for item in ({**item, "why": measured_before(op, before.get(plan_name(op)), item["why"])}
+    still_open = [item for item in ({**item, "plan_id": op["plan_id"], "quantity": (op["native_readback"] or {}).get("quantity"),
+                                     "why": measured_before(op, before.get(plan_name(op)), item["why"])}
                                     for op in receipt["operations"] for item in still_open
                                     if item["markup_id"] == op["markup_id"]) if item["why"]]
-    write_new(out, as_text({"schema_version": 1, "source_sha256": receipt["source_sha256"], "receipt": receipt,
-                            "measured": measured, "open": still_open, "pictures": pictures}))
+    extra, changed = beside_the_plan(receipt, job.rows(), read_saved(args.saved)["markups"])
+    write_new(out, as_text({"schema_version": 1, "source_sha256": receipt["source_sha256"],
+                            "source_revision": receipt["source_revision"], "receipt": receipt, "measured": measured,
+                            "open": still_open + changed, "not_planned": extra, "pictures": pictures}))
     job.keep(register)
     why, lines = {item["markup_id"]: item["why"] for item in still_open}, []
     for op in receipt["operations"]:
@@ -505,12 +547,12 @@ def readback(args):
         lines.append(f"{WORDS[status_of(row)] if row else 'GONE':<9} {op['plan_id']}: read back "
                      f"{amount(number, op['unit'])}, computed {amount(op['expected_quantity'], op['unit'])}")
         lines += [f"          not taken: {why[op['markup_id']]}"] if op["markup_id"] in why else []
-    extra = receipt["measurements_not_in_the_plan"]
+    lines += [f"{WORDS[status_of(before[plan_name(item)])]:<9} {item['plan_id']}: {item['why']}" for item in changed]
     lines += [f"not planned: {item['subject']}" for item in extra]
     waiting = any(row and status_of(row) == "MEASURED" for row in after.values())
     return lines + [f"{len(measured)} row(s) became MEASURED. {receipt['warning']}",
                     "Next: look at the pictures saved-*.png, then: takeoff.py look JOB --plan-id ID --by NAME" if waiting else
-                    "Next: takeoff.py report JOB"], bool(still_open or extra)
+                    "Next: takeoff.py report JOB"], bool(still_open or changed or extra)
 
 
 def adopt(args):
@@ -543,7 +585,7 @@ def adopt(args):
         scale, reasons = given_shape(reports[page], mark["points"], mark["measurement_type"], plan.get("views"))
         if not reasons:
             row = given_row(asked, reports[page], job.source["revision"], mark["points"], scale, "GUI",
-                            "drawn by a person in the PDF tool, taken over from the saved file")
+                            ADOPTED)
             reasons = [entry["text"] for entry in row_refusals(row)]
         if reasons:
             lines.append(f"open  {name}: {'; '.join(reasons)}")
@@ -553,7 +595,7 @@ def adopt(args):
         wanted.append(row)
     if not wanted:
         raise ValueError("no measurement to take over" + "".join(f"; {line}" for line in lines))
-    more, same_again = take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB, then readback with the same file")
+    more, same_again = take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB, then readback with the same file", plan)
     return lines + more, bool(lines) or same_again
 
 
@@ -633,9 +675,7 @@ def overview(job, dropped=()):
     if made and path and made["plan"] != {"file": path.name, "sha256": sha256(path)}:
         problems.append((None, "the plan was changed after the candidates were read; run candidates again"))
     looked = {plan_name(row): row for row in (made or {}).get("rows", [])}
-    why = {item["markup_id"]: item["why"] for item in (read or {}).get("open", [])}
-    unread = {plan_name(op): (why[op["markup_id"]], (op["native_readback"] or {}).get("quantity"))
-              for op in (read or {"receipt": {"operations": []}})["receipt"]["operations"] if op["markup_id"] in why}
+    unread = {plan_name(item): (item["why"], item["quantity"]) for item in (read or {}).get("open", [])}
     report = check(job.register) if job.register else {"rows": []}
     here = {plan_name(row): (row, seen) for row, seen in zip(job.rows(), report["rows"])}
     rows = []
@@ -646,7 +686,10 @@ def overview(job, dropped=()):
                 ["found, but not proposed yet"] if found else ["nobody has looked for it on this revision yet"]
             rows.append({"plan_id": asked["plan_id"], "what": asked["subject"], "status": None, "number": "none", "verified": False})
             problems += [(asked["plan_id"], text) for text in reasons]
-    asked_for = {plan_name(asked) for asked in plan["rows"]}
+    wanted = {plan_name(asked): asked for asked in plan["rows"]}
+    before = {plan_name(asked): asked["plan_id"] for _, older in numbered(job.folder, "plan") for asked in load_plan(older)["rows"]}
+    problems += [(None, f"{NOTE}{plan_id} was in an earlier takeoff plan and is not in this one") for name, plan_id in before.items()
+                 if name not in wanted and name not in here]
     for name, (row, seen) in here.items():
         status, unit = status_of(row), row["unit"]
         contradicted = status in WITH_QUANTITY and name in unread
@@ -665,13 +708,10 @@ def overview(job, dropped=()):
             number = "none, see the open points"
         rows.append({"plan_id": row["plan_id"], "what": row["subject"], "status": status, "number": number,
                      "verified": status in WITH_QUANTITY[1:] and seen["measured_quantity"] is not None and not contradicted})
-        if name not in asked_for:
+        if name not in wanted:
             problems.append((row["plan_id"], "it is in the register but not in the takeoff plan"))
-        elif status != "REJECTED-REWORK" and name in looked:
-            now_found = looked[name]
-            problems += [(row["plan_id"], text) for text in plan_differs(now_found["proposal"], row)] if now_found["proposal"] \
-                else [(row["plan_id"], f"the plan gives no scale for it now: {'; '.join(now_found['reasons'])}")] \
-                if now_found["state"] == "NO_SCALE" else []
+        elif status != "REJECTED-REWORK":
+            problems += [(row["plan_id"], text) for text in plan_differs(wanted[name], row, looked.get(name))]
         if status == "MEASURED" and not row["do_not_sum"] and not part(row, "location_check"):
             problems.append((row["plan_id"], "nobody has looked at the picture of the saved markup yet"))
     if job.register:
@@ -687,8 +727,7 @@ def overview(job, dropped=()):
         problems += [(None, f"{row['plan_id']} was in the register of revision {name}; nothing is proposed on revision "
                       f"{job.source['revision']} yet") for name, register in earlier(job.lineage, job.registers)
                      for row in (register or {}).get("markups", [])]
-    problems += [(None, f"measured in the saved file, but in no plan: {item['subject']}")
-                 for item in (read or {"receipt": {"measurements_not_in_the_plan": []}})["receipt"]["measurements_not_in_the_plan"]]
+    problems += [(None, f"measured in the saved file, but in no plan: {item['subject']}") for item in (read or {}).get("not_planned", [])]
     problems += [(None, text) for text in job.missing] + [(None, NOTE + text) for text in lineage_notes(job.lineage)]
     order = {plan_name(asked): number for number, asked in enumerate(plan["rows"])}
     rows.sort(key=lambda row: order.get(plan_name(row), len(order)))

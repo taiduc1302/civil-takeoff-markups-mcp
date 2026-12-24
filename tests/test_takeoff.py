@@ -209,6 +209,11 @@ class ByHandTests(JobCase):
         self.run_it("dry-run")
         self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
         self.assertEqual([row["computed_quantity"] for row in self.register()["markups"]], [50, 50])
+        for name in ("S-1", "S-2"):
+            self.run_it("look", "--plan-id", name, "--by", "agent")
+        self.assertIn("| 33.01 | 100 m | S-1, S-2 |", self.run_it("report"))  # the plan never led to these lines
+        self.run_it("candidates", "--plan", self.plan(asked(bid_item_id="33.02"), asked("S-2", near=None)), code=1)
+        self.assertIn('bid_item_id is "33.02" in the plan', self.run_it("report", code=1))
 
     def test_adopt_takes_only_what_the_plan_asks_for(self):
         self.run_it("start", "--pdf", self.sheet, "--revision", "A")
@@ -221,6 +226,31 @@ class ByHandTests(JobCase):
         self.assertIn("S-3: 2 measurements in the file have this subject", text)
         self.assertEqual(self.statuses(), {"S-1": "AI_PROPOSED"})
         self.run_it("adopt", "--saved", self.sheet, "--by", "agent", code=2)
+
+
+class PictureTests(JobCase):
+    def test_line_is_red_in_the_picture_of_a_turned_and_cropped_page(self):
+        def red_and_dark(turned, crop):
+            path = self.dir / f"p{turned}{bool(crop)}.pdf"
+            with fitz.open(self.sheet) as doc:
+                if crop:
+                    doc[0].set_cropbox(fitz.Rect(*crop))
+                doc[0].set_rotation(turned)
+                doc.save(path)
+            out = path.with_suffix(".png")
+            takeoff.picture(path, 0, RUN, out)
+            seen = fitz.Pixmap(str(out))
+            data = seen.samples
+            dots = [data[i:i + 3] for i in range(0, len(data), seen.n)]
+            return seen.width < seen.height, sum(d[0] > 200 and d[1] < 160 for d in dots), sum(d[0] < 190 and d[1] < 40 for d in dots)
+        upright, red, dark = red_and_dark(0, None)
+        self.assertTrue(not upright and red > 1000 and dark > 300, (upright, red, dark))
+        for turned, crop in ((90, None), (180, (50, 40, 900, 660)), (270, (50, 40, 900, 660))):
+            with self.subTest(turned=turned, crop=crop):
+                got = red_and_dark(turned, crop)
+                self.assertEqual(got[0], turned in (90, 270))
+                self.assertAlmostEqual(got[1], red, delta=red * 0.1)
+                self.assertAlmostEqual(got[2], dark, delta=dark * 0.2)
 
 
 class NotQuietlyTests(JobCase):
@@ -263,7 +293,7 @@ class NotQuietlyTests(JobCase):
                  "leads to another line": self.plan(asked(near=OTHER)), "do_not_sum is true":
                  self.plan(asked(subject="REFERENCE | S-1 | synthetic", do_not_sum=True)),
                  "the ratio of the view is 250": self.plan(asked(printed=None), views=[half]),
-                 "gives no scale for it now": self.plan(asked(), views=[dict(VIEW, verified=None)]),
+                 "does not lead to it now": self.plan(asked(), views=[dict(VIEW, verified=None)]),
                  'bid_item_id is "33.02"': self.plan(asked(bid_item_id="33.02"))}
         for words, path in cases.items():
             with self.subTest(words=words):
@@ -274,6 +304,35 @@ class NotQuietlyTests(JobCase):
                 self.assertNotIn("| 33.01 | 50 m |", text)
         self.assertIn("corrected   S-1: bid item 33.02", self.run_it("propose", "--by", "agent"))
         self.assertIn("| 33.02 | 50 m | S-1 |", self.run_it("report"))
+
+    def test_second_round_in_the_same_or_another_file(self):
+        """Rows measured in the first round are no surprise in the second one, unless they were changed."""
+        self.measured()
+        self.run_it("candidates", "--plan", self.plan(asked(), asked("S-2", near=OTHER)))
+        self.run_it("propose", "--by", "agent")
+        self.assertRegex(self.run_it("dry-run"), "not to draw +NATIVE1")
+        one, two = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m")
+        moved = ("DUCT | S-1 | synthetic", [RUN[0], [370, 200]], "47.63 m")
+        self.run_it("readback", "--saved", self.saved(moved, two), "--by", "agent", "--host-version", VERSION, code=1)
+        self.assertIn("it is MEASURED with 50.00 m, but the file that was read last says something else: 47.63 m",
+                      self.run_it("report", code=1))
+        self.run_it("readback", "--saved", self.saved(one, two), "--by", "agent", "--host-version", VERSION)
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        text = self.run_it("look", "--plan-id", "S-2", "--by", "agent")
+        self.assertIn("saved-2-", text)  # the picture of the file that its number came from, not of the last one
+        self.assertIn("| 33.01 | 100 m | S-1, S-2 |", self.run_it("report"))
+
+    def test_row_that_left_the_plan_is_mentioned(self):
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("candidates", "--plan", self.plan(asked(), asked("V-1", "VAULT", measurement_type="Count", near=None)), code=1)
+        self.run_it("candidates", "--plan", self.plan(asked()))
+        self.assertIn("V-1 was in an earlier takeoff plan and is not in this one", self.run_it("report", code=1))
+
+    def test_plan_that_is_ambiguous_now(self):
+        self.measured()
+        self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+        self.run_it("candidates", "--plan", self.plan(asked(near=[[100, 230], [383.4646, 230]])), code=1)
+        self.assertIn("does not lead to it now", self.run_it("report", code=1))
 
     def test_small_quantity_does_not_look_like_zero(self):
         self.assertEqual([takeoff.amount(value, "m") for value in (0.004, 0.5, 1, 73.398, None)],
@@ -407,6 +466,8 @@ class BrokenAndEditedTests(JobCase):
         picture.write_bytes(content[:-1])
         self.assertIn("gone or was changed", self.run_it("look", "--plan-id", "S-1", "--by", "agent", code=2))
         picture.write_bytes(content)
+        for words in (["--value", "50"], ["--evidence", "schedule", "--ref", "row 1", "--value", "nan"]):
+            self.run_it("look", "--plan-id", "S-1", "--by", "agent", *words, code=2)
         self.run_it("look", "--plan-id", "S-1", "--by", "agent")
 
     def test_folder_and_plan_are_checked_first(self):
