@@ -13,6 +13,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import fitz
 
@@ -954,8 +955,11 @@ class CommandTests(BridgeCase):
         common = [register, "--pdf", self.source, "--revision", "A", "--target", self.copy]
         self.assertEqual(self.call("payload", *common, "--out", plan, "--checklist", steps)[0], 0)
         self.assertIn("expected: about 50.00 m", steps.read_text(encoding="utf-8"))
-        code, text = self.call("approve", plan, "--by", "F", "--ref", "SYN-1", "--out", self.file("a.json"))
-        self.assertEqual((code, "typed at a terminal" in text), (2, True))
+        for terminal in (False, True):  # none at all; NUL on Windows, which calls itself one and ends at once
+            with mock.patch("sys.stdin") as stdin, mock.patch("builtins.input", side_effect=EOFError):
+                stdin.isatty.return_value = terminal
+                code, text = self.call("approve", plan, "--by", "F", "--ref", "SYN-1", "--out", self.file("a.json"))
+            self.assertEqual((code, "typed at a terminal" in text), (2, True))
         saved = self.draw(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"))
         common = ["readback", plan, register, "--saved", saved, "--by", "agent", "--host-version", "21.10"]
         receipt, out = self.file("r.json"), self.file("register-2.json")
