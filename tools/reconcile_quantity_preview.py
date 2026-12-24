@@ -20,6 +20,7 @@ TYPES = {"Length": "m", "Area": "m2", "Volume": "m3", "Count": "ea"}
 ELIGIBLE_FOR_PREVIEW = {"QA_CHECKED", "ESTIMATOR_REVIEWED", "APPROVED"}
 # Words in a subject that say a markup is no quantity, as letters() writes them; do_not_sum has to say so too.
 NOT_SUMMED = {"DONOTSUM": "DO NOT SUM", "NOTCOUNTED": "NOT COUNTED", "SUPERSEDED": "SUPERSEDED"}
+REFERENCE = re.compile(r"[\W_]*REFERENCE(?![^\W_])", re.I)  # as the first word only; later it is part of a description
 
 
 def good_hash(value):
@@ -42,6 +43,8 @@ def letters(value):
 
 def not_summed(subject):
     """The label in this subject that says the markup is no quantity, or None."""
+    if isinstance(subject, str) and REFERENCE.match(subject):
+        return "REFERENCE"
     return next((shown for plain, shown in NOT_SUMMED.items() if plain in letters(subject)), None)
 
 

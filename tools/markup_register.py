@@ -30,13 +30,14 @@ from pathlib import Path
 from qa_state_transitions import HUMAN_ONLY_STATES, STATES, check_transition
 from reconcile_quantity_preview import (NOT_SUMMED, TYPES, good_hash, good_id, good_quantity, good_text, letters,
                                         not_summed, receipt_problems)
-from validate_evidence_register import load_json
+from validate_evidence_register import load_json, utf8_output
 
 VERSION = 2
 TEXT = ("subject", "page_label", "source_revision")
 IDENTITY = ("markup_id", "plan_id", *TEXT, "source_sha256", "page_index", "measurement_type", "unit", "do_not_sum")
-OPTIONAL = {"bid_item_id", "station", "created_by", "note", "geometry", "depth_m", "scale", "native_readback",
-            "computed_quantity", "location_check", "independent_evidence"}
+REMARKS = ("bid_item_id", "station", "created_by", "note")
+OPTIONAL = {*REMARKS, "geometry", "depth_m", "scale", "native_readback", "computed_quantity", "location_check",
+            "independent_evidence"}
 # The objects inside a row and all their fields. Another name is refused here too: a cut-out that
 # nobody subtracts must not travel along with the quantity.
 INSIDE = {"geometry": {"points"}, "scale": {"viewport", "box", "resolved", "verified"},
@@ -45,6 +46,7 @@ INSIDE = {"geometry": {"points"}, "scale": {"viewport", "box", "resolved", "veri
                               "quantity", "points"},
           "location_check": {"image_sha256", "on_intended_feature", "checked_by"},
           "independent_evidence": {"kind", "ref", "value"}}
+SEVERAL = {"points", "box", "resolved", "verified"}  # of all these fields, the ones that hold more than a single value
 # What an event rests on. A change in one of these fields makes a recorded status stale. MEASURED also
 # rests on a second number that is already there: see digest().
 PROPOSED_ON = (*IDENTITY, "geometry", "depth_m")
@@ -328,7 +330,7 @@ def review_errors(review, recorded, evidence_at):
 
 
 def inside_errors(row):
-    """Objects inside a row: each one absent or an object, without a field that nobody reads."""
+    """Objects inside a row: each one absent or an object, without a field or a list that nobody reads."""
     errors = []
     for path, known in INSIDE.items():
         value = row
@@ -336,6 +338,8 @@ def inside_errors(row):
             value = value.get(name) if isinstance(value, dict) else None
         if isinstance(value, dict):
             errors += [f"unknown field: {path}.{name}" for name in sorted(map(str, set(value) - known))]
+            errors += [f"{path}.{name}: expected a single value" for name in sorted(known - SEVERAL)
+                       if isinstance(value.get(name), (dict, list))]
         elif value is not None:
             errors.append(f"{path}: expected an object")
     return errors
@@ -353,6 +357,7 @@ def row_errors(row):
                 for name in sorted(map(str, names))]
     errors = inside_errors(row) + [f"{key}: required text" for key in TEXT if not good_text(row[key])]
     errors += [f"{key}: required text without padding" for key in ("markup_id", "plan_id") if not good_id(row[key])]
+    errors += [f"{key}: expected text" for key in REMARKS if not isinstance(row.get(key), (str, type(None)))]
     if not good_hash(row["source_sha256"]):
         errors.append("source_sha256: expected 64 hex digits")
     if type(row["page_index"]) is not int or row["page_index"] < 0:
@@ -365,10 +370,14 @@ def row_errors(row):
         errors.append("do_not_sum: expected true or false")
     elif row["do_not_sum"] != bool(not_summed(row["subject"])) \
             or (not row["do_not_sum"] and "QACHECK" in letters(row["subject"])):
-        errors.append(f"do_not_sum and the label in the subject ({', '.join(NOT_SUMMED.values())}) contradict each other")
-    other = part(row, "independent_evidence").get("value")
-    if other is not None and not good_quantity(other):
-        errors.append("independent_evidence.value: expected a number above zero")
+        errors.append(f"do_not_sum and the label in the subject ({', '.join(NOT_SUMMED.values())}, or REFERENCE as the "
+                      "first word) contradict each other")
+    errors += [f"{key}: expected a number above zero" for key, value in (
+        ("computed_quantity", row.get("computed_quantity")),
+        ("independent_evidence.value", part(row, "independent_evidence").get("value")))
+        if value is not None and not good_quantity(value)]
+    if row.get("depth_m") is not None and not (kind == "Volume" and good_quantity(row["depth_m"])):
+        errors.append("depth_m: a number above zero, and only for a volume")
     scale = part(row, "scale")
     if part(scale, "verified") and not part(scale, "resolved"):
         errors.append("scale is marked verified but not resolved")
@@ -556,8 +565,7 @@ def main(argv=None):
     for name in ("reviewer", "decision-ref", "decided-on"):
         write.add_argument("--" + name, help="only for a decision made by a person")
     args = parser.parse_args(argv)
-    if hasattr(sys.stdout, "reconfigure"):  # a pipe on Windows has the system code page and stops at other letters
-        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+    utf8_output()
     try:
         register = load_json(args.register)
         if args.command == "check":

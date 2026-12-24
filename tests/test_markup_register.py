@@ -383,6 +383,25 @@ class RegisterTests(RegisterCase):
                     holder = item[outer[0]] if outer else item
                     holder[last] = value or dict(holder[last], cutouts=[SQUARE])
                     self.assertIn(words, " ".join(validate(register(item))[0]))
+        # A cut-out can also sit inside a field that is known.
+        for value in ({"cutouts": SQUARE, "deduct_m2": 112}, [112], 112):
+            for name in ("bid_item_id", "station", "created_by", "note"):
+                with self.subTest(name=name, value=value):
+                    self.assertEqual(validate(register(row(**{name: value})))[0], [f"markups[0]: {name}: expected text"])
+        for value in ({"gross": 625, "deduct_m2": 112}, [625, -112]):
+            for name in ("computed_quantity", "depth_m"):
+                with self.subTest(name=name, value=value):
+                    self.assertIn(f"markups[0]: {name}: ", " ".join(validate(register(row(**{name: value})))[0]))
+            for path in ("scale.viewport", "scale.resolved.read_from", "scale.verified.known_m", "native_readback.quantity",
+                         "location_check.checked_by", "independent_evidence.ref"):
+                with self.subTest(path=path, value=value):
+                    item = holder = row()
+                    *outer, last = path.split(".")
+                    for name in outer:
+                        holder = holder[name]
+                    holder[last] = value
+                    self.assertEqual(validate(register(item))[0], [f"markups[0]: {path}: expected a single value"])
+        self.assertIn("depth_m: a number above zero", " ".join(validate(register(drawn("Area", SQUARE, 625, depth_m=2)))[0]))
 
     def test_one_register_holds_one_source_one_revision_and_each_markup_once(self):
         first = take(row(), "AI_PROPOSED")
@@ -396,8 +415,10 @@ class RegisterTests(RegisterCase):
 
     def test_qa_only_markup_never_becomes_a_quantity(self):
         for change in ({"do_not_sum": True}, {"subject": "QA CHECK - DO NOT SUM | sample"}, {"subject": "qa-check: run"},
-                       {"subject": "NOT COUNTED - drawn twice"}, {"subject": "SUPERSEDED by S-M7"}):
+                       {"subject": "NOT COUNTED - drawn twice"}, {"subject": "SUPERSEDED by S-M7"},
+                       {"subject": "REFERENCE - counted on sheet C-201 | Duct"}):
             self.assertIn("contradict", " ".join(validate(register(row(**change)))[0]))
+        self.assertEqual(validate(register(take(row(subject="DUCT | reference point 4 to 5"), "AI_PROPOSED"))), ([], []))
         sample = take(row(do_not_sum=True, subject="QA CHECK - DO NOT SUM | sample"), "AI_PROPOSED", "MEASURED")
         self.assertIsNone(check(register(sample))["rows"][0]["measured_quantity"])
         self.refused(sample, "QA_CHECKED", "DO NOT SUM")

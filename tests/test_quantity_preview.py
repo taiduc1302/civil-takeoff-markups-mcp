@@ -236,13 +236,20 @@ class PreviewTests(unittest.TestCase):
         """
         for subject, label in (("NOT COUNTED - drawn twice | was DUCT | S-M9", "NOT COUNTED"), ("not_counted", "NOT COUNTED"),
                                ("SUPERSEDED by L-1", "SUPERSEDED"), ("PIPE 300 PVC, fittings not counted", "NOT COUNTED"),
-                               ("PIPE 300, replaces superseded run 4", "SUPERSEDED")):
+                               ("PIPE 300, replaces superseded run 4", "SUPERSEDED"),
+                               ("REFERENCE - counted on sheet C-201", "REFERENCE"), ("[reference_only] pipe", "REFERENCE")):
             with self.subTest(subject):
                 r = preview_quantities(doc(line("L-1"), line("L-2", 40, subject=subject, do_not_sum=True)), SOURCE)
                 self.assertEqual((r["preview_totals"][0]["quantity"], len(r["excluded"])), (10, 1))
                 r = preview_quantities(doc(line("L-1"), line("L-2", 40, subject=subject)), SOURCE)
                 self.assertEqual((r["result"], r["preview_totals"], r["excluded"]), ("BLOCKED", [], []))
                 self.assertIn(f"subject says {label} but do_not_sum is false", " ".join(r["unresolved"]))
+
+    def test_reference_is_a_label_only_as_the_first_word(self):
+        for subject in ("PIPE 300 | reference sheet C-201", "REFERENCED on C-201 | pipe", "CROSS-REFERENCE 4 | pipe"):
+            with self.subTest(subject):
+                r = preview_quantities(doc(line("L-1"), line("L-2", 40, subject=subject)), SOURCE)
+                self.assertEqual((r["preview_totals"][0]["quantity"], r["excluded"]), (50, []))
 
     def test_subject_that_is_not_text_blocks_instead_of_hiding_its_label(self):
         for subject in (["QA CHECK - DO NOT SUM"], {"text": "QA CHECK - DO NOT SUM"}, 7):

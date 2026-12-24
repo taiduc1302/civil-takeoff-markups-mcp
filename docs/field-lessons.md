@@ -74,7 +74,7 @@ These are procedures. Nothing in this repository enforces them yet unless a tool
 
 **Overlap-test lines as well as polygons.** New edge lines sat on top of existing ones, and at shared joints both neighbours were drawn with full perimeters: four cuts where the method needs two. Overlapping polygons of one item summed to nearly twice their union. Fix the geometry, never the total: a deduction kept in a spreadsheet leaves the wrong markup on the sheet.
 
-**The same ground on several drawing sets is counted on one.** A patch drawn on two utility drawings was counted twice, three times in one day in different forms, and each was found only by a second reader of the saved files. An overlap check that works within one sheet cannot see this. Name the owning sheet in the subject and mark the copies on other sheets as reference.
+**The same ground on several drawing sets is counted on one.** A patch drawn on two utility drawings was counted twice, three times in one day in different forms, and each was found only by a second reader of the saved files. An overlap check that works within one sheet cannot see this. Name the owning sheet in the subject and mark the copies on other sheets as reference: `REFERENCE` as the first word of the subject, and `do_not_sum` in the register row.
 
 **The pay item comes from the drawing's hatch.** Surface items were assigned from a background fill instead of the vector hatch read against the legend, and the check meant to catch it compared our polygons with our own earlier polygons. Every geometric check references the drawing's linework or hatch.
 
