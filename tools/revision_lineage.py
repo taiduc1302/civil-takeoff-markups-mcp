@@ -472,6 +472,18 @@ def sent_back_between(row, between, registers):
             if plan_name(other) == plan_name(row) for event in other["events"] if event["to"] == "REJECTED-REWORK"]
 
 
+def other_between(row, between, registers):
+    """Which values this plan row has on the revisions in between, if they are not the same."""
+    texts = []
+    for entry in between:
+        for other in registers.get(entry["revision"], {}).get("markups", ()):
+            if plan_name(other) == plan_name(row):
+                found = [text for text in apart(row, other) if text not in ("same geometry", "no two quantities to compare")
+                         and not re.fullmatch(r"quantity \S+ \S+ on both", text)]
+                texts += [f"on revision {entry['revision']} it has other values: {'; '.join(found)}"] if found else []
+    return texts
+
+
 def compare_revisions(lineage, registers, old, new=None, pdfs=None):
     """What a newer revision means for every measurement of an older one. Nothing is taken over.
 
@@ -513,7 +525,7 @@ def compare_revisions(lineage, registers, old, new=None, pdfs=None):
                      "reasons": (state["reasons"] or [f"the sheet is the same, but this was measured on revision "
                                                       f"{old_entry['revision']}; it does not count for "
                                                       f"{new_entry['revision']}"])
-                     + sent_back_between(row, between, registers),
+                     + sent_back_between(row, between, registers) + other_between(row, between, registers),
                      "before": side(row, row["markup_id"] in done),
                      "now": [dict(side(other, other["markup_id"] in done_there), differences=apart(row, other))
                              for other in twins] or f"not in the register of revision {new_entry['revision']}"})
@@ -547,7 +559,7 @@ def carry_over(lineage, registers, old, plan_ids, by, at, onto=None):
     between = lineage["revisions"][lineage["revisions"].index(old_entry) + 1:-1]
     problems = [f"the register of revision {entry['revision']} is missing, so it is not known what was sent back there"
                 for entry in between if entry["registers"] and entry["revision"] not in registers]
-    proposals = []
+    proposals, notes = [], []
     for plan_id in dict.fromkeys(plan_ids):
         rows = [row for row in registers[old]["markups"] if row["plan_id"] == plan_id]
         if len(rows) != 1:
@@ -564,6 +576,8 @@ def carry_over(lineage, registers, old, plan_ids, by, at, onto=None):
             reason = [event["reason"] for event in row["events"] if event["to"] == "REJECTED-REWORK"][-1]
             problems.append(f"{plan_id}: it was sent back on revision {old}: {reason}")
         else:
+            others = other_between(row, between, registers)
+            notes += [f"{plan_id}: {text}; those of revision {old} were taken" for text in others]
             kept = {key: row[key] for key in ("plan_id", "subject", "measurement_type", "unit", "do_not_sum", "page_label",
                                               "geometry", "bid_item_id", "station") if row.get(key) is not None}
             proposals.append(dict(
@@ -571,10 +585,12 @@ def carry_over(lineage, registers, old, plan_ids, by, at, onto=None):
                 note=f"geometry carried over from revision {old}: markup {row['markup_id']}, register SHA-256 "
                      f"{old_entry['registers'][-1]['sha256']}. Nothing else was copied"
                      + (", not the depth either" if row.get("depth_m") is not None else "")
-                     + ("; " + "; ".join(reasons) if reasons else "")))
+                     + ("; " + "; ".join(reasons + others) if reasons or others else "")))
     if problems:
         raise ValueError("; ".join(problems))
-    return add_proposals(onto, proposals, by, at)
+    register, report = add_proposals(onto, proposals, by, at)
+    report["notes"] += notes
+    return register, report
 
 
 # ---- commands ----

@@ -552,6 +552,20 @@ class CarryTests(ThreeRevisions):
             carry()
         self.assertIn("it was sent back on revision B: this is the abandoned pipe", line["reasons"])
 
+    def test_other_values_on_a_revision_in_between_are_named(self):
+        before = row("S-D1", DRAIN, 25, 1, "C-102", "A", "a" * 64)
+        alike = row("S-D1", DRAIN[::-1], 25, 1, "C-102", "B", "b" * 64)
+        carry, line = self.three_alike(before, alike)
+        self.assertEqual((carry()[1]["notes"], len(line["reasons"])), ([], 1))
+        other = dict(row("S-D1", MAIN_A, 50, 1, "C-102", "B", "b" * 64), bid_item_id="33.99")
+        carry, line = self.three_alike(before, other)
+        words = ('on revision B it has other values: quantity 25 m, now 50 m (+25.00, +100.0%); another geometry; '
+                 'bid_item_id was "33.01", now "33.99"')
+        carried, report = carry()
+        self.assertEqual((report["result"], report["notes"]), ("ADDED", [f"S-D1: {words}; those of revision A were taken"]))
+        self.assertIn(words, carried["markups"][0]["note"])
+        self.assertIn(words, line["reasons"])
+
     def test_geometry_that_was_sent_back_and_never_moved_is_not_carried(self):
         before = row("S-D1", DRAIN, 25, 1, "C-102", "A", "a" * 64)
         other_scale = copy.deepcopy(before)
