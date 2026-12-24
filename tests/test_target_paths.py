@@ -739,6 +739,11 @@ class ViewTests(PathCase):
             "cannot read: 'DETAIL 1:1:20'": (self.drawing(text(200, 350, "DETAIL 1:1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'DETAIL A 1:20'": (self.drawing(text(200, 350, "DETAIL A 1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'SLOPE DETAIL 1:20'": (self.drawing(text(200, 350, "SLOPE DETAIL 1:20")), [PLAN, DETAIL], RUN),
+            "prints another scale: 'TAPERED INLET 1:20'":
+                (self.drawing(text(200, 350, "TAPERED INLET 1:20")), [PLAN, DETAIL], RUN),
+            "prints another scale: 'SLOPE PROTECTION 1:20'":
+                (self.drawing(text(200, 350, "SLOPE PROTECTION 1:20")), [PLAN, DETAIL], RUN),
+            "prints another scale: 'SLOPE 2 1:20'": (self.drawing(text(200, 350, "SLOPE 2 1:20")), [PLAN, DETAIL], RUN),
             "prints another scale: 'SECTION A-A (1:10)'":
                 (self.drawing(text(200, 350, r"SECTION A-A \(1:10\)")), [PLAN, DETAIL], RUN),
             "prints another scale: '1/2\" = 1":
@@ -760,6 +765,8 @@ class ViewTests(PathCase):
     def test_notes_that_do_not_speak_against_a_scale(self):
         for name, extra, plan in (("slope", text(200, 350, "SLOPE 1:3"), "SCALE 1:500"),
                                   ("batter", text(200, 350, "BATTER 1:1.5 MAX"), "SCALE 1:500"),
+                                  ("other words of a slope", text(200, 350, r"SIDE SLOPES 1:3 \(33%\) OR FLATTER, TYP.")
+                                   + text(200, 330, "H:V = 1:2"), "SCALE 1:500"),
                                   ("two texts far apart", text(60, 350, "DO NOT") + text(200, 250, "SCALE BAR"), "SCALE 1:500"),
                                   ("title block", text(200, 350, "DO NOT SCALE DRAWING"), "SCALE 1:500"),
                                   ("title block for a view without a note", text(520, 390, "SCALE 1:500"), "PLAN"),

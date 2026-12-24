@@ -701,9 +701,11 @@ LIKE_A_SCALE = re.compile(r"\d\s*:\s*1\s*:\s*\d|\d\s*(?:\"|\u201d|'')\s*=\s*\d")
 NO_SCALE_BEGINS = re.compile(r"\b(?:NO|NOT|NOT[\s-]+DRAWN|NOT[\s-]+(?:DRAWN[\s-]+)?TO)[\s-]*$", re.I)
 NO_SCALE_GOES_ON = re.compile(r"(?:DRAWN|TO|SCALE)\b", re.I)
 EXAGGERATED = re.compile(r"\bEXAG", re.I)  # the scale up is another one than the scale across
-SLOPE = re.compile(r"\b(?:SLOPE[SD]?|BATTER(?:ED)?|TAPER(?:ED)?|CROSSFALL|BEVEL|CHAMFER|SPLAY|H\s*:\s*V|V\s*:\s*H)\b", re.I)
+RISE = re.compile(r"\b(?:H\s*:\s*V|V\s*:\s*H)\b|\bSLOPE[SD]?\b|\bBATTER(?:S|ED)?\b|\bTAPER(?:S|ED)?\b|\bCROSSFALL\b|"
+                  r"\bBEVEL\b|\bCHAMFER\b|\bSPLAY\b", re.I)
+WITH_A_SLOPE = re.compile(r"\b(?:MAX|MIN|MAXIMUM|MINIMUM|TYP|APPROX|AT|OR|SIDE|CUT|FILL|EXISTING|FLATTER|STEEPER)\b|"
+                          r"\d+(?:\.\d+)?\s*%", re.I)
 DRAWING = re.compile(r"\b(?:SCALES?|DETAILS?|SECTIONS?|PLANS?|PROFILES?|ELEVATIONS?|VIEWS?|INSETS?)\b", re.I)
-AXIS = re.compile(r"\b(?:H|V|HOR|HORIZ|HORIZONTAL|VER|VERT|VERTICAL)\b", re.I)
 
 
 def printed_ratios(text):
@@ -739,17 +741,16 @@ def _over_lines(lines):
 def scale_notes(report):
     """What the page prints about scales: text, box in PDF user space, ratios, and whether it says "not to scale".
 
-    1:3 can also be a slope. A ratio below 1:50 is taken for one only if the text has a word for a slope and none for
-    a drawing. It is then listed as "maybe a slope" and does not block anything. Every other ratio is a scale.
+    1:3 can also be a slope. A ratio below 1:50 is taken for one only if the text has a word for a slope and nothing
+    else but words such as MAX, because TAPERED INLET 1:20 is the title of a detail. It is then listed as "maybe a slope" and does not block anything. Every other ratio is a scale.
     """
     notes = []
     split = [{"text": text, "bbox": box} for text, box in _over_lines(report["text_lines"])]
     for line in report["text_lines"] + split:
         text, ratios = line["text"], printed_ratios(line["text"])
         never = bool(NO_SCALE.search(text))
-        rest = FEET.sub("", METRIC.sub("", RATIO.sub("", text)))
-        slope = ratios and max(ratios) < 50 and len(RATIO.findall(text)) == len(ratios) and SLOPE.search(rest) \
-            and not DRAWING.search(rest) and not AXIS.search(rest)
+        slope = ratios and max(ratios) < 50 and RISE.search(text) \
+            and not re.search(r"\w", WITH_A_SLOPE.sub(" ", RISE.sub(" ", RATIO.sub(" ", text))))
         exaggerated = bool(EXAGGERATED.search(text))
         unread = not ratios and not never and bool(NUMBER_BY_SCALE.search(text)
                                                    or DRAWING.search(text) and LIKE_A_SCALE.search(text))

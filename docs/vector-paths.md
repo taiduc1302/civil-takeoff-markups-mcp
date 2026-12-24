@@ -53,7 +53,7 @@ A length is given only if the whole line lies in exactly one view, that view pas
 - `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile (also in the short form `1:500/100`), a note about exaggeration, or a scale note that the tool cannot read;
 - no scale printed at this view, and only other scales elsewhere on the sheet.
 
-`1:3` can also be a slope. A ratio below 1:50 is listed as "maybe a slope" and blocks nothing only if its text has a word such as slope, batter or taper and none such as detail, section or scale. Every other ratio, and every `1/2" = 1'-0"`, counts as a scale.
+`1:3` can also be a slope. A ratio below 1:50 is listed as "maybe a slope" and blocks nothing only if its text is a word such as slope, batter or taper, alone or with words such as max, typ, side or a percentage. `TAPERED INLET 1:20` is the title of a detail. Every other ratio, and every `1/2" = 1'-0"`, counts as a scale.
 
 **The known length is typed in.** The tool checks that it fits the ratio. It does not check that a scale bar or a dimension is drawn between its two points; `basis` says what a person has to look at.
 
