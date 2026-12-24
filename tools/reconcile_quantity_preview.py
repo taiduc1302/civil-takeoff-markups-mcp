@@ -13,7 +13,7 @@ import re
 import sys
 from collections import defaultdict
 
-from validate_evidence_register import load_json, validate
+from validate_evidence_register import load_json, utf8_output, validate
 
 HASH = re.compile(r"[a-fA-F0-9]{64}\Z")
 TYPES = {"Length": "m", "Area": "m2", "Volume": "m3", "Count": "ea"}
@@ -170,6 +170,7 @@ def preview_quantities(register, source_control):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    utf8_output()
     if len(argv) != 2:
         print("Usage: python tools/reconcile_quantity_preview.py register.json current_source.json")
         return 2

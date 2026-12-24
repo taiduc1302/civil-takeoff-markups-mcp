@@ -84,12 +84,13 @@ def verify_pdf_source(register, pdf_path, current_revision):
 
 
 def main(argv=None):
+    from validate_evidence_register import load_json, utf8_output, validate
     argv = sys.argv[1:] if argv is None else argv
+    utf8_output()
     if len(argv) != 3:
         print("Usage: python tools/verify_source_register.py register.json source.pdf CURRENT_REVISION")
         return 2
     try:
-        from validate_evidence_register import load_json, validate
         register = load_json(argv[0])
         invalid, pending = validate(register)
         if invalid:

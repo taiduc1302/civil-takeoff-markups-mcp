@@ -11,6 +11,8 @@ import sys
 from datetime import date
 from pathlib import Path
 
+from validate_evidence_register import utf8_output
+
 REQUIRED_CHECKS = (
     "permit_requirements",
     "local_code_and_zoning",
@@ -113,6 +115,7 @@ def validate(data):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    utf8_output()
     if len(argv) != 1:
         print(__doc__)
         return 2
