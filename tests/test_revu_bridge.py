@@ -844,6 +844,24 @@ class ReadbackTests(BridgeCase):
         updated = record(register, receipt, "agent")[0]
         self.assertIn("no such row", record(updated, receipt, "agent")[2][0]["why"])  # not a second time
 
+    def measured(self, **options):
+        """A row that a person drew, and that was read back from saved.pdf as HAND0."""
+        register, receipt = self.hand(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"), **options)
+        return record(register, receipt, "agent", AT)[0]["markups"][0]
+
+    def test_old_markup_of_a_row_that_was_corrected_is_an_old_version(self):
+        """The id of a measured row is the one of its markup. Drawn again, the row must not vouch for the old one."""
+        sent_back = add_event(self.measured(start=self.copy), "REJECTED-REWORK", "agent", AT, reason="wrong trench")
+        moved = [[100, 220], [383.4646, 220]]
+        corrected = add_event(dict(sent_back, geometry={"points": moved}), "AI_PROPOSED", "agent", AT)
+        replaced = self.row(pts=moved, markup_id="IN-ITS-PLACE")
+        shutil.copy(self.dir / "saved.pdf", self.copy)
+        for name, rows in (("corrected", [corrected]), ("replaced", [sent_back, replaced])):
+            with self.subTest(name=name):
+                self.refused("OLD_VERSION", self.plan, self.register(*rows))
+                self.refused("OLD_VERSION", self.plan, self.register(*rows), self.host())
+                self.assertEqual(make_plan(self.register(*rows), self.source, "A", self.fresh_copy())["operations"][0]["points"], moved)
+
     def test_real_example_of_this_repository(self):
         """synthetic_sheet_marked.pdf was saved by the real program; version and connector were not written down."""
         register = json.loads((ROOT / "examples/markup_register_synthetic.json").read_text(encoding="utf-8"))

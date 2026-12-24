@@ -193,8 +193,10 @@ def copy_refusals(source, target, register, rows, by_hand):
         return []
     found = [problem("document", "WRONG_CONTENT", f"the working copy: {text}")
              for text in same_sheets(source, target, {row["page_index"] for row in rows})]
-    known = {row["markup_id"] for row in register["markups"]} | {
-        operation_id(row) for row in register["markups"] if points(part(row, "geometry"))}
+    # A row that was sent back vouches for no markup, and one that is drawn now only for its new geometry.
+    valid = [row for row in register["markups"] if status_of(row) != "REJECTED-REWORK"]
+    known = {row["markup_id"] for row in valid if row not in rows} | {
+        operation_id(row) for row in valid if points(part(row, "geometry"))}
     drawn, saved = {operation_id(row) for row in rows}, read_saved(target)
     for mark in saved["markups"] + saved["grouped_or_replies"]:
         name = operation_in(mark["subject"])

@@ -34,6 +34,8 @@ Before anything is sent, the bridge looks for the id in the document and in its 
 | `WRONG_ID` | another markup than the host named, or one that may be there without its operation id, also after a run that broke off. It is not sent again; a person looks |
 | `NOT_SENT` | an earlier one has to be settled first |
 
+A row that was measured, sent back and corrected is a new proposal with a new id. Its old markup has to go first: a person removes it from the copy, or the row is drawn into a fresh copy.
+
 A second run on the same copy is refused while the first one is writing. A run that was killed leaves `<copy>.lock` behind; a person deletes it.
 
 ### Whose problem an error is
