@@ -179,6 +179,7 @@ class WholeWayTests(JobCase):
         self.run_it("dry-run")
         marked = ROOT / "examples/synthetic_sheet_marked.pdf"
         text = self.run_it("readback", "--saved", marked, "--by", "agent", code=1)
+        self.assertIn("Taken as: a person drew it (GUI)", text)
         self.assertIn("exact version of the program", text)
         self.assertEqual(set(self.statuses().values()), {"AI_PROPOSED"})
         self.assertEqual(self.run_it("report", code=1).count("| UNVERIFIED |"), 5)

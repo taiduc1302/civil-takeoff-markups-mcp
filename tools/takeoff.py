@@ -550,7 +550,9 @@ def readback(args):
     lines += [f"{WORDS[status_of(before[plan_name(item)])]:<9} {item['plan_id']}: {item['why']}" for item in changed]
     lines += [f"not planned: {item['subject']}" for item in extra]
     waiting = any(row and status_of(row) == "MEASURED" for row in after.values())
-    return lines + [f"{len(measured)} row(s) became MEASURED. {receipt['warning']}",
+    drew = "a person drew it (GUI)" if args.created_by == "GUI" else "an agent sent it over its own connection (MCP)"
+    return lines + [f"Taken as: {drew}. If that is wrong, say so with --created-by.",
+                    f"{len(measured)} row(s) became MEASURED. {receipt['warning']}",
                     "Next: look at the pictures saved-*.png, then: takeoff.py look JOB --plan-id ID --by NAME" if waiting else
                     "Next: takeoff.py report JOB"], bool(still_open or changed or extra)
 
