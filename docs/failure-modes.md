@@ -47,7 +47,7 @@ It recurred later: a connector update changed the accepted payload shape, and no
 
 ## Reconcile against what the sheet claims
 
-Where a drawing carries a schedule of run lengths, every measured run is compared with it. Most agree within a metre.
+Where a drawing carries a schedule of run lengths, every measured run is compared with it. Most agree. A difference of more than 1 percent, or of more than a metre on a long run, is a disagreement.
 
 When one does not, the agent does not pick a winner. It flags `CHECK`, shows both numbers, and the difference becomes a question for a person — and sometimes for the designer, because occasionally the drawing is the one that is wrong.
 

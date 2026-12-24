@@ -16,7 +16,7 @@ any of these -> REJECTED-REWORK -> (AI_PROPOSED | MEASURED)
 | `APPROVED` | Cleared for use in an estimate | **person only** |
 | `REJECTED-REWORK` | Sent back, with a reason in the register | agent or person; after `APPROVED` **person only** |
 
-The register keeps every step. If the scale, the source, the geometry or the quantity changes later, the status is stale: the row has to be sent back and measured again. A row that was sent back stays open until something in it has changed and it is recorded again.
+The register keeps every step. If the scale, the source, the geometry or the quantity of a measured row changes later, the status is stale: the row has to be sent back and measured again. A row that was sent back stays open until something in it has changed and it is recorded again. As long as its geometry is still the same, a person has to confirm it as well.
 
 ## Why the last two are closed to automation
 

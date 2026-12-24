@@ -93,7 +93,7 @@ python tools/markup_register.py check examples/markup_register_synthetic.json --
 # exits 1: CHECK, the schedule says 75.0 m and the markup 73.4 m
 ```
 
-It refuses a quantity without a tested scale and shows when the evidence behind a status has changed. It **cannot** authenticate a reviewer or prove that a quantity came from a live Revu session. See [docs/markup-register-v2.md](docs/markup-register-v2.md). Files in the older [version 1](docs/evidence-register-v1.md) can still be read with `tools/validate_evidence_register.py`.
+It refuses a measured length, area or volume without a tested scale, and it shows when the evidence behind one has changed. It **cannot** authenticate a reviewer or prove that a quantity came from a live Revu session. See [docs/markup-register-v2.md](docs/markup-register-v2.md). Files in the older [version 1](docs/evidence-register-v1.md) can still be read with `tools/validate_evidence_register.py`.
 
 ## The three rules
 

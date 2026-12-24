@@ -4,14 +4,16 @@
     python tools/markup_register.py check register.json [--since older.json] [--pdf sheet.pdf --revision A]
     python tools/markup_register.py event register.json --markup ID [ID ...] --to MEASURED --by NAME --out new.json
 
-The status of a markup is the last entry of its event list; there is no status field
-to type in. Each event stores a digest of the evidence it was recorded on, so a later
-change of scale, source, geometry or quantity makes that status stale. One register
-belongs to one source PDF and revision. Coordinates are in PDF user space: points, y up.
+The status of a markup is the last entry of its event list; there is no status field.
+Each event stores a digest of the evidence it was recorded on. If the scale, the source,
+the geometry or the quantity of a MEASURED row changes later, its status is stale. One
+register belongs to one source PDF and revision. Coordinates are in PDF user space:
+points, y up.
 
 This finds records that are incomplete, out of date or contradict themselves. It cannot
-tell who wrote them, whether a readback really came from Revu, or whether a markup lies
-on the right feature, and it never reports a quantity as approved.
+tell whether what somebody typed into the file is true: who wrote it, whether a readback
+came from Revu, whether a markup lies on the right feature. It never reports a quantity
+as approved.
 
 Exit codes: 0 every row has the evidence for its status, 1 something is open or a
 person has to confirm it, 2 malformed or refused.
