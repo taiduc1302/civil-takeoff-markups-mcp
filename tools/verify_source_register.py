@@ -59,7 +59,8 @@ def verify_pdf_source(register, pdf_path, current_revision):
             errors.append(f"markups[{i}]: expected object")
             continue
         reasons = []
-        if row.get("source_sha256") != digest:
+        recorded = row.get("source_sha256")
+        if not isinstance(recorded, str) or recorded.lower() != digest:
             reasons.append("source SHA-256 differs from current PDF")
         if row.get("source_revision") != current_revision:
             reasons.append("source revision differs from controlled revision")

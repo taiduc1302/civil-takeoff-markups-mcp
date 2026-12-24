@@ -12,6 +12,7 @@ from pathlib import Path
 import fitz
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from validate_evidence_register import validate
 from verify_source_register import main, verify_pdf_source
 
 
@@ -148,6 +149,13 @@ class SourceRegisterTests(unittest.TestCase):
         self.row.update(source_sha256=hashlib.sha256(plain.read_bytes()).hexdigest(), page_label="1")
         match = verify_pdf_source(self.register, plain, "A")["matched"][0]
         self.assertEqual(match["page_label_source"], "page_number_fallback")
+
+    def test_hash_letter_case_neither_blocks_a_match_nor_hides_a_duplicate(self):
+        upper = self.full_row(source_sha256=self.hash.upper())
+        self.assertTrue(verify_pdf_source({"schema_version": 1, "markups": [upper]}, self.pdf, "A")["source_match"])
+        errors, _ = validate({"schema_version": 1, "markups": [self.full_row(), upper]})
+        self.assertTrue(any("duplicate" in e for e in errors), errors)
+
 
 if __name__ == "__main__":
     unittest.main()
