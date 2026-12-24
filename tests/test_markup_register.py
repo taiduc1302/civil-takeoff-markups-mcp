@@ -640,6 +640,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.run_main("check", third, "--since", second)[0], 0)
         self.assertEqual(self.run_main("check", second, "--since", third)[0], 2)
 
+    def test_a_revision_without_its_pdf_is_refused(self):
+        """Nothing would read it, and a register of revision A would pass for B with exit 0."""
+        first = self.save(register(take(row(), "AI_PROPOSED", "MEASURED")))
+        self.assertEqual(self.run_main("check", first)[0], 0)
+        code, text = self.run_main("check", first, "--revision", "B")
+        self.assertEqual(code, 2)
+        self.assertIn("--pdf and --revision belong together", text)
+
     def test_a_second_ratio_for_one_viewport_is_not_recorded(self):
         half = drawn("Length", [[100, 220], [383.4646, 220]], 25, markup_id="SYN-002", scale=scale_at(250, 47.5, KNOWN))
         half["native_readback"]["native_markup_id"] = "SYN-002"
