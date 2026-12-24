@@ -85,6 +85,15 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(r["result"], "BLOCKED")
         self.assertIn("mixed units", " ".join(r["unresolved"]))
 
+    def test_type_in_the_unit_of_another_type_blocks(self):
+        """Version 1 looks at the unit of a Count only, so 10 m of pipe written as 10 m2 would be added to an area."""
+        area = as_type(line("A-1", 25), "Area", "m2")
+        for kind in ("Length", "Volume"):
+            with self.subTest(kind):
+                r = preview_quantities(doc(area, as_type(line("L-1"), kind, "m2")), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+                self.assertIn("incompatible measurement type/unit", " ".join(r["unresolved"]))
+
     def test_bool_native_receipt_no_longer_suffices(self):
         bad = line("L-1")
         bad["native_readback"] = True
