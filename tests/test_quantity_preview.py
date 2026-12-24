@@ -123,6 +123,31 @@ class PreviewTests(unittest.TestCase):
                 self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
                 self.assertIn("duplicate", " ".join(r["unresolved"]))
 
+    def test_padded_identity_cannot_hide_a_duplicate(self):
+        r = preview_quantities(doc(line("L-1"), line("L-1 ")), SOURCE)
+        self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+
+    def test_one_bid_item_spelled_two_ways_blocks(self):
+        """Otherwise a trailing space splits a total, or hides mixed units under one item."""
+        for spelling in ("SYN-PIPE ", "syn-pipe", " SYN-PIPE"):
+            with self.subTest(spelling):
+                area = as_type(line("A-1", 25, bid_item_id=spelling), "Area", "m2")
+                r = preview_quantities(doc(line("L-1"), area), SOURCE)
+                self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+                self.assertIn("spelled", " ".join(r["unresolved"]))
+
+    def test_qa_only_label_is_recognised_however_it_is_written(self):
+        for subject in ("QA CHECK - DO NOT SUM | A", "qa check - do  not sum", "QA_DO_NOT_SUM", "QA CHECK: DO-NOT-SUM"):
+            with self.subTest(subject):
+                r = preview_quantities(doc(line("L-1"), line("QA", 99, subject=subject)), SOURCE)
+                self.assertEqual(r["preview_totals"][0]["quantity"], 10)
+                self.assertEqual(len(r["excluded"]), 1)
+
+    def test_qa_check_subject_that_claims_to_be_quantity_blocks(self):
+        r = preview_quantities(doc(line("L-1", subject="QA CHECK - sample trace")), SOURCE)
+        self.assertEqual((r["result"], r["preview_totals"]), ("BLOCKED", []))
+        self.assertIn("QA CHECK", " ".join(r["unresolved"]))
+
     def test_nonfinite_quantities_fail_closed(self):
         for val in (float("nan"), float("inf"), -1, None, True):
             with self.subTest(value=val):

@@ -29,6 +29,16 @@ def good_text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+def good_id(value):
+    """Text without padding: "L-1 " and "L-1" would otherwise be two markups."""
+    return good_text(value) and value == value.strip()
+
+
+def letters(value):
+    """Upper-case letters and digits only, so spacing or punctuation cannot hide a label."""
+    return re.sub(r"[\W_]+", "", value).upper() if isinstance(value, str) else ""
+
+
 def good_quantity(value):
     try:
         return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
@@ -51,25 +61,28 @@ def preview_quantities(register, source_control):
     # independent evidence and human decisions are judged there, not twice.
     structural, gaps = validate(register)
     errors, excluded = list(structural), []
-    seen = set()
+    seen, spellings = set(), {}
     buckets = defaultdict(list)
     units_by_item = defaultdict(set)
     for idx, row in enumerate(rows):
         if not isinstance(row, dict):
             continue  # already reported as a structural error
         label = f"row {idx} ({row.get('markup_id', 'no-id')})"
-        if row.get("do_not_sum") is True or "DO NOT SUM" in str(row.get("subject", "")).upper():
+        subject = letters(row.get("subject"))
+        if row.get("do_not_sum") is True or "DONOTSUM" in subject:
             excluded.append(f"{label}: QA-only DO NOT SUM excluded")
             continue
         prefix = f"markups[{idx}]: "
         problems = [gap[len(prefix):] for gap in gaps if gap.startswith(prefix)]
         if not isinstance(row.get("do_not_sum"), bool):
             problems.append("do_not_sum must be explicit boolean")
+        elif "QACHECK" in subject:
+            problems.append("subject says QA CHECK but do_not_sum is false")
         # One native markup is one contribution, whatever plan row or page it is
         # listed under: the same line under two plan ids is still one length.
         markup_id = row.get("markup_id")
-        if not good_text(markup_id) or not good_text(row.get("plan_id")):
-            problems.append("missing contribution identity")
+        if not good_id(markup_id) or not good_id(row.get("plan_id")):
+            problems.append("missing or padded contribution identity")
         elif markup_id in seen:
             problems.append("duplicate contribution")
         else:
@@ -84,6 +97,8 @@ def preview_quantities(register, source_control):
         bid_item = row.get("bid_item_id")
         if not good_text(bid_item):
             problems.append("bid-item mapping unresolved")
+        elif spellings.setdefault(" ".join(bid_item.split()).casefold(), bid_item) != bid_item:
+            problems.append("bid-item mapping unresolved: the same item is spelled another way elsewhere")
         quantity = row.get("computed_quantity")
         if not good_quantity(quantity):
             problems.append("invalid computed quantity")
