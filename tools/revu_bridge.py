@@ -35,7 +35,7 @@ from bridge_host import (AUTHOR, SHAPES, VERSION, Refused, asked, capability_ref
                          document_refusals, file_hash, problem, scale_refusals)
 from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, add_event, differs, digest, drawn_quantity, drawn_twice,
                              fingerprint, moment, part, points, proposal_key, scale_problems, status_of, two_ratios,
-                             validate)
+                             typed_again, validate)
 from reconcile_quantity_preview import good_text, not_summed
 from saved_markups import path_length, read_saved, ring_area
 from validate_candidates import parse_path
@@ -903,8 +903,8 @@ def run(args):
                 "markups": [op["payload"] for op in made["operations"]]}, 0
     plan = checked_plan(load_json(args.plan))
     if args.command == "approve":
-        if not (plan["host"] and plan["host"]["stand_in"]) and not (sys.stdin.isatty() and input(
-                f"Type {args.ref} again to let {len(plan['operations'])} markup(s) be written: ") == args.ref):
+        if not (plan["host"] and plan["host"]["stand_in"]) and not typed_again(
+                args.ref, f"let {len(plan['operations'])} markup(s) be written"):
             raise Refused([problem("approval", "NOT_TYPED", "an approval for the real program is typed at a terminal")])
         made = approve(plan, args.by, args.ref)
         save_new(args.out, made)
