@@ -109,6 +109,5 @@ Limits that this tool adds to those of the others:
 - A changed `station`, or another `kind` or `ref` of the printed number, is not noticed after the row was proposed.
 - `look` keeps the evidence that was typed in, also a wrong number. Check it before you press enter.
 - An area with another view inside its outline is refused; draw the outline around that view. A detail that is not listed under `views` is not noticed.
-- `adopt` does not compare the drawing in the saved file with the one in force; `readback` does.
 - A text in the plan that looks like a path of a computer stops only the last step, `report`. Write file names alone.
 - If `start` is broken off, remove the folder and begin again. If the newest register is deleted, put it back before the next step.

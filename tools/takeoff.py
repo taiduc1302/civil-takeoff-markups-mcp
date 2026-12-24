@@ -38,8 +38,8 @@ from reconcile_quantity_preview import TYPES, good_text
 from register_proposals import add_proposals, as_text, now, plan_name, same_shape, write_new
 from revision_lineage import (add_revision, attach_register, changes_since, compare_revisions, current, earlier, lineage_notes,
                               load_registers, newest, not_from, read_sheets, sha256)
-from revu_bridge import (approve, checklist, make_plan, operation_in, read_back, record, row_refusals, without_operation,
-                         write)
+from revu_bridge import (approve, checklist, make_plan, operation_in, read_back, record, row_refusals, same_sheets,
+                         without_operation, write)
 from revu_bridge import same_shape as paths_agree
 from saved_markups import read_saved
 from target_paths import _hash, _nearest, check_views, choose_path, preview_length, proposed_row
@@ -664,6 +664,9 @@ def adopt(args):
     plan, saved = load_plan(path), read_saved(args.saved)
     if saved["file_sha256"] == job.source["sha256"]:
         raise ValueError("this is the untouched drawing; there is nothing of a person in it")
+    pages = {row["page_index"] for row in plan["rows"] if row["page_index"] < len(job.source["labels"])}
+    if other := same_sheets(job.drawing, args.saved, pages):
+        raise ValueError(f"the saved file: {'; '.join(other)}")
     known, wanted, lines, reports = {plan_name(row) for row in job.rows() if status_of(row) != "REJECTED-REWORK"}, [], [], {}
     for asked in plan["rows"]:
         marks = [mark for mark in saved["markups"] if mark["measurement_type"]

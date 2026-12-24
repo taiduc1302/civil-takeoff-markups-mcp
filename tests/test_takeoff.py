@@ -261,6 +261,13 @@ class ByHandTests(JobCase):
         self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
 
 
+    def test_adopt_refuses_a_file_of_another_drawing(self):
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("candidates", "--plan", self.plan(asked(near=None)), code=1)
+        older = self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m"), source=self.draw_sheet("older.pdf", lines=(RUN,)))
+        self.assertIn("does not show the same drawing", self.run_it("adopt", "--saved", older, "--by", "agent", code=2))
+        self.assertEqual(self.files("register-*"), [])
+
     def test_stretch_that_a_person_drew_ends_where_the_plan_says(self):
         self.sheet = self.draw_sheet("scan.pdf", scan=True)
         self.run_it("start", "--pdf", self.sheet, "--revision", "A")
