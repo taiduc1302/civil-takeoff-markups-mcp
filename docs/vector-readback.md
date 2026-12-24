@@ -1,6 +1,6 @@
 # Independent saved-PDF vector readback (research-stage)
 
-`tools/vector_readback.py` inspects a **saved PDF** using PyMuPDF rather than reusing `tools/build_synthetic_sheet.py`'s generator variables. It prints JSON containing the local source SHA-256, exact zero-based page index, page label, rotation, MediaBox/CropBox, vector primitives and text blocks.
+`tools/vector_readback.py` inspects a **saved PDF** using PyMuPDF rather than reusing `tools/build_synthetic_sheet.py`'s generator variables. It prints JSON containing the local source SHA-256, exact zero-based page index, page label, rotation, MediaBox/CropBox as stored in the file, the visible page area in the coordinates of the vectors, vector primitives and text blocks.
 
 ```bash
 pip install pymupdf

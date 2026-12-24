@@ -26,6 +26,26 @@ Linux / Python 3.13 / PyMuPDF 1.26.7: 6 PASS, 0 FAIL. Test PDF was generated and
 
 Full exact-branch repository suite NOT RUN because GitHub shell clone could not resolve the host in this environment. No Windows, Revu native, Open PDF Studio native, Bluebeam BAX or estimator acceptance was performed.
 
+## Update 2026-12-23: full suite on the exact branch
+
+Windows 11, Python 3.14.6, PyMuPDF 1.28.0, `python -m unittest discover -s tests -v`:
+
+- `83176fcd6`, the head described above: 57 run, OK. This closes the gap stated in the previous paragraph.
+- after the fixes below: 66 run, OK.
+
+Defects found by trying to get a wrong line accepted, each fixed with a regression test:
+
+- With a short anchor, a line drawn across it was accepted: both of its ends lay within the tolerance. The tolerance may now be at most a tenth of the anchor length.
+- A line outside the CropBox was accepted. It is in the file but never on the sheet, and the preview then showed no overlay at all. Both ends must now be inside `visible_rect`, a new field of the reader's report in the coordinates of the vectors.
+- An edge of a closed rectangle, quad or curve between the same ends did not count as ambiguity, because such a shape is stored as one item. It now blocks the selection.
+- The preview drew whatever coordinates the selection record carried. It now reads the PDF again and draws only the line that was hashed at selection.
+- The rotated-page test read its geometry from the unrotated file. The overlay is now compared with the drawn line by pixels for four rotations, with and without a crop and a moved MediaBox (16 combinations); it was already correct in all of them.
+- `vector_readback.py` reported the CropBox with y measured from the top. MediaBox and CropBox are now both as stored in the file.
+
+On `examples/synthetic_sheet.pdf` (589 lines, 38 other vector items) the proposed duct is selected, and its length agrees with the scale and the bend station printed on the sheet to within 0.01 m. An anchor placed midway between the duct and the curb is refused.
+
+Limits that remain: the reader does not report colour or line type, so a white line on white paper, or an existing utility drawn like a proposed one, is a valid candidate. Page boxes are in user units; the vectors already include a page's `/UserUnit`.
+
 ## Remaining issue #4 acceptance
 
 - Extract and join polylines, curves, rectangles and boundaries, not just individual two-point strokes.

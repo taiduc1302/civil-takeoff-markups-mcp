@@ -4,6 +4,8 @@ import hashlib
 import io
 import itertools
 import json
+import math
+import re
 import sys
 import tempfile
 import unittest
@@ -11,7 +13,8 @@ from pathlib import Path
 
 import fitz
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
 from target_vectors import TargetRefusal, choose_line, main, preview_line
 from vector_readback import inspect_pdf
 
@@ -206,6 +209,19 @@ class TargetVectorTests(unittest.TestCase):
                 self.assertIsNotNone(drawn)
                 self.assertIsNotNone(overlay)
                 self.assertLessEqual(max(abs(a - b) for a, b in zip(drawn, overlay)), 2, (drawn, overlay))
+
+    def test_line_on_the_repository_sheet_agrees_with_its_printed_scale_and_station(self):
+        """The expected length comes from text printed on the saved sheet, not from the generator."""
+        report = inspect_pdf(ROOT / "examples" / "synthetic_sheet.pdf")
+        printed = " ".join(block["text"] for block in report["text_blocks"])
+        scale = int(re.search(r"SCALE 1:(\d+)", printed).group(1))
+        first_bend = min(float(km) * 1000 + float(m) for km, m in re.findall(r"BEND STA (\d)\+([\d.]+)", printed))
+        self.assertEqual((scale, first_bend), (500, 95.0))
+        duct = choose_line(report, (210, 560), (748.6, 560))
+        length_pt = math.dist(duct["start"], duct["end"])
+        self.assertAlmostEqual(length_pt / 72 * 0.0254 * scale, first_bend, delta=0.01)
+        with self.assertRaisesRegex(TargetRefusal, "found 2"):  # midway between the duct and the curb
+            choose_line(report, (210, 564.25), (749, 564.25), tolerance_pt=5)
 
     def test_command_reports_the_choice_and_refuses_with_exit_2(self):
         def run(*args):
