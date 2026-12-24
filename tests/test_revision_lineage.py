@@ -1,0 +1,390 @@
+"""Revisions A, B and C of one synthetic set: what they do to the measurements. Offline, no real drawing."""
+import contextlib
+import copy
+import hashlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import fitz
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+from markup_register import add_event  # noqa: E402
+from revision_lineage import (add_revision, attach_register, compare_revisions, current, lineage_errors,  # noqa: E402
+                              lineage_notes, main, read_sheets)
+
+AT = "2026-12-23T20:00:00Z"
+HEIGHT = 400
+# Page space of the generator is y down, the register is y up: 200 from the top is 400 - 200 = 200 from the bottom.
+MAIN_A = [[100, 200], [383.4646, 200]]  # 100 mm on paper, 50 m at 1:500
+MAIN_B = [[100, 200], [411.811, 200]]  # 110 mm, 55 m
+DRAIN = [[100, 300], [241.7323, 300]]  # 50 mm, 25 m
+
+
+def sheet(page, end, title="SCALE 1:500", extra=None):
+    page.draw_line((100, 200), (end, 200))
+    page.insert_text((100, 380), title)
+    page.insert_text((300, 380), "SYNTHETIC SET")
+    if extra:
+        extra(page)
+
+
+def build(path, pages, setup=None):
+    """pages: (label, function that draws on a page of 800 x 400 points)."""
+    doc = fitz.open()
+    for _, draw in pages:
+        draw(doc.new_page(width=800, height=HEIGHT))
+    doc.set_page_labels([{"startpage": number, "prefix": label, "style": "", "firstpagenum": 1}
+                         for number, (label, _) in enumerate(pages) if label])
+    if setup:
+        setup(doc)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+PLAN_A = ("C-101", lambda page: sheet(page, 383.4646))
+PLAN_B = ("C-101", lambda page: sheet(page, 411.811))
+DRAINS = ("C-102", lambda page: page.draw_line((100, 100), (241.7323, 100)))
+COVER = ("C-100", lambda page: page.insert_text((50, 50), "COVER"))
+
+
+def row(plan_id, pts, metres, page_index, label, revision, digest):
+    """A row with complete evidence. metres: worked out by hand from millimetres on paper times the scale."""
+    ident = f"ID-{plan_id}-{revision}"
+    item = {"markup_id": ident, "plan_id": plan_id, "subject": f"PIPE | {plan_id} | synthetic", "page_label": label,
+            "source_revision": revision, "source_sha256": digest, "page_index": page_index, "measurement_type": "Length",
+            "unit": "m", "do_not_sum": False, "bid_item_id": "33.01", "geometry": {"points": pts},
+            "scale": {"viewport": "plan", "box": [0, 0, 800, 400], "resolved": {"ratio": 500, "read_from": "title"},
+                      "verified": {"basis": "printed 100 m bar", "known_m": 100, "points": [[50, 50], [616.9291, 50]]}},
+            "computed_quantity": metres,
+            "native_readback": {"saved_pdf_sha256": "e" * 64, "source_pdf_sha256": digest, "native_markup_id": ident,
+                                "measurement_type": "Length", "unit": "m", "quantity": metres, "points": pts},
+            "location_check": {"image_sha256": "c" * 64, "on_intended_feature": True, "checked_by": "agent"},
+            "independent_evidence": {"kind": "schedule", "ref": "synthetic list", "value": metres}, "events": []}
+    for state in ("AI_PROPOSED", "MEASURED", "QA_CHECKED"):
+        item = add_event(copy.deepcopy(item), state, "agent", AT)
+    return item
+
+
+def register(*rows):
+    return {"schema_version": 2, "markups": list(rows)}
+
+
+class DigestTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.base = self.read("base.pdf", PLAN_A[1])
+
+    def read(self, name, draw, setup=None):
+        return read_sheets(build(self.dir / name, [("C-101", draw)], setup))["sheets"][0]
+
+    def test_ids_metadata_and_saved_markups_do_not_matter(self):
+        def described(doc):
+            doc.set_metadata({"title": "another title"})
+            doc[0].add_line_annot((10, 10), (200, 200))
+        again = self.read("again.pdf", PLAN_A[1], described)
+        self.assertEqual(again["digest"], self.base["digest"])
+        self.assertEqual((self.base["markups"]["count"], again["markups"]["count"]), (0, 1))
+        with fitz.open(self.dir / "base.pdf") as doc:  # saved again by a program that packs it another way
+            doc.save(self.dir / "packed.pdf", garbage=4, deflate=True, clean=True)
+        packed = read_sheets(self.dir / "packed.pdf")
+        self.assertNotEqual((self.dir / "packed.pdf").read_bytes(), (self.dir / "base.pdf").read_bytes())
+        self.assertEqual(packed["sheets"][0]["digest"], self.base["digest"])
+
+    def test_every_change_that_shows_is_noticed_and_named(self):
+        def with_extra(extra):
+            return lambda page: sheet(page, 383.4646, extra=extra)
+
+        def reordered(page):
+            page.insert_text((300, 380), "SYNTHETIC SET")
+            page.insert_text((100, 380), "SCALE 1:500")
+            page.draw_line((100, 200), (383.4646, 200))
+
+        def picture(page):
+            grey = fitz.Pixmap(fitz.csGRAY, (0, 0, 4, 4), 0)
+            grey.clear_with(90)
+            page.insert_image(fitz.Rect(600, 300, 640, 340), pixmap=grey)
+
+        red_line = with_extra(lambda page: page.draw_line((500, 60), (600, 60), color=(1, 0, 0)))
+        blue_line = self.read("blue.pdf", with_extra(lambda page: page.draw_line((500, 60), (600, 60), color=(0, 0, 1))))
+        cases = {
+            "moved by 0.3 mm": (lambda page: sheet(page, 384.3), None, {"linework"}),
+            "a line more": (red_line, None, {"linework"}),
+            "one letter of text": (lambda page: sheet(page, 383.4646, "SCALE 1:200"), None, {"text"}),
+            "picture": (with_extra(picture), None, {"picture"}),
+            "crop": (PLAN_A[1], lambda doc: doc[0].set_cropbox(fitz.Rect(0, 0, 800, 390)), {"page"}),
+            "rotation": (PLAN_A[1], lambda doc: doc[0].set_rotation(90), {"page"}),
+            "unit": (PLAN_A[1], lambda doc: doc.xref_set_key(doc[0].xref, "UserUnit", "2"), {"page"}),
+            "size": (PLAN_A[1], lambda doc: doc[0].set_mediabox(fitz.Rect(0, 0, 810, 400)), {"page"}),
+            "text in another order": (reordered, None, {"text"}),
+        }
+        for name, (draw, setup, parts) in cases.items():
+            with self.subTest(name=name):
+                other = self.read("other.pdf", draw, setup)
+                (self.dir / "other.pdf").unlink()
+                changed = {part for part in other["parts"] if other["parts"][part] != self.base["parts"][part]}
+                self.assertNotEqual(other["digest"], self.base["digest"])
+                self.assertLessEqual(parts, changed)
+        self.assertNotEqual(self.read("red.pdf", red_line)["parts"]["linework"], blue_line["parts"]["linework"])
+        self.assertEqual(self.base["scale_notes"], ["SCALE 1:500"])
+
+    def test_files_that_are_no_set_of_sheets_are_refused(self):
+        (self.dir / "text.pdf").write_text("no pdf", encoding="utf-8")
+        with fitz.open() as doc:
+            doc.new_page()
+            doc.save(self.dir / "locked.pdf", encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="x", owner_pw="y")
+        for name in ("text.pdf", "locked.pdf", "none.pdf"):
+            with self.subTest(name=name), contextlib.redirect_stdout(io.StringIO()) as said:
+                self.assertEqual(main(["add", str(self.dir / name), "--revision", "A"]), 2)
+                self.assertIn("REFUSED", said.getvalue())
+
+
+class ThreeRevisions(unittest.TestCase):
+    """A: C-101, C-102. B: a cover before them, and the main of C-101 is 5 m longer. C: C-101 as on A again, no C-102."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.pdf = {name: build(self.dir / f"sheets-{name}.pdf", pages) for name, pages in
+                    (("A", [PLAN_A, DRAINS]), ("B", [COVER, PLAN_B, DRAINS]), ("C", [COVER, PLAN_A]))}
+        self.sha = {name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in self.pdf.items()}
+        self.registers = {
+            "A": register(row("S-M1", MAIN_A, 50, 0, "C-101", "A", self.sha["A"]),
+                          row("S-D1", DRAIN, 25, 1, "C-102", "A", self.sha["A"])),
+            "B": register(row("S-M1", MAIN_B, 55, 1, "C-101", "B", self.sha["B"]))}
+        for name, data in self.registers.items():
+            (self.dir / f"register-{name}.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def run_main(self, *argv, code=0):
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(main([str(word) for word in argv]), code, said.getvalue())
+        text = said.getvalue()
+        return text if text.startswith("REFUSED") else json.loads(text)
+
+    def lineage(self, names="ABC", registers="AB"):
+        """Build the file with the commands, one step at a time, and return its path."""
+        path, step = None, 0
+        for name in names:
+            out = self.dir / f"lineage-{names}-{step}.json"
+            self.run_main("add", self.pdf[name], "--revision", name, "--out", out, *(["--lineage", path] if path else []))
+            path, step = out, step + 1
+            if name in registers:
+                out = self.dir / f"lineage-{names}-{step}.json"
+                self.run_main("attach", self.dir / f"register-{name}.json", "--lineage", path, "--out", out)
+                path, step = out, step + 1
+        return path
+
+
+class LineageTests(ThreeRevisions):
+    def test_three_revisions_keep_their_whole_history(self):
+        path = self.lineage()
+        data = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual([(entry["revision"], entry["pdf_sha256"]) for entry in data["revisions"]],
+                         [(name, self.sha[name]) for name in "ABC"])
+        self.assertEqual([[sheet["label"] for sheet in entry["sheets"]] for entry in data["revisions"]],
+                         [["C-101", "C-102"], ["C-100", "C-101", "C-102"], ["C-100", "C-101"]])
+        report = self.run_main("check", path, code=1)  # C has no register yet
+        self.assertEqual((report["errors"], report["current"]["revision"]), ([], "C"))
+        self.assertEqual(report["open"], ["revision C has no register; nothing measured on it is known here"])
+        self.assertEqual(self.run_main("check", self.lineage("AB"))["result"], "INTACT")
+
+    def test_changed_sheet_makes_its_measurements_stale_and_shows_both(self):
+        report = self.run_main("compare", self.lineage("AB"), "--from", "A", "--pdfs", self.pdf["A"], self.pdf["B"], code=1)
+        main_run, drain = report["measurements"]
+        self.assertEqual((main_run["plan_id"], main_run["result"]), ("S-M1", "STALE"))
+        self.assertIn("moved from page 0 to page 1", main_run["reasons"])
+        self.assertIn("the sheet changed: linework, picture", main_run["reasons"])
+        self.assertEqual((main_run["before"]["quantity"], main_run["now"][0]["quantity"]), (50, 55))
+        self.assertEqual(main_run["now"][0]["differences"][:2],
+                         ["quantity 50 m, now 55 m (+5.00, +10.0%)", "another geometry"])
+        self.assertEqual((drain["result"], drain["now"]), ("REVIEW_REQUIRED", "not in the register of revision B"))
+        self.assertEqual((report["new_sheets"], report["relinked"]), (["C-100"], 0))
+        details = {item["label"]: item.get("details") for item in report["sheets"]}
+        self.assertEqual((details["C-101"]["drawn_items_gone"], details["C-101"]["drawn_items_new"],
+                          details["C-101"]["text_gone"]), (1, 1, []))
+        self.assertIsNone(details["C-102"])
+
+    def test_text_and_scale_note_that_changed_are_shown(self):
+        build(self.dir / "scale.pdf", [("C-101", lambda page: sheet(page, 383.4646, "SCALE 1:200")), DRAINS])
+        self.pdf["B"] = self.dir / "scale.pdf"
+        report = self.run_main("compare", self.lineage("AB", "A"), "--from", "A", "--pdfs", self.pdf["A"], self.pdf["B"], code=1)
+        self.assertIn('scale notes: "SCALE 1:500" gone, "SCALE 1:200" new', report["measurements"][0]["reasons"])
+        self.assertEqual(report["sheets"][0]["details"]["text_new"], ["SCALE 1:200"])
+        self.assertIn("revision B has no register here; its measurements were not compared", report["open"])
+
+    def test_back_to_the_first_drawing_revives_no_quantity(self):
+        path = self.lineage()
+        from_a = self.run_main("compare", path, "--from", "A", code=1)
+        self.assertEqual((from_a["to"], from_a["in_between"]), ("C", ["B"]))
+        main_run, drain = from_a["measurements"]
+        self.assertEqual(main_run["result"], "REVIEW_REQUIRED")
+        self.assertIn("it was another drawing on revision B in between", main_run["reasons"])
+        self.assertEqual((drain["result"], drain["reasons"]), ("STALE", ["no sheet is labelled C-102 any more"]))
+        from_b = self.run_main("compare", path, "--from", "B", code=1)
+        self.assertEqual([item["result"] for item in from_b["measurements"]], ["STALE"])
+
+    def test_same_file_and_skipped_letter_are_pointed_out(self):
+        notes = self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", self.lineage("A"))["notes"]
+        self.assertEqual(notes, ["revision A is followed by C; is one missing, or are they out of order?"])
+        found = read_sheets(self.pdf["A"])
+        twice = add_revision(add_revision(None, "1", found), "2", found)
+        self.assertEqual(lineage_notes(twice), ["revision 2 is the same file as revision 1"])
+        self.assertEqual(lineage_notes(add_revision(add_revision(None, "9", found), "10", dict(found, pdf_sha256="b" * 64))), [])
+
+    def test_renamed_and_doubled_labels(self):
+        cases = {"C-102 any more; the same drawing is on C-202": [PLAN_A, ("C-202", DRAINS[1])],
+                 "C-102 is there more than once": [PLAN_A, DRAINS, DRAINS]}
+        for words, pages in cases.items():
+            with self.subTest(words=words):
+                build(self.dir / "new.pdf", pages)
+                lineage = add_revision(add_revision(None, "A", read_sheets(self.pdf["A"])), "B",
+                                       read_sheets(self.dir / "new.pdf"))
+                (self.dir / "new.pdf").unlink()
+                report = compare_revisions(lineage, {"A": self.registers["A"]}, "A")
+                self.assertEqual([item["result"] for item in report["measurements"]], ["REVIEW_REQUIRED", "STALE"])
+                self.assertIn(words, " ".join(report["measurements"][1]["reasons"]))
+
+    def test_digests_of_two_programs_are_not_compared(self):
+        found = read_sheets(self.pdf["A"])
+        lineage = add_revision(add_revision(None, "A", found), "B", dict(found, reader="PyMuPDF 9"))
+        report = compare_revisions(lineage, {"A": self.registers["A"]}, "A")
+        self.assertEqual({item["result"] for item in report["measurements"]}, {"STALE"})
+        self.assertIn("cannot be compared", report["measurements"][0]["reasons"][0])
+
+    def test_register_that_was_changed_or_is_gone_is_noticed(self):
+        path, file = self.lineage("AB"), self.dir / "register-A.json"
+        kept = file.read_bytes()
+        file.write_bytes(kept.replace(b'"quantity": 50', b'"quantity": 51'))
+        report = self.run_main("check", path, code=2)
+        self.assertEqual(report["errors"], ["revision A: register-A.json is not the file that was attached; it was changed"])
+        self.assertIn("REFUSED", self.run_main("compare", path, "--from", "A", code=2))
+        file.unlink()
+        self.assertEqual(self.run_main("check", path, code=1)["open"], ["revision A: register-A.json is missing"])
+        self.assertIn("no register here", self.run_main("compare", path, "--from", "A", code=1)["open"][0])
+        file.write_bytes(kept)
+        self.assertEqual(self.run_main("check", path)["result"], "INTACT")
+
+    def test_edited_lineage_is_refused(self):
+        good = json.loads(self.lineage().read_text(encoding="utf-8"))
+        self.assertEqual(lineage_errors(good), [])
+
+        def edit(change):
+            data = copy.deepcopy(good)
+            change(data["revisions"])
+            return lineage_errors(data)
+        self.assertRegex(edit(lambda r: r.pop(1))[0], "does not follow")
+        self.assertRegex(edit(lambda r: r[0].update(pdf_sha256="f" * 64))[0], "does not follow")
+        self.assertRegex(edit(lambda r: r[0]["registers"].clear())[0], "does not follow")
+        self.assertRegex(edit(lambda r: r[2]["sheets"][0]["parts"].update(text="f" * 64))[0], "digest does not belong")
+        self.assertRegex(edit(lambda r: r[2].update(revision="b"))[0], "each one once")
+        self.assertRegex(edit(lambda r: r[2].update(extra=1))[0], "unknown")
+        self.assertRegex(edit(lambda r: r[2]["registers"].append({"file": "../x.json", "sha256": "f" * 64}))[0], "file name")
+        for broken in (None, {}, {"schema_version": 1, "revisions": []}, {"schema_version": True, "revisions": good}):
+            self.assertTrue(lineage_errors(broken))
+
+    def test_only_a_register_of_the_current_revision_is_attached(self):
+        path = self.lineage("AB", "A")
+        said = self.run_main("attach", self.dir / "register-A.json", "--lineage", path, code=2)
+        self.assertIn("names another PDF or revision than B", said)
+        elsewhere = self.dir / "sub"
+        elsewhere.mkdir()
+        (elsewhere / "register-B.json").write_text(json.dumps(self.registers["B"]), encoding="utf-8")
+        self.assertIn("one folder", self.run_main("attach", elsewhere / "register-B.json", "--lineage", path, code=2))
+
+    def test_next_register_has_to_contain_the_one_before(self):
+        path = self.lineage("AB")
+        lost = self.dir / "register-B2.json"
+        lost.write_text(json.dumps(register(row("S-X", DRAIN, 25, 2, "C-102", "B", self.sha["B"]))), encoding="utf-8")
+        self.assertIn("gone from this one", self.run_main("attach", lost, "--lineage", path, code=2))
+        more = self.dir / "register-B3.json"
+        more.write_text(json.dumps(register(*self.registers["B"]["markups"],
+                                            row("S-X", DRAIN, 25, 2, "C-102", "B", self.sha["B"]))), encoding="utf-8")
+        out = self.dir / "lineage-next.json"
+        self.run_main("attach", more, "--lineage", path, "--out", out)
+        report = self.run_main("check", out)
+        self.assertEqual(report["current"]["register_sha256"], hashlib.sha256(more.read_bytes()).hexdigest())
+        self.assertIn("attached already", self.run_main("attach", more, "--lineage", out, code=2))
+
+    def test_proposal_that_got_its_real_id_is_not_taken_for_removed(self):
+        found = add_revision(None, "A", read_sheets(self.pdf["A"]))
+        before = copy.deepcopy(self.registers["A"])
+        before["markups"][0].update(markup_id="PROPOSAL-1", events=before["markups"][0]["events"][:1])
+        before["markups"][0]["native_readback"] = before["markups"][0]["computed_quantity"] = None
+        lineage = attach_register(found, "one.json", "1" * 64, before)
+        after = attach_register(lineage, "two.json", "2" * 64, self.registers["A"], before)
+        self.assertEqual(current(after)["register_sha256"], "2" * 64)
+        with self.assertRaisesRegex(ValueError, "attached before is needed"):
+            attach_register(lineage, "two.json", "2" * 64, self.registers["A"])
+
+    def test_wrong_pdfs_and_wrong_order_are_refused(self):
+        path = self.lineage()
+        self.assertIn("not the file of revision A", self.run_main("compare", path, "--from", "A", "--pdfs", self.pdf["B"],
+                                                                  self.pdf["C"], code=2))
+        self.assertIn("does not come after", self.run_main("compare", path, "--from", "B", "--to", "A", code=2))
+        self.assertIn("not in the lineage", self.run_main("compare", path, "--from", "Z", code=2))
+
+
+class CarryTests(ThreeRevisions):
+    def test_only_the_geometry_travels_and_it_is_a_proposal_again(self):
+        path, out = self.lineage("AB", "A"), self.dir / "register-B-new.json"
+        report = self.run_main("carry", path, "--from", "A", "--plan", "S-D1", "--by", "agent", "--out", out)
+        self.assertEqual(report["added"], ["S-D1"])
+        carried = json.loads(out.read_text(encoding="utf-8"))["markups"][0]
+        self.assertEqual([event["to"] for event in carried["events"]], ["AI_PROPOSED"])
+        self.assertEqual((carried["geometry"]["points"], carried["page_index"], carried["source_sha256"]),
+                         (DRAIN, 2, self.sha["B"]))
+        for name in ("computed_quantity", "native_readback", "location_check", "independent_evidence", "scale"):
+            self.assertNotIn(name, carried)
+        self.assertNotEqual(carried["markup_id"], "ID-S-D1-A")
+        self.assertIn("markup ID-S-D1-A", carried["note"])
+        self.assertIn(hashlib.sha256((self.dir / "register-A.json").read_bytes()).hexdigest(), carried["note"])
+        again = self.run_main("carry", path, "--from", "A", "--plan", "S-D1", "--by", "agent", "--onto", out,
+                              "--out", self.dir / "never.json")
+        self.assertEqual((again["result"], again["written_to"]), ("NOTHING_TO_ADD", None))
+
+    def test_changed_sheet_is_not_carried(self):
+        path = self.lineage("AB", "A")
+        said = self.run_main("carry", path, "--from", "A", "--plan", "S-D1", "S-M1", "--by", "agent",
+                             "--out", self.dir / "never.json", code=2)
+        self.assertIn("S-M1: moved from page 0 to page 1; the sheet changed", said)
+        self.assertFalse((self.dir / "never.json").exists())
+
+    def test_refusals(self):
+        path = self.lineage("AB", "A")
+        for words, argv in (("0 rows on revision A", ("--from", "A", "--plan", "NONE")),
+                            ("is the current one", ("--from", "B", "--plan", "S-D1"))):
+            self.assertIn(words, self.run_main("carry", path, *argv, "--by", "agent", code=2))
+        said = self.run_main("carry", path, "--from", "A", "--plan", "S-D1", "--by", "agent",
+                             "--onto", self.dir / "register-A.json", code=2)
+        self.assertIn("not one of revision B", said)
+
+    def test_a_row_sent_back_is_not_carried(self):
+        data = copy.deepcopy(self.registers["A"])
+        data["markups"][1] = add_event(data["markups"][1], "REJECTED-REWORK", "agent", AT, reason="wrong pipe")
+        (self.dir / "register-A.json").write_text(json.dumps(data), encoding="utf-8")
+        said = self.run_main("carry", self.lineage("AB", "A"), "--from", "A", "--plan", "S-D1", "--by", "agent", code=2)
+        self.assertIn("sent back on revision A: wrong pipe", said)
+
+    def test_dry_run_and_broken_run_write_nothing(self):
+        path = self.lineage("AB", "A")
+        before = sorted(os.listdir(self.dir))
+        self.run_main("carry", path, "--from", "A", "--plan", "S-D1", "--by", "agent")
+        self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", path)
+        with mock.patch("register_proposals.os.link", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", path, "--out", self.dir / "next.json")
+        self.assertEqual(sorted(os.listdir(self.dir)), before)
+
+
+if __name__ == "__main__":
+    unittest.main()
