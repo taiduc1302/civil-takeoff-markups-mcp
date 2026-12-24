@@ -31,6 +31,29 @@ def point(value):
     return (float(value[0]), float(value[1]))
 
 
+# Wide enough for a rounded readback, narrow enough to catch a wrong scale or a stale number.
+READBACK_TOLERANCE = 0.005
+# Units a saved area may come back in, and the factor to the square of the plan unit.
+# Upstream reports the square of the scale unit, but shows an area in mm2 as m2.
+AREA_UNITS = {"m": {"m2": 1.0}, "mm": {"mm2": 1.0, "m2": 1e6}, "ft": {"ft2": 1.0}}
+
+
+def check_saved_number(action, plan_unit, measure, unit):
+    """Refuse a saved number that contradicts the geometry and scale that were sent.
+
+    This catches a wrong unit, a wrong scale and a stale number. It says nothing
+    about whether the geometry lies on the right feature.
+    """
+    if action["type"] == "measureArea":
+        factor = AREA_UNITS[plan_unit].get(unit.strip().replace("\u00b2", "2").replace("^2", "2"))
+    else:
+        factor = 1.0 if unit.strip() == plan_unit else None
+    if factor is None:
+        raise AdapterRefusal(f"saved quantity of {action['id']} has the unit {unit!r}, not that of the plan; REVIEW REQUIRED")
+    if not math.isclose(measure * factor, action["expected_quantity"], rel_tol=READBACK_TOLERANCE):
+        raise AdapterRefusal(f"saved quantity of {action['id']} disagrees with the geometry and scale sent; REVIEW REQUIRED")
+
+
 def plan_operations(plan):
     """Validate source identity and return safe proposed vendor operations.
 
@@ -87,7 +110,7 @@ def plan_operations(plan):
     features = plan.get("features")
     if not isinstance(features, list) or not features:
         raise AdapterRefusal("nonempty features list required")
-    seen = set()
+    seen, counted_geometry = set(), set()
     actions = []
     for i, feat in enumerate(features):
         if not isinstance(feat, dict):
@@ -107,14 +130,23 @@ def plan_operations(plan):
             raise AdapterRefusal("Count needs exactly one location")
         if len(set(coords)) < {"Length": 2, "Area": 3, "Count": 1}[typ]:
             raise AdapterRefusal(f"features[{i}] has degenerate geometry")
+        expected = None  # what the geometry and scale give, in the plan unit; no count is implied by a marker
+        if typ == "Length":
+            expected = sum(math.dist(p, q) for p, q in zip(coords, coords[1:])) / ppu
         if typ == "Area":
             area2 = sum(coords[j][0] * coords[(j + 1) % len(coords)][1]
                         - coords[(j + 1) % len(coords)][0] * coords[j][1]
                         for j in range(len(coords)))
             if abs(area2) < 1e-9:
                 raise AdapterRefusal("zero-area polygon")
+            expected = abs(area2) / 2 / ppu ** 2
         if not isinstance(feat.get("do_not_sum"), bool):
             raise AdapterRefusal("do_not_sum must be explicit boolean for each feature")
+        if not feat["do_not_sum"]:  # a QA-only trace over a counted feature is normal
+            geometry = (typ, tuple(min(coords, coords[::-1]) if typ == "Length" else sorted(coords)))
+            if geometry in counted_geometry:
+                raise AdapterRefusal(f"features[{i}] repeats the geometry of another counted feature")
+            counted_geometry.add(geometry)
         if typ == "Length" and len(coords) == 2:
             tool_type = "measureDistance"
             props = dict(zip(("startX", "startY", "endX", "endY"), (*coords[0], *coords[1])))
@@ -129,7 +161,7 @@ def plan_operations(plan):
             props = {"x": coords[0][0], "y": coords[0][1]}
         props["text"] = f"SYN {feature_id}"  # annotation text is NOT authoritative ID
         actions.append({"id": feature_id, "page": plan["page_index"] + 1, "type": tool_type,
-                        "props": props, "do_not_sum": feat["do_not_sum"]})
+                        "props": props, "expected_quantity": expected, "do_not_sum": feat["do_not_sum"]})
     return {"source_pdf": str(source), "output_pdf": str(output), "source_sha256": source_sha256,
             "source_revision": plan["source_revision"], "page_label": plan["page_label"],
             "pixels_per_unit": ppu, "unit": ref["unit"], "scale_basis": ref["basis"],
@@ -165,7 +197,10 @@ def execute_synthetic(operations, app_factory):
         doc = app.open(str(source))
         doc.tools.set_measure_scale(operations["pixels_per_unit"], operations["unit"])
         for a in operations["actions"]:
-            ids[a["id"]] = _native_id(doc.annotations.add(a["type"], page=a["page"], **a["props"]))
+            native_id = _native_id(doc.annotations.add(a["type"], page=a["page"], **a["props"]))
+            if native_id in ids.values():
+                raise AdapterRefusal(f"vendor returned the same annotation for {a['id']} and another feature")
+            ids[a["id"]] = native_id
         doc.save(str(output))
         if not output.is_file():
             raise AdapterRefusal("vendor save did not create output PDF")
@@ -181,6 +216,8 @@ def execute_synthetic(operations, app_factory):
                 raise AdapterRefusal(f"saved readback missing annotation {feature_id}; REVIEW REQUIRED")
             if value.get("type") != action["type"]:
                 raise AdapterRefusal(f"saved annotation type changed for {feature_id}; REVIEW REQUIRED")
+            if value.get("page", action["page"]) != action["page"]:
+                raise AdapterRefusal(f"saved annotation for {feature_id} is on another page; REVIEW REQUIRED")
             # Count marker presence is not proof of a counted quantity.
             if action["type"] == "count":
                 measure, unit = None, None
@@ -189,6 +226,8 @@ def execute_synthetic(operations, app_factory):
             else:
                 measure, unit = value.get("measureValue"), value.get("measureUnit")
             numeric_ok = finite_positive(measure) and isinstance(unit, str) and bool(unit.strip())
+            if numeric_ok:
+                check_saved_number(action, operations["unit"], measure, unit)
             numeric_complete = numeric_complete and numeric_ok
             readback[feature_id] = {"native_id": native_id, "type": value.get("type"),
                                     "numeric_quantity_available": numeric_ok,

@@ -187,6 +187,100 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(AdapterRefusal, "type changed"):
             execute_synthetic(plan_operations(self.plan), lambda: WrongTypeApp({}))
 
+    def run_with_readback(self, features, reported, unit="m"):
+        """Execute against a fake vendor whose saved annotations carry the `reported` fields."""
+        class ReportingAnnotations(FakeAnnotations):
+            def get(self, native_id):
+                return dict(super().get(native_id), **reported)
+        class ReportingDoc(FakeDoc):
+            def __init__(self, store, path):
+                super().__init__(store, path)
+                self.annotations = ReportingAnnotations(store)
+                self.tools.set_measure_scale = lambda ppu, scale_unit: None
+        class ReportingApp(FakeApp):
+            def open(self, path):
+                return ReportingDoc(self.store, path)
+        plan = copy.deepcopy(self.plan)
+        plan["features"] = features
+        plan["scale_reference"]["unit"] = unit
+        self.runs = getattr(self, "runs", 0) + 1
+        plan["output_pdf"] = str(self.target.with_name(f"marked_{self.runs}.pdf"))
+        return execute_synthetic(plan_operations(plan), lambda: ReportingApp({}))
+
+    def test_marker_or_missing_number_stays_a_proposal(self):
+        length, area, count = self.plan["features"][:3]
+        for feature, reported in ((count, {"measureValue": 1, "measureUnit": "ea"}), (length, {}),
+                                  (length, {"measureValue": 10.0}), (length, {"measureValue": 0, "measureUnit": "m"}),
+                                  (area, {"area": {"value": None, "unit": "m2"}})):
+            with self.subTest(kind=feature["kind"], reported=reported):
+                result = self.run_with_readback([feature], reported)
+                self.assertEqual(result["status"], "AI_PROPOSED")
+                self.assertIsNone(result["readback"][feature["id"]]["quantity"])
+
+    def test_saved_unit_must_be_the_unit_of_the_plan(self):
+        length, area = self.plan["features"][:2]
+        for unit in ("ft", "m2", "mm"):
+            with self.subTest(length_in=unit), self.assertRaisesRegex(AdapterRefusal, "unit"):
+                self.run_with_readback([length], {"measureValue": 10.0, "measureUnit": unit})
+        for unit in ("ft2", "m", "ha"):
+            with self.subTest(area_in=unit), self.assertRaisesRegex(AdapterRefusal, "unit"):
+                self.run_with_readback([area], {"area": {"value": 5.0, "unit": unit}})
+        for unit in ("m2", "m\u00b2", "m^2"):
+            with self.subTest(area_in=unit):
+                result = self.run_with_readback([area], {"area": {"value": 5.0, "unit": unit}})
+                self.assertEqual(result["status"], "MEASURED")
+        # Upstream shows the area of a sheet scaled in mm as square metres.
+        for value, unit in ((5.0, "mm\u00b2"), (5.0e-6, "m\u00b2")):
+            with self.subTest(mm_plan_area_in=unit):
+                result = self.run_with_readback([area], {"area": {"value": value, "unit": unit}}, unit="mm")
+                self.assertEqual(result["status"], "MEASURED")
+
+    def test_saved_number_must_agree_with_the_geometry_and_scale_that_were_sent(self):
+        length, area = self.plan["features"][:2]  # 10 m and 5 m2 at 10 points per metre
+        self.assertEqual(plan_operations(self.plan)["actions"][0]["expected_quantity"], 10.0)
+        self.assertEqual(plan_operations(self.plan)["actions"][1]["expected_quantity"], 5.0)
+        for value in (100.0, 10.2, 1e-9):
+            with self.subTest(length=value), self.assertRaisesRegex(AdapterRefusal, "geometry"):
+                self.run_with_readback([length], {"measureValue": value, "measureUnit": "m"})
+        with self.assertRaisesRegex(AdapterRefusal, "geometry"):
+            self.run_with_readback([area], {"area": {"value": 50.0, "unit": "m2"}})
+        rounded = self.run_with_readback([length], {"measureValue": 10.01, "measureUnit": "m"})
+        self.assertEqual(rounded["status"], "MEASURED")
+
+    def test_annotation_saved_on_another_page_is_refused(self):
+        with self.assertRaisesRegex(AdapterRefusal, "page"):
+            self.run_with_readback(self.plan["features"][:1], {"measureValue": 10.0, "measureUnit": "m", "page": 2})
+
+    def test_one_native_id_for_two_features_is_refused(self):
+        class SameId(FakeAnnotations):
+            def add(self, kind, page, **props):
+                self.database["native-1"] = {"id": "native-1", "type": kind, "page": page,
+                                             "measureValue": 10.0, "measureUnit": "m"}
+                return "native-1"
+        class SameIdDoc(FakeDoc):
+            def __init__(self, store, path):
+                super().__init__(store, path)
+                self.annotations = SameId(store)
+        class SameIdApp(FakeApp):
+            def open(self, path):
+                return SameIdDoc(self.store, path)
+        plan = copy.deepcopy(self.plan)
+        plan["features"] = [plan["features"][0], dict(plan["features"][0], id="PIPE-2", points=[[50, 80], [150, 80]])]
+        with self.assertRaisesRegex(AdapterRefusal, "same annotation"):
+            execute_synthetic(plan_operations(plan), lambda: SameIdApp({}))
+        self.assertFalse(self.target.exists())
+
+    def test_counted_features_must_not_repeat_the_same_geometry(self):
+        pipe, area = self.plan["features"][:2]
+        repeats = [dict(pipe, id="PIPE-2"), dict(pipe, id="PIPE-2", points=pipe["points"][::-1]),
+                   dict(area, id="EXC-2", points=area["points"][2:] + area["points"][:2])]
+        for again in repeats:
+            with self.subTest(again=again["id"], points=again["points"]):
+                with self.assertRaisesRegex(AdapterRefusal, "repeats the geometry"):
+                    plan_operations(dict(self.plan, features=[pipe, area, again]))
+        trace = dict(pipe, id="QA-2", do_not_sum=True)  # a check drawn over a counted line is normal
+        self.assertEqual(len(plan_operations(dict(self.plan, features=[pipe, trace]))["actions"]), 2)
+
 
 if __name__ == "__main__":
     unittest.main()
