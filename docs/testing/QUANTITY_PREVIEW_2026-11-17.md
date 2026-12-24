@@ -49,7 +49,7 @@ Defects found by trying to get a wrong total released, each fixed with a regress
 - A zero quantity, a count without a native count behind it, a "saved" file identical to the source, and receipts from different saved files were accepted.
 - An empty or QA-only register returned `PREVIEW_ONLY`, exit 0. It now blocks.
 
-An independent review the same day found three more, each fixed with a regression test:
+A second AI session that had not written the code reviewed it the same day and found three more, each fixed with a regression test:
 
 - A file that gives `do_not_sum` twice, first true and then false, turned 99 m of check geometry into quantity: JSON keeps the last value. A key given twice is now refused in both input files, exit 2.
 - A label inside a `subject` that is not text (a list, an object) went unread and the row was added. Such a row now blocks.

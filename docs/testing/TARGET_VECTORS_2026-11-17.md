@@ -42,7 +42,7 @@ Defects found by trying to get a wrong line accepted, each fixed with a regressi
 - The rotated-page test read its geometry from the unrotated file. The overlay is now compared with the drawn line by pixels for four rotations, with and without a crop and a moved MediaBox (16 combinations); it was already correct in all of them.
 - `vector_readback.py` reported the CropBox with y measured from the top. MediaBox and CropBox are now both as stored in the file.
 
-An independent review the same day found that a line that never shows on the sheet was still selected: clipped away in part or as a whole, transparent, or not drawn at all. Such lines, and white ones on white paper, are now marked by the reader and refused here. Checking that fix turned up one more: on a PDF with saved markups the reader took their outlines and captions for lines and text of the sheet, so a markup could be selected as evidence for itself. Saved markups are now left out.
+A second AI session that had not written the code reviewed it the same day and found that a line that never shows on the sheet was still selected: clipped away in part or as a whole, transparent, or not drawn at all. Such lines, and white ones on white paper, are now marked by the reader and refused here. Checking that fix turned up one more: on a PDF with saved markups the reader took their outlines and captions for lines and text of the sheet, so a markup could be selected as evidence for itself. Saved markups are now left out.
 
 On `examples/synthetic_sheet.pdf` (589 lines, 38 other vector items) the proposed duct is selected, and its length agrees with the scale and the bend station printed on the sheet to within 0.01 m. An anchor placed midway between the duct and the curb is refused.
 
