@@ -8,7 +8,7 @@
 
 | Step | What it does | Refused if |
 |---|---|---|
-| preflight | compares register, source PDF, working copy and, with a transport, the host | the register is malformed, the source is another file or revision, the geometry or scale of a row is not good enough, the same line is listed twice or measured already, the copy is the source under another name, shows another drawing, or has a measurement already that carries the plan id or lies in the place of a row, the wrong document is in front, or its scale is not the tested one |
+| preflight | compares register, source PDF, working copy and, with a transport, the host | the register is malformed, the source is another file or revision, the geometry or scale of a row is not good enough, the same line is listed twice or measured already, the copy is the source under another name, shows another drawing, or has a measurement already that carries the plan id or lies in the place of a row, also if it came with the source, the wrong document is in front, or its scale is not the tested one |
 | payload | writes the plan: one `add_markup` entry for each row that is `AI_PROPOSED`, and everything that later steps compare with | the preflight found anything. One bad row stops the plan; leave it out by naming the others |
 | approval to write | records who let exactly this payload be written into exactly this file by this version of the host | the plan was edited |
 | write | looks what is there already, sends the rest once, looks again, saves | there is no approval, or the payload, the file or the host changed since |

@@ -478,6 +478,12 @@ class WriteTests(BridgeCase):
                            by_hand("Duct S-M10", moved, "50.00 m"), by_hand("DUCT | S-M2 | from S-M1 on", moved, "50.00 m"), label)
         self.assertEqual(len(self.plan(self.register(self.row()), self.host())["operations"]), 1)
 
+    def test_measurement_that_the_source_itself_has(self):
+        self.source = self.draw(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m"), start=self.copy)
+        self.copy = self.fresh_copy()  # the same bytes, and the measurement is in them
+        self.refused("OLD_VERSION", self.plan, self.register(self.row()))
+        self.refused("OLD_VERSION", self.plan, self.register(self.row()), self.host())
+
     def test_renamed_copy_without_the_id_is_not_written_again(self):
         self.written(self.register(self.row()))
         with fitz.open(self.copy) as doc:

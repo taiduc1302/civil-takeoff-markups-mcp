@@ -194,10 +194,9 @@ def copy_refusals(source, target, register, rows, by_hand):
         return [problem("document", "NO_COPY", "the working copy does not exist; copy the source PDF first")]
     if target.samefile(source):  # also under another name, as a link
         return [problem("document", "IS_THE_SOURCE", "the target is the source PDF itself; markups go into a copy")]
-    if file_hash(target) == file_hash(source):
-        return []
-    found = [problem("document", "WRONG_CONTENT", f"the working copy: {text}")
-             for text in same_sheets(source, target, {row["page_index"] for row in rows})]
+    found = [] if file_hash(target) == file_hash(source) else [
+        problem("document", "WRONG_CONTENT", f"the working copy: {text}")
+        for text in same_sheets(source, target, {row["page_index"] for row in rows})]
     # A row that was sent back vouches for no markup, and one that is drawn now only for its new geometry.
     valid = [row for row in register["markups"] if status_of(row) != "REJECTED-REWORK"]
     known = {row["markup_id"] for row in valid if row not in rows} | {
