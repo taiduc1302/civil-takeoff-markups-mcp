@@ -507,9 +507,10 @@ def readback(args):
         lines += [f"          not taken: {why[op['markup_id']]}"] if op["markup_id"] in why else []
     extra = receipt["measurements_not_in_the_plan"]
     lines += [f"not planned: {item['subject']}" for item in extra]
-    return lines + [f"{len(measured)} row(s) are MEASURED now. {receipt['warning']}",
-                    "Next: look at the pictures saved-*.png, then: takeoff.py look JOB --plan-id ID --by NAME"], \
-        bool(still_open or extra)
+    waiting = any(row and status_of(row) == "MEASURED" for row in after.values())
+    return lines + [f"{len(measured)} row(s) became MEASURED. {receipt['warning']}",
+                    "Next: look at the pictures saved-*.png, then: takeoff.py look JOB --plan-id ID --by NAME" if waiting else
+                    "Next: takeoff.py report JOB"], bool(still_open or extra)
 
 
 def adopt(args):

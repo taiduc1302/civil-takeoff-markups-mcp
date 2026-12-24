@@ -6,8 +6,9 @@ Nothing in this repository comes from a real project.
 - `examples/synthetic_sheet_marked.pdf` is a historical marked example with 21 agent-placed markups. The currently generated `derived_markups.json` contains 17 proposed candidate objects (including static point shapes and QA-only geometry). The other 4 are text labels; `tests/test_marked_example.py` compares the rest one by one. Do not mistake static point shapes for native Count measurements.
 - `examples/derived_markups.json` is geometry derived from the synthetic sheet.
 - `examples/views_synthetic.json` describes the two views of the synthetic sheet and their printed scales.
+- `examples/takeoff_plan_synthetic.json` is an invented takeoff plan for the synthetic sheet. One printed number in it, 75.0 m, is wrong on purpose.
 - `examples/municipal_checks_synthetic.json` is a fictional, unanswered checklist; it contains no actual municipal findings or project data.
 
-Do not add to this repository: tender or construction drawings of any kind, even redacted; a tool library or markup palette belonging to a company; rates, quotes, bid values or productivities; registers built from a real project; screenshots that contain any of the above.
+Do not add to this repository: tender or construction drawings of any kind, even redacted; a tool library or markup palette belonging to a company; rates, quotes, bid values or productivities; registers, plans, job folders, reports or exports built from a real project; screenshots that contain any of the above.
 
 Many drawings carry a line saying they may not be reproduced without the owner's consent. Working on such a drawing to prepare the bid it was issued for is what it is for. Publishing it as an example is not, and blurring the street names does not change that.
