@@ -52,7 +52,10 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `tools/vector_readback.py` | Reads vector geometry and text back from a saved PDF ([notes](docs/vector-readback.md)) |
 | `tools/verify_source_register.py` | Checks that the PDF named in a register is still the same file, revision and page ([evidence](docs/testing/SOURCE_REGISTER_OFFLINE_2026-11-17.md)) |
 | `tools/target_vectors.py` | Picks one drawn line near an anchor, or refuses when two are possible, and draws a preview for a person to check ([evidence](docs/testing/TARGET_VECTORS_2026-11-17.md)) |
-| `tools/reconcile_quantity_preview.py` | Preview of quantities by revision; one unresolved row blocks every total ([evidence](docs/testing/QUANTITY_PREVIEW_2026-11-17.md)) |
+| `tools/reconcile_quantity_preview.py` | Preview of quantities by revision; one unresolved row blocks every total ([evidence](docs/testing/QUANTITY_PREVIEW_2026-11-17.md)). Version 1 registers only |
+| `tools/register_proposals.py` | Puts proposals into a register: each one once, all of them or none |
+| `tools/revision_lineage.py` | The revisions of a drawing set in order, and what a new one means for the old measurements ([notes](docs/revision-lineage.md)) |
+| `tools/quantity_export.py` | Totals of a version 2 register, and an export that can be checked without the drawing ([notes](docs/revision-lineage.md)) |
 | `tools/open_pdf_studio_adapter.py` | Experimental route to a second PDF tool, tested only against a fake app ([evidence and open gates](docs/testing/OPEN_PDF_STUDIO_ADAPTER_OFFLINE_2026-11-17.md)) |
 
 All of these run offline. None of them claims that it selected the correct drawing feature, that a quantity was read from a live Bluebeam session, or that a person approved anything.
@@ -117,6 +120,8 @@ No proprietary drawings, tool libraries or company data are included here, and n
 - **It will assert a negative from the folder it happened to search.** An agent once reported "no marking standard in the package" after reading 25 PDFs in one tree; the standard was among 253 in another. A negative is only as good as the tree searched, so the claim has to name the folders it rests on; then it can be checked rather than believed. The register has no field for that.
 - **It reads clauses wider than they are written.** The same agent read a clause about temporary raised markers as the permanent painted pattern. The check that caught it was a second session opening the clause itself before accepting the citation. Citations carry page and clause, and someone other than the author of the claim reads them.
 - **Withdrawals are logged, not deleted.** A blank cell with a reason beats a filled one with a guess.
+- **It does not know what a new revision changed in meaning.** It sees that a sheet looks different and stops the old quantities. A new date in the title block does that as well as a moved pipe.
+- **The totals are not a bid.** They are never marked as approved, and the export has not been tried with a pricing system or compared with a real BAX export. Its hashes show a change, not who made it.
 - **Counts** cannot be created as live count measurements through the connector in the environment this was built in.
 - **Connector behaviour changes.** See the dated notes in `docs/mcp-notes.md`.
 

@@ -1,0 +1,76 @@
+# Revisions, totals and the export
+
+A new revision of a drawing makes the old quantities doubtful, even where nothing seems to have changed. Three tools keep that visible. They work offline, on the [register](markup-register-v2.md), and write only new files. Without `--out` they show what they would do and write nothing.
+
+```bash
+# proposals into the register: each one once, all of them or none
+python tools/register_proposals.py proposals.json --by agent --out register-a1.json
+
+# the revisions in order, and which register is in force for the last one
+python tools/revision_lineage.py add sheets-a.pdf --revision A --out lineage-1.json
+python tools/revision_lineage.py attach register-a1.json --lineage lineage-1.json --out lineage-2.json
+python tools/revision_lineage.py add sheets-b.pdf --revision B --lineage lineage-2.json --out lineage-3.json
+
+# what revision B means for everything measured on A; then propose one geometry again
+python tools/revision_lineage.py compare lineage-3.json --from A --pdfs sheets-a.pdf sheets-b.pdf
+python tools/revision_lineage.py carry lineage-3.json --from A --plan S-M1 --by agent --out register-b1.json
+
+# totals of the register in force, an export of them, and its check at the other end
+python tools/quantity_export.py total register-b2.json --lineage lineage-4.json
+python tools/quantity_export.py export register-b2.json --lineage lineage-4.json --out export-b.json
+python tools/quantity_export.py verify export-b.json --sha256 HASH
+```
+
+Between `carry` and `total` lies the normal work: measure, read back, look, check, and record each step with `tools/markup_register.py event`. That command is also the only place where a person's decision is recorded. Then attach the finished register.
+
+## The lineage file
+
+One entry per revision: its name, the SHA-256 of its PDF, a digest of the entry before it, the registers attached to it, and for every sheet the label, the page and a digest of what it shows. The last entry is the revision in force. Keep all lineage files and registers in one folder.
+
+- A register belongs to one PDF and one revision. The next register of a revision has to contain every row and event of the one before.
+- A register that was changed after it was attached is an error. A missing one is an open point.
+- A lineage file that another file in the folder goes on from is out of date. Only `check` still reads it, and says so.
+- Two revisions that are the same file, and a gap such as A followed by C, are pointed out. Whether a revision is missing is for a person to say.
+
+## What `compare` says
+
+| Sheet of the older measurement | Result |
+|---|---|
+| The same, on the same page or moved to another one | `REVIEW_REQUIRED` |
+| Changed; label gone; label there twice; read with another version of PyMuPDF | `STALE` |
+
+Every line has the reason and both sides: quantity, geometry and scale before and now, if the plan row was measured again. If revision C goes back to the drawing of A, the result is `REVIEW_REQUIRED`, with a word about B in between. No old quantity comes back by itself. `compare` never exits with 0.
+
+`carry` works only for a sheet that is the same. It copies the geometry, the name and the bid item into a new `AI_PROPOSED` row whose note names the old markup and register. It copies no scale, depth, readback, quantity, check or decision.
+
+## When there is a total
+
+`total` uses the rules of `markup_register.py check` and adds these. One row that fails blocks every total:
+
+- the row belongs to the last revision of the lineage, and its page has that label there;
+- it is at least `QA_CHECKED` and has a bid item; one bid item has one unit and one spelling;
+- no markup id, plan id or proposal is there twice, also not in other capitals;
+- two markups of one bid item do not lie on each other over more than 1 percent of the smaller one, and share no counted spot. Lines closer than 1 pt count as one line. A common stretch under 5 pt is taken for a crossing or a joint. Between two bid items it is a note, because a pipe and its trench may share a line.
+
+Rows with `do_not_sum` are listed as excluded, with whatever is open about them. They do not block. Readbacks from more than one saved file are a note. The older preview of version 1 registers blocks there, but in version 2 reading a finished row back again would mean sending it back.
+
+## The export
+
+One JSON file with twelve parts (statement, source, measurements, geometry, scale, readback, independent evidence, location check, review, totals, exclusions, open points) and a manifest: the name and version of the contract and the SHA-256 of each part, taken over its JSON with sorted keys, no spaces, and whole numbers without a decimal point. A blocked register is exported too, without totals and with the reasons.
+
+`verify` needs neither the drawing nor PyMuPDF. It notices a part that was changed, removed, added or renamed, and another contract version. Then it works out every quantity from its geometry and scale again, and the totals from the quantities.
+
+Names of people, remarks and reasons for sending a row back stay in the register. A text that holds a path of the computer stops the export. Other text goes along as it was typed: subjects, references, where the scale was read. Read it before you pass the file on.
+
+**For a pricing system:** take a file only if `verify` exits with 0, use `totals` by `bid_item_id` and `unit`, and keep the file's hash with the numbers. `statement` always says NOT APPROVED / NOT FOR BID, no commercial handoff, not reconciled with BAX. That does not change when a person has approved a row, because nobody here can prove who that person was. **Open:** the export was never loaded into a pricing system and never compared with a real BAX export.
+
+## What was tested, and what these tools cannot show
+
+Tested on made-up sheets and registers: `tests/test_register_proposals.py`, `tests/test_revision_lineage.py` and `tests/test_quantity_export.py`. That includes revisions A, B and C of one set and runs that were broken off at every step of writing a file. Not tested: real drawing sets, a real markup tool, network drives that cannot link files.
+
+- **A hash is no signature.** Whoever writes all parts and the manifest anew leaves no trace, and the same goes for the lineage. Send the hash of the file another way.
+- **"The same sheet" means the same page, linework, text and picture.** A markup or form field on the sheet, a layer that is switched off, white on white, and a scale stored in the file are not part of the digest. Different markups are at least mentioned. A sheet that was exported again with other numbers in it but looks the same counts as changed.
+- **`STALE` does not say what the change means.** A new letter in the title block changes the sheet as much as a moved pipe does.
+- **The same thing on two pages is not noticed.** An overview and a detail, or the overlap at a matchline, are two measurements here. Label the copy `REFERENCE`.
+- **Two lines more than 1 pt apart are two lines**, also if somebody drew the same pipe twice by hand.
+- **Whether the last entry is really the latest revision** only the person knows who receives the drawings.
