@@ -66,6 +66,8 @@ A row with neither `near` nor `points`, and every count and volume, is `BY_HAND`
 
 Files are only added, never changed, so every earlier state is still there. A step that was broken off can be repeated.
 
+**The plan may change on the way.** Give the new one to `candidates --plan`. New rows go through the steps on their own; what was measured before stays. If the new plan says something else about a measured row (subject, page, printed number, line, scale, `do_not_sum`), the report shows it as open: send the row back, or correct the plan. A new `bid_item_id` is taken over by `propose`, because it is no part of the measurement. A row that left the plan and was never in the register is mentioned as a note.
+
 Everything the tools know is in the folder, and it holds your drawing. **Keep it out of this repository** and out of any public place. Nothing is sent anywhere. The report and the export contain no paths of your computer. The export contains no names; the report names the person to whom the file ascribes a decision. Both contain your subjects and references, and the report also your reasons; read them before you pass them on.
 
 ## Without Revu, without a connection, with a scan
