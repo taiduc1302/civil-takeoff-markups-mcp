@@ -275,11 +275,12 @@ def read_back_before(rows, source, before, read_before=()):
             for index, row in rows.items() if str(part(row, "native_readback").get("saved_pdf_sha256")).lower() in old}
 
 
-def sent_back_before(rows, before):
+def sent_back_before(rows, before, dropped=()):
     """({index: open points}, notes): rows whose plan row was sent back on an earlier revision.
 
     The same line again is open until a person decides on it, as it would be on one revision. Another line is a note, if
-    the row had not been corrected before the revision ended and no person has decided on any line of it since.
+    the row had not been corrected before the revision ended and no person has decided on any line of it since. So is a
+    row on the line of a dropped one: a new name for it, or what the line really is.
     """
     def settled(item, then):
         return any(lies_on(dict(item, geometry=event["geometry"]), then) for event in item["events"] if event["to"] in HUMAN_ONLY_STATES)
@@ -301,6 +302,11 @@ def sent_back_before(rows, before):
                 gaps[index].append(words + "this is still that line, a person has to confirm it")
             elif tell and not decided:
                 notes.append(f"{row['plan_id']}: {words}this is another line; look whether that was the reason")
+        notes += [f"{row['plan_id']}: {other['plan_id']}, which was named as dropped, was this line on revision {revision}, and there it "
+                  f"was sent back: {reason}; look whether that still holds"
+                  for revision, older in before for other in (older or {}).get("markups", ())
+                  if alike(other["plan_id"]) in map(alike, dropped) and other["page_label"] == row["page_label"]
+                  for reason, then in sent_back(other) if lies_on(row, then) and not settled(row, then)]
     return gaps, notes
 
 
@@ -335,7 +341,7 @@ def total_quantities(register, source, before, dropped=(), read_before=((), ()))
         found["open_in_excluded" if text.startswith(aside) else "open"].append(text)
     behind, unknown, found["dropped"] = left_behind(register, before, dropped)
     again = [f"markups[{index}]: {text}" for index, text in read_back_before(counted, source, before, read_before[0]).items()]
-    returned, others = sent_back_before(rows, before)
+    returned, others = sent_back_before(rows, before, [item["plan_id"] for item in found["dropped"]])
     again += [f"markups[{index}]: {text}" for index, texts in returned.items() for text in texts]
     found["open"] += gaps + again + behind + list(read_before[1])
     found["notes"] += unknown + others

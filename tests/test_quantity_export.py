@@ -202,6 +202,18 @@ class TotalTests(unittest.TestCase):
                                  ("BLOCKED", True) if reason else ("TOTALS", False), report)
                 self.assertEqual(report["notes"], [])
 
+    def test_a_line_that_was_sent_back_and_comes_under_another_name_is_a_note(self):
+        for name, y, label, words in (("the same line", 200, "C-101", True), ("another line", 300, "C-101", False),
+                                      ("on another sheet", 200, "C-102", False)):
+            with self.subTest(name):
+                old = add_event(row("S-M1", "Length", line(100, y, 50), 50, page_label=label), "REJECTED-REWORK", "agent", AT,
+                                reason="the gas main")
+                now = row("S-M1R", "Length", line(100, 200, 50)[::-1], 50, revision="B")
+                report = total_quantities(register(now), current(lineage("A", "B")), [("A", register(old))], ["S-M1"])
+                self.assertEqual((report["result"], [item["plan_id"] for item in report["dropped"]]), ("TOTALS", ["S-M1"]), report)
+                self.assertEqual(report["notes"], ["S-M1R: S-M1, which was named as dropped, was this line on revision A, and there it was "
+                                                   "sent back: the gas main; look whether that still holds"] if words else [])
+
     def test_what_an_earlier_revision_had_is_not_forgotten(self):
         now = register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B"))
         source = current(lineage("A", "B"))
