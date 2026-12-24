@@ -31,7 +31,7 @@ from pathlib import Path
 
 from markup_register import (SAME_POINT, changed_values, check, compare, fingerprint, part, points, status_of, validate)
 from reconcile_quantity_preview import good_hash, good_id, good_quantity, good_text
-from register_proposals import add_proposals, as_text, now, plan_name, same_shape, write_new
+from register_proposals import add_proposals, as_text, json_name, now, plan_name, same_shape, write_new
 from validate_evidence_register import load_json, utf8_output
 
 VERSION = 1
@@ -277,14 +277,21 @@ def attach_register(lineage, name, digest, register, older=None):
 
 
 def lineages_in(folder):
-    """{name: lineage} of every lineage file in a folder. One folder holds one drawing set."""
+    """{name: lineage} of every lineage file in a folder. One folder holds one drawing set.
+
+    A file that cannot be read may be the newest lineage, so it stops everything until a person has looked at it.
+    """
     found = {}
     for path in sorted(Path(folder).glob("*.json")):
         try:
             data = load_json(path)
-        except (OSError, ValueError, RuntimeError):
-            continue  # not readable as JSON, so not one of ours
-        if not lineage_errors(data):
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise ValueError(f"{path.name} cannot be read, and it may be a newer lineage: {exc}. "
+                             "Repair it, or move it out of the folder") from exc
+        if isinstance(data, dict) and "revisions" in data:
+            if lineage_errors(data):
+                raise ValueError(f"{path.name} is a damaged lineage: {'; '.join(lineage_errors(data)[:3])}. "
+                                 "Repair it, or move it out of the folder")
             found[path.name] = data
     return found
 
@@ -553,6 +560,7 @@ def parse(argv):
 
 def run(args):
     """Return (report, what to write or None, exit code)."""
+    json_name(getattr(args, "out", None))
     if args.command == "add":
         if not args.lineage and args.out and lineages_in(Path(args.out).resolve().parent):
             raise ValueError("there is a lineage in this folder already; go on from it with --lineage")

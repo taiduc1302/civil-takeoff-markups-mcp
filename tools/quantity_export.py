@@ -33,7 +33,7 @@ from pathlib import Path
 from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evidence_gaps, fingerprint, part,
                              plain, points, proposal_key, row_errors, status_of, two_ratios)
 from reconcile_quantity_preview import ELIGIBLE_FOR_PREVIEW, good_hash, good_text, not_summed
-from register_proposals import as_text, same_shape, write_new
+from register_proposals import as_text, json_name, same_shape, write_new
 from revision_lineage import current, earlier, load_registers, newest, not_from, sha256
 from validate_evidence_register import load_json, utf8_output
 
@@ -219,8 +219,9 @@ def judge(rows, source):
 
 
 def left_behind(register, before, dropped):
-    """(open points, notes, dropped rows): plan rows of earlier revisions that this register does not have."""
-    here, gaps, notes, missing = {alike(row["plan_id"]) for row in register["markups"]}, [], [], {}
+    """(open points, notes, dropped rows): plan rows that counted on an earlier revision and do not count here."""
+    here = {alike(row["plan_id"]) for row in register["markups"] if not row["do_not_sum"]}
+    gaps, notes, missing = [], [], {}
     for revision, older in before:
         if older is None:
             gaps.append(f"the register of revision {revision} is missing, so what was measured on it is not known")
@@ -233,9 +234,18 @@ def left_behind(register, before, dropped):
     said = {alike(name) for name in dropped}
     if said - set(missing):
         raise ValueError(f"nothing of that name is missing: {', '.join(sorted(said - set(missing)))}")
-    gaps += [f"{item['plan_id']} was in the register of revision {item['last_on_revision']} and is not in this one; "
+    gaps += [f"{item['plan_id']} counted on revision {item['last_on_revision']} and does not count in this register; "
              "measure it again, or name it as dropped" for name, item in missing.items() if name not in said]
     return gaps, notes, [missing[name] for name in sorted(said)]
+
+
+def read_back_before(rows, source, before):
+    """{index: problem} of rows whose readback comes from a file of an earlier revision, whatever the row says."""
+    old = {str(digest).lower() for _, older in before for row in (older or {}).get("markups", ())
+           if row["source_sha256"].lower() != source["sha256"].lower()
+           for digest in (row["source_sha256"], part(row, "native_readback").get("saved_pdf_sha256")) if digest}
+    return {index: "read back from a file of an earlier revision; read it again from the current one"
+            for index, row in rows.items() if str(part(row, "native_readback").get("saved_pdf_sha256")).lower() in old}
 
 
 def add_up(rows):
@@ -267,7 +277,8 @@ def total_quantities(register, source, before, dropped=()):
     for text in report["open"]:
         found["open_in_excluded" if text.startswith(aside) else "open"].append(text)
     behind, unknown, found["dropped"] = left_behind(register, before, dropped)
-    found["open"] += gaps + behind
+    again = [f"markups[{index}]: {text}" for index, text in read_back_before(counted, source, before).items()]
+    found["open"] += gaps + again + behind
     found["notes"] += unknown
     found["result"] = "BLOCKED" if found["open"] else "TOTALS"
     found["totals"] = [] if found["open"] else add_up(counted.values())
@@ -457,6 +468,7 @@ def main(argv=None):
             report = verify_export(load_json(args.export))
             print(as_text(report), end="")
             return {"INTACT": 0, "BLOCKED": 1}.get(report["result"], 2)
+        json_name(getattr(args, "out", None))
         lineage = newest(args.lineage)
         registers, errors, _ = load_registers(lineage, Path(args.lineage).resolve().parent)
         if errors:

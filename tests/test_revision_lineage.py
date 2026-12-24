@@ -65,7 +65,7 @@ def row(plan_id, pts, metres, page_index, label, revision, digest):
             "scale": {"viewport": "plan", "box": [0, 0, 800, 400], "resolved": {"ratio": 500, "read_from": "title"},
                       "verified": {"basis": "printed 100 m bar", "known_m": 100, "points": [[50, 50], [616.9291, 50]]}},
             "computed_quantity": metres,
-            "native_readback": {"saved_pdf_sha256": "e" * 64, "source_pdf_sha256": digest, "native_markup_id": ident,
+            "native_readback": {"saved_pdf_sha256": hashlib.sha256(digest.encode()).hexdigest(), "source_pdf_sha256": digest, "native_markup_id": ident,
                                 "measurement_type": "Length", "unit": "m", "quantity": metres, "points": pts},
             "location_check": {"image_sha256": "c" * 64, "on_intended_feature": True, "checked_by": "agent"},
             "independent_evidence": {"kind": "schedule", "ref": "synthetic list", "value": metres}, "events": []}
@@ -222,6 +222,29 @@ class LineageTests(ThreeRevisions):
         said = self.run_main("add", self.pdf["C"], "--revision", "C", "--out", last.parent / "new.json", code=2)
         self.assertIn("a lineage in this folder already", said)
 
+    def test_lineage_file_that_cannot_be_read_stops_every_step(self):
+        path = self.lineage("AB")
+        broken = path.parent / "lineage-9.json"
+        broken.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+        for argv in (("check", path), ("compare", path, "--from", "A"),
+                     ("add", self.pdf["C"], "--revision", "C", "--lineage", path),
+                     ("add", self.pdf["C"], "--revision", "C", "--out", path.parent / "new.json"),
+                     ("attach", path.parent / "register-B.json", "--lineage", path)):
+            with self.subTest(argv[0]):
+                self.assertIn("REFUSED: lineage-9.json", self.run_main(*argv, code=2))
+
+    def test_new_files_end_in_json_and_stay_in_one_folder(self):
+        path = self.lineage("AB", "A")
+        for argv in (("add", self.pdf["C"], "--revision", "C", "--lineage", path),
+                     ("attach", path.parent / "register-A.json", "--lineage", self.lineage("A", "A")),
+                     ("carry", path, "--from", "A", "--plan", "S-D1", "--by", "agent")):
+            for name in ("next", "next.txt", "next.JSON"):  # the other steps look at *.json only
+                with self.subTest(argv[0], name=name):
+                    self.assertIn("must end in .json", self.run_main(*argv, "--out", path.parent / name, code=2))
+        said = self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", path, "--out", self.dir / "next.json", code=2)
+        self.assertIn("all lineage files in one folder", said)
+        self.assertFalse((self.dir / "next.json").exists())
+
     def test_changed_sheet_makes_its_measurements_stale_and_shows_both(self):
         report = self.run_main("compare", self.lineage("AB"), "--from", "A", "--pdfs", self.pdf["A"], self.pdf["B"], code=1)
         main_run, drain = report["measurements"]
@@ -345,6 +368,9 @@ class LineageTests(ThreeRevisions):
         report = self.run_main("check", out)
         self.assertEqual(report["current"]["register_sha256"], hashlib.sha256(more.read_bytes()).hexdigest())
         self.assertIn("attached already", self.run_main("attach", more, "--lineage", out, code=2))
+        with self.assertRaisesRegex(ValueError, "register-B.json is attached already with another content"):
+            attach_register(json.loads(out.read_text(encoding="utf-8")), "register-B.json", "7" * 64,
+                            json.loads(more.read_text(encoding="utf-8")), self.registers["B"])
 
     def test_proposal_that_got_its_real_id_is_not_taken_for_removed(self):
         found = add_revision(None, "A", read_sheets(self.pdf["A"]))

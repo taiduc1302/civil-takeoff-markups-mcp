@@ -21,6 +21,7 @@ from revision_lineage import add_revision, attach_register, current  # noqa: E40
 
 AT = "2026-12-23T20:00:00Z"
 SHA = {"A": "a" * 64, "B": "b" * 64}
+SAVED = {"A": "e" * 64, "B": "d" * 64}  # every revision has its own file with the markups
 # At 1:500 one metre is 2 mm on paper, 5.669291 points. All quantities below are worked out from that by hand.
 M = 72 / 12.7
 UNITS = {"Length": "m", "Area": "m2", "Volume": "m3", "Count": "ea"}
@@ -42,7 +43,7 @@ def row(plan_id, kind, pts, quantity, bid_item="33.01", revision="A", states=("A
             "source_revision": revision, "source_sha256": SHA[revision], "page_index": 0, "measurement_type": kind,
             "unit": unit, "do_not_sum": False, "bid_item_id": bid_item, "geometry": {"points": pts},
             "computed_quantity": quantity,
-            "native_readback": {"saved_pdf_sha256": "e" * 64, "source_pdf_sha256": SHA[revision], "native_markup_id": ident,
+            "native_readback": {"saved_pdf_sha256": SAVED[revision], "source_pdf_sha256": SHA[revision], "native_markup_id": ident,
                                 "measurement_type": kind, "unit": unit, "quantity": quantity, "points": pts},
             "location_check": {"image_sha256": "c" * 64, "on_intended_feature": True, "checked_by": "Fictional Person"},
             "independent_evidence": {"kind": "schedule", "ref": "synthetic list", "value": quantity}, "events": []}
@@ -138,13 +139,45 @@ class TotalTests(unittest.TestCase):
             return report["result"], "; ".join(report["open"]), [item["plan_id"] for item in report["dropped"]]
         self.assertEqual(result([("A", register(PIPES[0]))]), ("TOTALS", "", []))
         self.assertEqual(result([("A", register(*PIPES))]), (
-            "BLOCKED", "S-M2 was in the register of revision A and is not in this one; measure it again, or name it as dropped", []))
+            "BLOCKED", "S-M2 counted on revision A and does not count in this register; measure it again, or name it as dropped", []))
         self.assertEqual(result([("A", register(*PIPES))], ["s-m2"]), ("TOTALS", "", ["S-M2"]))
         self.assertIn("revision A is missing", result([("A", None)])[1])
         self.assertEqual(result([("A", {})]), ("TOTALS", "", []))
         self.assertIn("revision A never had a register", total_quantities(now, source, [("A", {})])["notes"][0])
         with self.assertRaisesRegex(ValueError, "nothing of that name is missing: s-m1"):
             result([("A", register(*PIPES))], ["S-M1", "S-M2"])
+
+    def test_a_row_that_is_only_kept_for_reference_has_not_been_measured_again(self):
+        source, before = current(lineage("A", "B")), [("A", register(*PIPES))]
+        counts = row("S-M1", "Length", line(100, 200, 50), 50, revision="B")
+        aside = row("S-M2", "Length", line(100, 300, 25.5), 25.5, revision="B", do_not_sum=True,
+                    subject="REFERENCE - DO NOT SUM | S-M2 | old line", states=("AI_PROPOSED", "MEASURED"))
+        report = total_quantities(register(counts, aside), source, before)
+        self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
+        self.assertIn("S-M2 counted on revision A and does not count in this register", "; ".join(report["open"]))
+        report = total_quantities(register(counts, aside), source, before, ["S-M2"])
+        self.assertEqual((report["result"], report["totals"][0]["quantity"]), ("TOTALS", 50))
+        # The other way round nothing is missing: a check line of revision A never counted, so it need not come back.
+        check_line = row("S-M2", "Length", line(100, 300, 25.5), 25.5, do_not_sum=True,
+                         subject="QA CHECK - DO NOT SUM | S-M2 | trace", states=("AI_PROPOSED", "MEASURED"))
+        self.assertEqual(total_quantities(register(counts), source, [("A", register(PIPES[0], check_line))])["result"], "TOTALS")
+
+    def test_the_readback_of_an_older_revision_is_none_for_this_one(self):
+        now = row("S-M1", "Length", line(100, 200, 50), 50, revision="B")
+        source, before = current(lineage("A", "B")), [("A", register(PIPES[0]))]
+        self.assertEqual(total_quantities(register(now), source, before)["result"], "TOTALS")
+        for old_file in (SAVED["A"], SAVED["A"].upper(), SHA["A"]):  # the file with the old markups, or the old drawing
+            native = dict(now["native_readback"], saved_pdf_sha256=old_file)
+            relabelled = row("S-M1", "Length", line(100, 200, 50), 50, revision="B", native_readback=native)
+            report = total_quantities(register(relabelled), source, before)
+            with self.subTest(old_file=old_file[:4]):
+                self.assertEqual((report["result"], report["totals"]), ("BLOCKED", []))
+                self.assertIn("markups[0]: read back from a file of an earlier revision", "; ".join(report["open"]))
+        # The same drawing under a new letter: the file with the markups may be the same one as well.
+        found = {"pdf_sha256": SHA["A"], "reader": "synthetic", "sheets": sheets("a")}
+        again = row("S-M1", "Length", line(100, 200, 50), 50, source_revision="B")
+        report = total_quantities(register(again), current(add_revision(lineage("A"), "B", found)), before)
+        self.assertEqual(report["result"], "TOTALS", report["open"])
 
     def test_qa_only_rows_are_left_out_by_name_and_do_not_block(self):
         check_line = row("QA-1", "Length", line(100, 200, 50), 50, subject="QA CHECK - DO NOT SUM | QA-1 | trace",
@@ -481,6 +514,26 @@ class CommandTests(unittest.TestCase):
         self.assertIn("lineage.json is out of date: it does not contain lineage-2.json", said)
         self.assertIn("attach it first", self.run_main("total", self.register, "--lineage", self.dir / "lineage-2.json", code=2))
 
+    def test_newer_lineage_that_cannot_be_read_is_not_passed_over(self):
+        newer = add_revision(json.loads(self.lineage.read_text(encoding="utf-8")), "B", {
+            "pdf_sha256": SHA["B"], "reader": "synthetic", "sheets": sheets("b")})
+        whole, edited = json.dumps(newer), copy.deepcopy(newer)
+        edited["revisions"][1]["note"] = "typed in by hand"
+        other = self.dir / "lineage-2.json"
+        for name, content in (("saved with a byte order mark", b"\xef\xbb\xbf" + whole.encode()), ("edited", json.dumps(edited).encode()),
+                              ("cut off", whole[:-40].encode()), ("empty", b""), ("in UTF-16", whole.encode("utf-16"))):
+            other.write_bytes(content)
+            with self.subTest(name):
+                self.assertIn("REFUSED: lineage-2.json", self.run_main("total", self.register, "--lineage", self.lineage, code=2))
+        other.write_text(json.dumps({"some": "list"}), encoding="utf-8")  # readable, and no lineage
+        self.run_main("total", self.register, "--lineage", self.lineage)
+
+    def test_the_export_has_to_be_a_json_file(self):
+        for name in ("export", "export.txt", "export.JSON"):
+            said = self.run_main("export", self.register, "--lineage", self.lineage, "--out", self.dir / name, code=2)
+            self.assertIn("must end in .json", said)
+            self.assertFalse((self.dir / name).exists())
+
     def test_changed_or_older_register_is_refused(self):
         text = self.register.read_text(encoding="utf-8")
         self.register.write_text(text + " ", encoding="utf-8")
@@ -502,6 +555,7 @@ class CommandTests(unittest.TestCase):
         for cut in (len(whole) // 3, len(whole) - 3):  # a file cut off in the middle
             self.out.write_text(whole[:cut], encoding="utf-8")
             self.assertIn("REFUSED", self.run_main("verify", self.out, code=2))
+            self.out.unlink()
             self.register.write_text(self.register.read_text(encoding="utf-8")[:-3], encoding="utf-8")
             self.assertIn("REFUSED", self.run_main("total", self.register, "--lineage", self.lineage, code=2))
 

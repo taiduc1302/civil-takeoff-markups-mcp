@@ -202,6 +202,11 @@ class WholeOrNothingTests(unittest.TestCase):
                 write_new(self.out, "two")
         self.assertEqual((self.out.read_text(encoding="utf-8"), len(os.listdir(self.dir))), ("one", 2))
 
+    def test_the_register_has_to_be_a_json_file(self):
+        code, said = self.run_main(self.input, "--by", "agent", "--out", self.dir / "register-1")
+        self.assertEqual((code, (self.dir / "register-1").exists()), (2, False))
+        self.assertIn("must end in .json", said)
+
     def test_malformed_input_exits_with_2(self):
         for text in ("{", '{"schema_version": 2}', '{"schema_version": 1, "proposals": []}', '{"schema_version": 2, "proposals": []}',
                      '{"schema_version": 2, "proposals": [7]}', "[]"):
