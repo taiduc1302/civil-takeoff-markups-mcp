@@ -27,6 +27,7 @@ from pathlib import Path
 
 from markup_register import (SAME_POINT, TOLERANCE, drawn_quantity, inside_errors, metres_per_point, points as xy,
                              proposal_key, row_errors, scale_problems)
+from reconcile_quantity_preview import good_quantity
 from target_vectors import TargetRefusal, _point
 from validate_evidence_register import load_json, utf8_output
 from vector_readback import EDGE, END, SHOWN, along, dash_ink, flat_curve, inspect_pdf, path_length
@@ -203,7 +204,16 @@ def _joints(lines):
             others.discard((number, end))
             if len(others) == 1 and (other := others.pop())[1] != "inside" and other[0] != number:
                 joints[number, end] = other
-    return {end: other for end, other in joints.items() if joints.get(other) == end}
+    return {end: other for end, other in joints.items()
+            if joints.get(other) == end and not _doubles_back(lines[end[0]], end[1], lines[other[0]], other[1])}
+
+
+def _doubles_back(line, end, other, side):
+    """Do both lines leave the joint in the same direction? Then one lies on the other and does not go on from it."""
+    (x, y), (u, v) = ([p[i] - q[i] for i in (0, 1)] for q, p in (
+        (line["points"][end], line["points"][1 if end == 0 else -2]),
+        (other["points"][side], other["points"][1 if side == 0 else -2])))
+    return x * u + y * v > 0.9998 * math.hypot(x, y) * math.hypot(u, v)  # one degree
 
 
 def whole_lines(report):
@@ -268,7 +278,7 @@ def _why_not(line, near, tolerance, part):
     if missed:
         return None, f"does not come within {tolerance:g} pt of point {', '.join(map(str, missed))}", False
     if line["closed"]:
-        return None, "is a closed outline or drawn twice, so there are two ways between two points of it", True
+        return None, "is a closed outline, so there are two ways between two points of it", True
     if any(len(found) > 1 for found in passes):
         number = next(n for n, found in enumerate(passes, 1) if len(found) > 1)
         return None, f"comes past point {number} more than once", True
@@ -576,9 +586,18 @@ def _notes_of(view, views, notes):
     return found
 
 
-def _printed_problems(view, notes):
+def _agrees(ratio, printed):
+    return good_quantity(ratio) and abs(ratio - printed) <= TOLERANCE * printed
+
+
+def _printed_problems(view, notes, elsewhere):
+    """What the sheet prints against the ratio of this view. elsewhere: notes that stand at no view."""
     ratio, problems = (view.get("resolved") or {}).get("ratio"), []
     said = [note for note in notes if note["is"] == "scale"]
+    if not said and any(note["ratios"] for note in elsewhere) and good_quantity(ratio) \
+            and not any(_agrees(ratio, printed) for note in elsewhere for printed in note["ratios"]):
+        problems.append(f"1:{ratio:g} was given, no scale is printed at this view, and elsewhere the sheet only has "
+                        + ", ".join(repr(note["text"]) for note in elsewhere if note["ratios"]))
     for note in said:
         about = f"{note['text']!r} {note['where']}" + (", a text that does not show" if "hidden" in note else "")
         if note["not_to_scale"]:
@@ -587,7 +606,7 @@ def _printed_problems(view, notes):
             problems.append(f"a scale note that this tool cannot read: {about}")
         elif max(note["ratios"]) > min(note["ratios"]) * (1 + TOLERANCE):
             problems.append(f"different scales, for example across and up as in a profile: {about}")
-        elif isinstance(ratio, (int, float)) and any(abs(ratio - other) > TOLERANCE * other for other in note["ratios"]):
+        elif good_quantity(ratio) and not all(_agrees(ratio, printed) for printed in note["ratios"]):
             problems.append(f"1:{ratio:g} was given, but the sheet prints another scale: {about}")
     return problems
 
@@ -614,8 +633,12 @@ def preview_length(report, selection, views):
         blocked.append(f"the line leaves the view {touched[0]['viewport']}")
     view = touched[0] if len(touched) == 1 else None
     if view:
-        notes = _notes_of(view, page_views, scale_notes(report))
-        blocked += _printed_problems(view, notes)
+        printed = scale_notes(report)
+        notes, at_views = _notes_of(view, page_views, printed), [_notes_of(other, page_views, printed) for other in page_views]
+        taken = [note["box"] for found in at_views for note in found]
+        elsewhere = [dict(note, where="at no view") for note in printed if note["is"] == "scale" and note["box"] not in taken]
+        blocked += _printed_problems(view, notes, elsewhere)
+        notes += elsewhere
         scale = {key: view.get(key) for key in ("viewport", "box", "resolved", "verified")}
         row = {"measurement_type": "Length", "geometry": {"points": path}, "scale": scale}
         blocked += scale_problems(row)
@@ -627,7 +650,9 @@ def preview_length(report, selection, views):
     return {"length_m": None if blocked else round(length, 4), "unit": "m", "view": view and view["viewport"],
             "curves_shorten_by_at_most_m": None if blocked else round(lost * metres_per_point(row), 4),
             "blocked": blocked, "scale": None if blocked else scale,
-            "geometry_hash": selection["geometry_hash"], "scale_notes": notes, "printed_scale_agrees": any(note["is"] == "scale" for note in notes) and not blocked,
+            "geometry_hash": selection["geometry_hash"], "scale_notes": notes,
+            "printed_scale_agrees": not blocked and any(_agrees(scale["resolved"]["ratio"], printed) for note in notes
+                                                        if note["is"] == "scale" for printed in note["ratios"]),
             "warning": "computed from the drawing, not measured by the PDF tool; NOT FOR BID"}
 
 
@@ -694,8 +719,9 @@ def preview_path(pdf_path, selection, output_png, dpi=120):
     lines = whole_lines(report)
     close = {number for point in near for number, _ in Near(lines).at(point, 2 * again["request"]["tolerance_pt"])}
     chosen = to_reader(report, again["points"])
+    wanted = [list(p) for p in request["near"]] if request["frame"] == "reader" else to_reader(report, request["near"])
     others = [lines[number]["points"] for number in sorted(close)
-              if not set(lines[number]["drawings"]) & set(again["drawing_objects"])]
+              if not _why_not(lines[number], wanted, request["tolerance_pt"], request["part"])[0]]
     with fitz.open(pdf) as doc:
         page = doc[report["page_index"]]
         # Never saved: these annotations are only there to be painted.
@@ -724,7 +750,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("pdf")
     parser.add_argument("--page", type=int, default=0, help="page index, counted from zero")
-    parser.add_argument("--near", type=_near, required=True, help='points on the line: "X,Y X,Y"; start, any between, end')
+    parser.add_argument("--near", type=_near, required=True, help='points on the line: --near="X,Y X,Y"; start, any between, end')
     parser.add_argument("--frame", choices=FRAMES, default="pdf",
                         help="pdf: y counted up, as in the register; reader: y counted down, as vector_readback.py prints it")
     parser.add_argument("--tolerance", type=float, default=1.0, help="points; how far a given point may lie off the line")

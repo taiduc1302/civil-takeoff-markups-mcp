@@ -4,6 +4,7 @@ Every drawing is written as PDF operators in PDF user space (y up) and saved; th
 file. The expected points and lengths are the numbers in those operators, or arithmetic done here.
 """
 import contextlib
+import functools
 import io
 import itertools
 import json
@@ -42,6 +43,11 @@ def length(points):
     return sum(math.hypot(u - x, v - y) for (x, y), (u, v) in zip(points, points[1:]))
 
 
+@functools.lru_cache(maxsize=None)
+def repository_sheet():
+    return inspect_pdf(SHEET)
+
+
 class PathCase(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -71,8 +77,13 @@ class PathCase(unittest.TestCase):
         doc.close()
         return path
 
-    def report(self, content, **how):
-        return inspect_pdf(self.save(content, **how))
+    SEEN = {}  # what was read from a drawing, so that several tests can use one saved file
+
+    def report(self, content, name="sheet.pdf", **how):
+        key = content, repr(how)
+        if key not in self.SEEN:
+            self.SEEN[key] = inspect_pdf(self.save(content, name, **how))
+        return self.SEEN[key]
 
     def refused(self, words, report, near, **how):
         with self.assertRaisesRegex(TargetRefusal, words) as caught:
@@ -225,7 +236,7 @@ class NeighbourTests(PathCase):
         """The wanted line is black, 1 pt wide, from (50, 200) to (400, 200)."""
         wanted, ends = way((50, 200), (400, 200)), [(50, 200), (400, 200)]
         neighbours = {
-            "duplicate on top, a ring of no width": wanted,
+            "duplicate on top": wanted,
             "existing service beside it": " q 0.6 G 0.6 w [10 3 2 3] 0 d" + way((50, 200.8), (400, 200.8)) + " Q",
             "leader along it": " q 0.4 w" + way((50, 200.5), (400, 200.5), (430, 230)) + " Q",
             "restoration edge": " q 1 0 0 RG 50 200.9 350 40 re S Q",
@@ -235,11 +246,18 @@ class NeighbourTests(PathCase):
         for name, content in neighbours.items():
             with self.subTest(name):
                 error = self.refused("expected one line", self.report(wanted + content), ends)
-                self.assertGreaterEqual(len(error.nearby), 1 if "ring" in name else 2)
+                self.assertGreaterEqual(len(error.nearby), 1 if "ring" in name else 2)  # line and curve form one ring
                 self.assertTrue(all(line["style"] and line["why_not"] for line in error.nearby))
         far = "".join(content.replace("200.", "206.") for name, content in neighbours.items() if "200." in content)
         found = choose_path(self.report(wanted + far), ends, tolerance_pt=2)
         self.assertEqual((found["length_pt"], found["points"]), (350, [[50, 200], [400, 200]]))
+
+    def test_line_drawn_again_from_the_same_end_is_no_continuation(self):
+        """The second line starts where the first one ends and runs back over it. It does not lead anywhere."""
+        report = self.report(way((50, 200), (400, 200)) + way((400, 200), (250, 200)))
+        found = choose_path(report, [(50, 200), (400, 200)])
+        self.assertEqual((found["length_pt"], len(found["runs_along"])), (350, 1))
+        self.refused("2 fit", self.report(way((50, 200), (400, 200)) + way((400, 200), (50, 200))), [(50, 200), (400, 200)])
 
     def test_neighbour_on_a_part_of_the_line_is_named(self):
         report = self.report(way((50, 200), (400, 200)) + " q 0.6 G" + way((100, 200.5), (220, 200.5)) + " Q")
@@ -363,7 +381,7 @@ class PartTests(PathCase):
 
     def test_runs_on_the_repository_sheet_agree_with_its_printed_stations(self):
         """Stations come from the texts of the sheet, the plan coordinates of 0+000 and the scale from it as well."""
-        report = inspect_pdf(SHEET)
+        report = repository_sheet()
         runs = {"S-M1": ((238.35, 1024), (654.47, 1024)), "S-M2": ((686.22, 1024), (1054.41, 1084.78)),
                 "S-RCE1": ((1054.41, 1084.78), (1132.26, 1100.26)), "S-M3": ((1171.18, 1107.99), (1588.21, 1037.34))}
         schedule = {name: (float(a[0]) * 1000 + float(a[1:].replace("+", "")), float(b[0]) * 1000 + float(b[1:].replace("+", "")))
@@ -464,7 +482,6 @@ class ViewTests(PathCase):
 
     def test_no_length_without_one_clear_and_tested_scale(self):
         across = way((200, 300), (400, 300))
-        steep = [(100, 100), (240, 100)]
         cases = {
             "no view lies under this line": (self.drawing(), [DETAIL], RUN),
             "several views lie under this line: plan, inset": (self.drawing(), [PLAN, changed(PLAN, viewport="inset")], RUN),
@@ -486,6 +503,9 @@ class ViewTests(PathCase):
             "prints another scale: 'SCALE 1:250'": (self.drawing(plan="SCALE 1:250"), [PLAN, DETAIL], RUN),
             "prints another scale: '1:250'": (self.drawing(text(200, 350, "1:250")), [PLAN, DETAIL], RUN),
             "cannot read: 'SCALE 1/500'": (self.drawing(plan="SCALE 1/500"), [PLAN, DETAIL], RUN),
+            "no scale is printed at this view, and elsewhere the sheet only has 'SCALE 1:250'":
+                (self.drawing(text(520, 380, "SCALE 1:250"), plan="PLAN"),
+                 [changed(PLAN, box=[20, 20, 290, 250]), changed(DETAIL, box=[310, 20, 580, 250])], RUN),
             "as in a profile: 'H 1:500   V 1:100'": (self.drawing(plan="H 1:500   V 1:100"), [PLAN, DETAIL], RUN),
         }
         for words, (report, views, near) in cases.items():
@@ -495,21 +515,24 @@ class ViewTests(PathCase):
                 self.assertIsNone(found["scale"])
                 self.assertFalse(found["printed_scale_agrees"])
                 self.assertIn(words, " / ".join(found["blocked"]))
-        self.assertEqual(len(steep), 2)
 
     def test_notes_that_do_not_speak_against_a_scale(self):
         for name, extra, plan in (("slope", text(200, 350, "SLOPE 1:3"), "SCALE 1:500"),
                                   ("title block", text(200, 350, "DO NOT SCALE DRAWING"), "SCALE 1:500"),
+                                  ("title block for a view without a note", text(520, 390, "SCALE 1:500"), "PLAN"),
                                   ("in the other view", text(400, 350, "DETAIL B NTS"), "SCALE 1:500"),
                                   ("other words for it", "", "SCALE 1 mm = 0.5 m"), ("nothing printed", "", "PLAN")):
             with self.subTest(name):
-                found = self.length(self.drawing(extra, plan), [PLAN, DETAIL])
+                views = [changed(PLAN, box=[20, 20, 290, 370]), changed(DETAIL, box=[310, 20, 580, 370])]
+                if "title block for" in name:
+                    views = [changed(view, box=[*view["box"][:3], 250]) for view in views]
+                found = self.length(self.drawing(extra, plan), views)
                 self.assertAlmostEqual(found["length_m"], 30, places=3)
                 self.assertEqual(found["printed_scale_agrees"], name != "nothing printed")
 
     def test_profile_on_the_repository_sheet_gives_no_length(self):
         """Along the profile 1:500 even passes the test with its own grid. Only the printed note tells."""
-        report = inspect_pdf(SHEET)
+        report = repository_sheet()
         view = {"viewport": "profile", "page_index": 0, "box": [150, 150, 1700, 600],
                 "resolved": {"ratio": 500, "read_from": "H 1:500"},
                 "verified": {"basis": "grid stations 0+000 to 0+240", "known_m": 240, "points": [[210, 204], [1570.63, 204]]}}
@@ -596,16 +619,18 @@ class RowTests(PathCase):
 class PreviewTests(PathCase):
     @staticmethod
     def box_of(pixels, wanted):
-        samples = pixels.samples
-        hits = [divmod(n, pixels.width) for n in range(pixels.width * pixels.height)
-                if samples[3 * n:3 * n + 3] != b"\xff\xff\xff" and wanted(*samples[3 * n:3 * n + 3])]
-        return hits and [min(x for _, x in hits), min(y for y, _ in hits), max(x for _, x in hits), max(y for y, _ in hits)]
+        rows = [pixels.samples[y * pixels.stride:(y + 1) * pixels.stride] for y in range(pixels.height)]
+        hits = [(n // 3, y) for y, row in enumerate(rows) if row.strip(b"\xff")
+                for n in range(0, len(row), 3) if wanted(*row[n:n + 3])]
+        return hits and [min(x for x, _ in hits), min(y for _, y in hits), max(x for x, _ in hits), max(y for _, y in hits)]
 
     def test_overlay_lies_on_the_line_on_turned_cropped_and_shifted_pages(self):
-        line, near_by = [(100, 100), (300, 100), (420, 250)], [(100, 101.5), (300, 101.5)]
+        line = [(100, 100), (300, 100), (420, 250)]
         for number, page in enumerate(FrameTests.PAGES[::4]):
             with self.subTest(page=page):
-                path = self.save(way(*line) + " q 0 0 1 RG" + way(*near_by) + " Q", f"{number}.pdf", FrameTests.keys(self, *page))
+                # Both lines belong to one drawing object, as in a file that puts all lines of a style into one path.
+                both = " 100 100 m 300 100 l 420 250 l 100 101.5 m 300 101.5 l S "
+                path = self.save(both, f"{number}.pdf", FrameTests.keys(self, *page))
                 before = path.read_bytes()
                 png = Path(self.tmp.name) / f"{number}.png"
                 chosen = choose_path(inspect_pdf(path), [line[0], line[-1]])
@@ -657,10 +682,12 @@ class CommandTests(PathCase):
         self.assertEqual((code, words[:15]), (2, "REVIEW REQUIRED"))
         code, words = self.run_main(path, "--near", "60,215", "--list")
         self.assertEqual((code, len(json.loads(words))), (0, 2))
+        code, words = self.run_main(path, "--near=-50,-20 -10,30")  # a page can start below zero
+        self.assertEqual((code, words[:15]), (2, "REVIEW REQUIRED"))
 
     def test_every_line_of_the_repository_sheet_is_either_whole_or_alone(self):
         """Nothing is lost on the way from items to lines: the lengths of both add up to the same."""
-        report = inspect_pdf(SHEET)
+        report = repository_sheet()
         items = 0
         for item in report["vectors"]:
             if item["type"] == "line":
