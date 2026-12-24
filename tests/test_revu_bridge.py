@@ -543,6 +543,26 @@ class WriteTests(BridgeCase):
                 make_copy(self.source, self.copy, [(0, None, 500), (1, None, 500)])
                 self.write_the_corrected_row(first)
 
+    def test_annotation_without_an_id_does_not_hide_an_unsaved_markup(self):
+        line = "<< /Type /Annot /Subtype /Line /Rect [ 10 10 90 90 ] /L [ 10 10 90 90 ] /Subj (Line) >>"
+        self.put_into_copy(line, line)
+        with fitz.open(self.copy) as doc:
+            for xref, *_ in doc[0].annot_xrefs():
+                doc.xref_set_key(xref, "NM", "null")
+            data = doc.tobytes()
+        self.copy.write_bytes(data)
+        self.write_the_corrected_row(self.row())
+        self.copy = self.dir / "another.pdf"
+        self.copy.write_bytes(data)
+        plan = self.plan(self.reg, self.host())  # the two lines alone are no obstacle, also not after a lost answer
+        approval, host = approve(plan, "Fictional Estimator", "SYN-1"), self.host(fail={"add_markups": [HostTimeout()]})
+        self.assertEqual(self.states(write(plan, approval, host)), ["NOT_WRITTEN"] * 3)
+        self.assertEqual(self.states(write(plan, approval, host)), ["WRITTEN"] * 3)
+
+    def test_link_on_the_sheet_is_no_new_markup(self):
+        self.put_into_copy("<< /Type /Annot /Subtype /Link /Rect [ 10 10 90 90 ] >>")
+        self.assertEqual(self.written(self.reg)[3]["result"], "WRITTEN")
+
     def test_source_that_was_replaced_after_the_approval(self):
         plan = self.plan(self.reg, self.host())
         self.source.write_bytes(self.source.read_bytes() + b"\n")

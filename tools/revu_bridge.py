@@ -42,6 +42,7 @@ from validate_candidates import parse_path
 from validate_evidence_register import load_json, utf8_output
 
 OPERATION = re.compile(r"\s*\|\s*(OP-[0-9A-F]{12})\s*\Z")
+NO_ID = "no id: "
 BATCH = 50  # markups in one call; batches of about a hundred were safe with the real connector
 DONE = ("WRITTEN", "ALREADY_THERE")
 SAME_PLACE = ("plan_id", "page_index", "measurement_type", "do_not_sum")
@@ -400,9 +401,9 @@ def on_disk(target):
 
 
 def others_on_disk(target, operations):
-    """Native ids of everything in the saved file that is not one of these operations."""
+    """Native ids of everything in the saved file that is not one of these operations; without an id, its subject."""
     names, saved = {op["operation_id"] for op in operations}, read_saved(target)
-    return sorted(str(mark["native_id"]) for mark in saved["markups"] + saved["grouped_or_replies"]
+    return sorted(mark["native_id"] or NO_ID + mark["subject"] for mark in saved["markups"] + saved["grouped_or_replies"]
                   if operation_in(mark["subject"]) not in names)
 
 
@@ -422,12 +423,12 @@ def page_count(path):
 
 
 def look_up(transport, plan, sent=(), everywhere=False):
-    """({operation id: [native ids]}, every id on the planned pages) of the document in front, or Refused.
+    """({operation id: [native ids]}, {every id on the planned pages: subject}) of the document in front, or Refused.
 
     What was sent and is not on its page is looked for on all the others: a host that puts it on the wrong page
     must not get it a second time. everywhere: the ids of all pages, not only of the planned ones.
     """
-    found, seen = {op["operation_id"]: [] for op in plan["operations"]}, set()
+    found, seen = {op["operation_id"]: [] for op in plan["operations"]}, {}
     planned = sorted({op["page_index"] for op in plan["operations"]})
     for page in planned + [index for index in range(page_count(plan["target_pdf"])) if index not in planned]:
         if page not in planned and not everywhere and all(found[name] for name in sent):
@@ -436,7 +437,7 @@ def look_up(transport, plan, sent=(), everywhere=False):
         if not isinstance(listed, list) or not all(
                 isinstance(mark, dict) and good_text(mark.get("id")) and isinstance(mark.get("subject"), str) for mark in listed):
             raise Refused([problem("connector", "MALFORMED_ANSWER", "the list of markups cannot be read")])
-        seen |= {mark["id"] for mark in listed if everywhere or page in planned}
+        seen |= {mark["id"]: mark["subject"] for mark in listed if everywhere or page in planned}
         for mark in listed:
             if operation_in(mark["subject"]) in found:
                 found[operation_in(mark["subject"])].append(mark["id"])
@@ -466,7 +467,7 @@ def settle(transport, plan, journal, names, reason, seen, ids):
         return {name: state("UNKNOWN", None, f"{reason}; reading the document failed too: {exc}") for name in names}
     there = {name: found[name][0] for name in names if len(found[name]) == 1}
     missing = [name for name in names if not found[name]]
-    strangers = sorted(now - seen - {native_id for listed in found.values() for native_id in listed})
+    strangers = sorted(set(now) - set(seen) - {native_id for listed in found.values() for native_id in listed})
     what = f"the host answered {', '.join(ids)}" if ids else f"{', '.join(strangers)} appeared without one" if strangers else None
     if there:
         journal.add("found", operations=there)
@@ -510,6 +511,17 @@ def still_ours(plan, journal, target):
         and not same_sheets(plan["source_pdf"], target, {op["page_index"] for op in plan["operations"]})
 
 
+def not_in_file(seen, in_file, ours):
+    """Ids in the document that the approved file has not. A markup that has no id in the file is known by its subject."""
+    nameless, new = [text for text in in_file if text.startswith(NO_ID)], []
+    for native_id in sorted(set(seen) - set(in_file) - ours):
+        if NO_ID + seen[native_id] in nameless:
+            nameless.remove(NO_ID + seen[native_id])
+        else:
+            new.append(native_id)
+    return new
+
+
 def write(plan, approval, transport, batch_size=BATCH):
     """Send what is not there yet, once, and save. Reports what is in the document, not what was sent.
 
@@ -545,9 +557,9 @@ def write(plan, approval, transport, batch_size=BATCH):
         words = last_words(journal.entries)
         there, seen = look_up(transport, plan, [op["operation_id"] for op in operations if op["operation_id"] in words], unsaved)
         before, states, waiting = file_hash(target), {}, []
-        new = sorted(seen - set(plan["target_markups"]) - {native_id for listed in there.values() for native_id in listed})
+        new = not_in_file(seen, plan["target_markups"], {native_id for listed in there.values() for native_id in listed})
         unsettled = {name for name, ids in there.items() if not ids and words.get(name, ("",))[0] in ("sending", "not there", "without its id")}
-        if new and not unsettled and "None" not in plan["target_markups"]:
+        if new and not unsettled:
             raise Refused([problem("document", "UNSAVED", f"the document has markups that the approved file has not: {', '.join(new)}")])
         for op in operations:
             name = op["operation_id"]

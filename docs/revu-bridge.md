@@ -131,6 +131,7 @@ Limits:
 - The journal, the plan, the approval and the receipt are text files. They stop a mistake, not somebody who edits them. The same goes for the signature of the stand-in.
 - Reconciled means that the saved file holds the planned geometry at the tested scale. It says nothing about whether the line lies on the right feature. That is the location check of the register.
 - An outline that touches itself without crossing is accepted: a cut-out over a bridge, or two parts that meet in a point. How the program measures those was not tried.
+- A foreign markup without an id of its own (`/NM`) is known by its subject only. An unsaved one that takes the place of a deleted one with the same subject is not noticed.
 - After a write, a foreign markup that somebody adds to the copy ends the approval. A foreign markup that somebody only edits is not noticed.
 - Where a detail scale lies inside a page scale, two scales cover the markup and the preflight refuses it. A transport for a real host has to say which one applies.
 - A copy counts as the same drawing if its pages look the same at 72 dpi with the markups left out, and have the same size, rotation and label.

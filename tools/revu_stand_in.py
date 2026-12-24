@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 from bridge_host import AUTHOR, NEEDED, HostError, HostTimeout, Transport
-from saved_markups import read_saved
+from saved_markups import NO_MARKUP, read_saved
 from validate_evidence_register import utf8_output
 
 DESCRIPTION = {"host": "stand-in, not Revu", "host_version": "0.1", "connector_version": "0.1", "stand_in": True,
@@ -122,8 +122,9 @@ class StandIn(Transport):
     def list_markups(self, page_index):
         self._call("list_markups")
         page = self.doc[page_index]
-        listed = [{"id": self.doc.xref_get_key(xref, "NM")[1], "subject": self.doc.xref_get_key(xref, "Subj")[1]}
-                  for xref, _, _ in page.annot_xrefs()]
+        texts = {xref: [value if kind == "string" else "" for kind, value in (self.doc.xref_get_key(xref, key) for key in ("NM", "Subj"))]
+                 for xref, _, _ in page.annot_xrefs() if self.doc.xref_get_key(xref, "Subtype")[1] not in NO_MARKUP}
+        listed = [{"id": name or f"object {xref}", "subject": subject} for xref, (name, subject) in texts.items()]
         if self.late_after_look:
             self._draw_late()
         return listed
