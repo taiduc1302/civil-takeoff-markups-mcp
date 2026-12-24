@@ -278,25 +278,28 @@ def read_back_before(rows, source, before, read_before=()):
 def sent_back_before(rows, before):
     """({index: open points}, notes): rows whose plan row was sent back on an earlier revision.
 
-    The same line again is open until a person decides, as it would be on one revision. Another line is a note, if the
-    row had not been corrected before the revision ended.
+    The same line again is open until a person decides on it, as it would be on one revision. Another line is a note, if
+    the row had not been corrected before the revision ended and no person has decided on any line of it since.
     """
+    def settled(item, then):
+        return any(lies_on(dict(item, geometry=event["geometry"]), then) for event in item["events"] if event["to"] in HUMAN_ONLY_STATES)
     gaps, notes = defaultdict(list), []
     for index, row in enumerate(rows):
-        if row["do_not_sum"] or any(event["to"] in HUMAN_ONLY_STATES for event in row["events"]):
+        if row["do_not_sum"]:
             continue
         found = []
         for revision, older in before:
             for other in (older or {}).get("markups", ()):
                 if alike(other["plan_id"]) == alike(row["plan_id"]):
-                    if any(event["to"] in HUMAN_ONLY_STATES for event in other["events"]):
-                        found = []  # what was sent back before that decision is settled
-                    found += [(revision, other, reason, then) for reason, then in sent_back(other)]
-        for revision, other, reason, then in found:
+                    decided = any(event["to"] in HUMAN_ONLY_STATES for event in other["events"])
+                    found = [(*item, then, tell and not decided) for *item, then, tell in found if not settled(other, then)]
+                    found += [(revision, other, reason, then, bool(still_sent_back(other))) for reason, then in sent_back(other)]
+        decided = any(event["to"] in HUMAN_ONLY_STATES for event in row["events"])
+        for revision, other, reason, then, tell in [item for item in found if not settled(row, item[3])]:
             words = f"on revision {revision} it was sent back: {reason}; "
             if other["measurement_type"] == row["measurement_type"] and lies_on(row, then):
                 gaps[index].append(words + "this is still that line, a person has to confirm it")
-            elif still_sent_back(other):
+            elif tell and not decided:
                 notes.append(f"{row['plan_id']}: {words}this is another line; look whether that was the reason")
     return gaps, notes
 

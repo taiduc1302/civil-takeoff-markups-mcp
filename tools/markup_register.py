@@ -492,14 +492,14 @@ def history_gaps(row):
 
 
 def sent_back(row):
-    """[(reason, the points that were sent back)] for every time since a person decided on the row.
+    """[(reason, the points that were sent back)] for every time that no person has decided on that same geometry since.
 
-    A measured row can be corrected first and sent back then; what was sent back is the geometry that was measured.
+    A decision on another line says nothing about the one that was sent back. A measured row can be corrected first and sent back then; what was sent back is the geometry that was measured.
     """
     found, last = [], None
     for event in row["events"]:
         if event["to"] in HUMAN_ONLY_STATES:
-            found = []
+            found = [(reason, then) for reason, then in found if not lies_on(dict(row, geometry=event["geometry"]), then)]
         elif event["to"] == "REJECTED-REWORK":
             then = last if last["to"] in WITH_QUANTITY else event  # a proposal may change without a new event
             found.append((event["reason"], points(part(then, "geometry"))))
@@ -523,7 +523,7 @@ def lies_on(row, then):
 
 
 def not_moved(row):
-    """Why the row was sent back, as long as its geometry is the one of then and no person has decided since."""
+    """Why the row was sent back, as long as its geometry is the one of then and no person has decided on it since."""
     return [f"sent back: {reason}; the geometry is still the one that was sent back, a person has to confirm it"
             for reason, then in sent_back(row) if lies_on(row, then)]
 

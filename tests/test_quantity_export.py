@@ -171,6 +171,34 @@ class TotalTests(unittest.TestCase):
                     self.assertEqual((report["result"], "the old fence" in " ".join(report["open"])),
                                      ("BLOCKED", True) if same else ("TOTALS", False), report)
 
+    def test_a_decision_on_one_line_does_not_settle_another_one(self):
+        """y=200 is the gas main and was sent back. A person decided on the line at y=300. Then y=200 comes again."""
+        review = {"reviewer": "Fictional Estimator", "decision_ref": "SYN-1", "decided_on": AT[:10]}
+
+        def at(y, revision, *before, decided=False, back=None):
+            item = dict(row("S-M1", "Length", line(100, y, 50), 50, revision=revision), events=list(before))
+            for state in ("AI_PROPOSED", "MEASURED", "QA_CHECKED"):
+                item = add_event(item, state, "agent", AT)
+            item = add_event(item, "ESTIMATOR_REVIEWED", "agent", AT, review=review) if decided else item
+            return add_event(item, "REJECTED-REWORK", "agent", AT, reason=back, review=review) if back else item
+        main = at(200, "A", back="the gas main")["events"]
+        good = at(300, "A", *main, decided=True)
+        short = at(300, "A", *main, decided=True, back="5 m short")
+        on_b = at(300, "B", decided=True, back="5 m short")["events"]
+        sources = {name: current(lineage(*names)) for name, names in (("A", "A"), ("B", "AB"))}
+        for name, revision, now, before, reason in (
+                ("on one revision", "A", at(200.2, "A", *short["events"]), [], "the gas main"),
+                ("decided on A", "B", at(200, "B"), [("A", good)], "the gas main"),
+                ("decided on B, sent back there", "B", at(200, "B", *on_b), [("A", at(200, "A", back="the gas main"))], "the gas main"),
+                ("the line that was decided on", "B", at(300, "B"), [("A", good)], None),
+                ("decided on the same line", "B", at(200, "B"), [("A", at(200.2, "A", *main, decided=True))], None),
+                ("the same line, decided again", "A", at(200.2, "A", *short["events"], decided=True), [], None)):
+            with self.subTest(name):
+                report = total_quantities(register(now), sources[revision], [(at_a, register(older)) for at_a, older in before])
+                self.assertEqual((report["result"], [text for text in report["open"] if "still" in text and str(reason) in text] != []),
+                                 ("BLOCKED", True) if reason else ("TOTALS", False), report)
+                self.assertEqual(report["notes"], [])
+
     def test_what_an_earlier_revision_had_is_not_forgotten(self):
         now = register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B"))
         source = current(lineage("A", "B"))
