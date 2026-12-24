@@ -812,6 +812,28 @@ class ViewTests(PathCase):
                 self.assertFalse(found["printed_scale_agrees"])
                 self.assertIn(words, " / ".join(found["blocked"]))
 
+    def test_second_scale_of_a_profile_in_every_way_it_is_printed(self):
+        """Sloping line in a view that was tested along the stations only. Each note has one scale across and one up."""
+        for note in ("1:500H/100V", "1:500 (H) / 100 (V)", "1:500 / V 100", "1:500 & 100", "1:500 AND 100", "1:500 HORIZ. 100 VERT.",
+                     "1:500 HORIZONTAL", "H 1:500, V AS NOTED", "HORIZONTAL SCALE 1:500", "HOR. 1:500", "1 cm = 5 m H",
+                     "1 cm = 5 m / 1 m"):
+            with self.subTest(note):
+                printed = note.replace("(", r"\(").replace(")", r"\)")
+                found = self.length(self.drawing(plan="PROFILE  SCALE " + printed), [PLAN, DETAIL])
+                self.assertEqual((found["length_m"], found["printed_scale_agrees"]), (None, False))
+                self.assertIn("as in a profile: 'PROFILE SCALE", " ".join(" ".join(found["blocked"]).split()))
+        view = changed(PLAN, resolved={"ratio": 480, "read_from": "title under the view"}, verified=dict(PLAN["verified"], known_m=19.2))
+        for note, expected in (("1\"=40'", 28.8), ("1\"=40'/4'", None), ("1\"=40'H/4'V", None), ("1\"=40'-0\" & 4'-0\"", None),
+                               ("1 INCH = 40 FEET HORIZ", None)):
+            with self.subTest(note):
+                found = self.length(self.drawing(plan="SCALE " + note), [view, DETAIL])["length_m"]
+                self.assertEqual(found and round(found, 3), expected)
+
+    def test_letters_beside_a_scale_that_name_no_direction(self):
+        for note in ("H 1:500 V 1:500", "SECTION H-H 1:500", "DETAIL V 1:500", "1:500 V-DITCH", "HORIZONTAL CONTROL PLAN 1:500", "1:500 @ A1"):
+            with self.subTest(note):
+                self.assertAlmostEqual(self.length(self.drawing(plan=note), [PLAN, DETAIL])["length_m"], 30, places=3)
+
     def test_notes_that_do_not_speak_against_a_scale(self):
         for name, extra, plan in (("slope", text(200, 350, "SLOPE 1:3"), "SCALE 1:500"),
                                   ("batter", text(200, 350, "BATTER 1:1.5 MAX"), "SCALE 1:500"),

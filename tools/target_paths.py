@@ -690,11 +690,17 @@ def _hint(report, asked, tolerance, part, frame, lines):
 # ---- scale and views ----
 
 NUMBER = r"(?:[1-9]\d{0,2}(?:[,. \u00a0]\d{3})+(?!\d)|\d+(?:\.\d+)?)(?![\d:])"
+AND = r"\s*(?:[/\\&+|]|\bAND\b)\s*"  # 1:500/100 is short for 1:500 and 1:100, and 1"=40'/4' for 1"=40' and 1"=4'
 RATIO = re.compile(r"(?<!\d)(?<!\d[.,])(?<!1:)1\s*[:\u2236]\s*(" + NUMBER  # 1:1:6 is a mix
-                   + r")((?:\s*/\s*(?!1\s*[:\u2236])" + NUMBER + ")*)")  # 1:500/100 is short for 1:500 and 1:100
-METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\s*m\b", re.I)
+                   + ")((?:" + AND + r"(?!1\s*[:\u2236])" + NUMBER + ")*)", re.I)
+METRIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)?)\s*([mc]m)\s*=\s*(\d+(?:\.\d+)?)\s*m\b((?:" + AND + r"\d+(?:\.\d+)?\s*m\b)*)", re.I)
+FOOT = r"\s*(?:['\u2019](?!')|FT\b|FEET\b)(?:\s*-?\s*\d+\s*(?:\"|\u201d|''))?"  # 4' and 4'-0"
 FEET = re.compile(r"(?<![\d.])(?<!\d/)(?:(\d+)[ -])?(\d+(?:\.\d+)?)(?:/(\d+))?\s*(?:\"|\u201d|''|IN\b|INCH\b)\s*=\s*"
-                  r"(\d+(?:\.\d+)?)\s*(?:['\u2019]|FT\b|FEET\b)", re.I)
+                  r"(\d+(?:\.\d+)?)" + FOOT + "((?:" + AND + r"\d+(?:\.\d+)?" + FOOT + ")*)", re.I)
+AXIS = r"HZ|HOR|HORZ|HORIZ|HORIZONTAL|VER|VERT|VERTICAL"
+AXIS_BEHIND = re.compile(rf"\W*(?:H|V|{AXIS})(?![A-Z]|-[A-Z]{{2}})", re.I)
+# DETAIL H 1:20 and SECTION V-V 1:20 are titles, so a single letter counts only at the start or behind SCALE or PROFILE.
+AXIS_BEFORE = re.compile(rf"(?:(?:^|\bSCALE|\bPROFILE|[,;/(])\W*[HV]|\b(?:{AXIS}))\W*(?:SCALE\W*)?$", re.I)
 NO_SCALE = re.compile(r"\bN\.?[\s-]?T\.?[\s-]?S\b|\bNOT[\s-]+(?:DRAWN[\s-]+)?TO[\s-]+SCALE\b|\bNO[\s-]+SCALE\b|"
                       r"\bSCALE\s*[:=]?\s*(?:NONE|N/?A)\b", re.I)
 NUMBER_BY_SCALE = re.compile(r"\bSCALES?\b\D{0,12}[1-9]", re.I)  # a scale bar starts with 0
@@ -714,11 +720,18 @@ def printed_ratios(text):
     found = [float(re.sub(r"[,. \u00a0](?=\d{3})", "", number) if re.match(r"[1-9]\d*\D\d{3}", number) else number)
              for first, more in RATIO.findall(text) for number in [first, *re.findall(NUMBER, more)]]
     found += [float(ground) * (1000 if unit.lower() == "mm" else 100) / float(paper)
-              for paper, unit, ground in METRIC.findall(text) if float(paper)]
-    for whole, number, under, feet in FEET.findall(text):
+              for paper, unit, first, more in METRIC.findall(text) if float(paper) for ground in (first, *re.findall(r"[\d.]+", more))]
+    for whole, number, under, first, more in FEET.findall(text):
         inches = float(whole or 0) + float(number) / float(under or 1) if float(under or 1) else 0
-        found += [float(feet) * 12 / inches] if inches else []
+        found += [float(feet) * 12 / inches for feet in (first, *re.findall(rf"(\d+(?:\.\d+)?){FOOT}", more, re.I))] if inches else []
     return [ratio for ratio in found if ratio > 0]
+
+
+def _one_direction(text):
+    """Does the only scale in this text say that it is the one across, or the one up? Then the other one is not known."""
+    found = [match for pattern in (RATIO, METRIC, FEET) for match in pattern.finditer(text)]
+    return len(printed_ratios(text)) == 1 and any(
+        AXIS_BEHIND.match(text, match.end()) or AXIS_BEFORE.search(text[:match.start()]) for match in found)
 
 
 def _over_lines(lines):
@@ -758,7 +771,7 @@ def scale_notes(report):
         if ratios or never or unread or exaggerated:
             a, b = to_user_space(report, [line["bbox"][:2], line["bbox"][2:]])
             notes.append({"text": text, "box": [a[0], b[1], b[0], a[1]], "ratios": ratios, "not_to_scale": never,
-                          "exaggerated": exaggerated, "is": "maybe a slope" if slope and not never and not exaggerated else "scale",
+                          "exaggerated": exaggerated, "one_direction": _one_direction(text), "is": "maybe a slope" if slope and not never and not exaggerated else "scale",
                           **({"hidden": line["hidden"]} if "hidden" in line else {})})
     return notes
 
@@ -822,6 +835,8 @@ def _printed_problems(view, notes, elsewhere):
             problems.append(f"NOT TO SCALE: {about}")
         elif note["exaggerated"]:
             problems.append(f"different scales, for example across and up as in a profile: {about}")
+        elif note["one_direction"]:
+            problems.append(f"a scale for one direction only, as in a profile: {about}")
         elif not note["ratios"]:
             problems.append(f"a scale note that this tool cannot read: {about}")
         elif max(note["ratios"]) > min(note["ratios"]) * (1 + TOLERANCE):

@@ -50,7 +50,7 @@ A length is given only if the whole line lies in exactly one view, that view pas
 
 - views of another file, no view, two views, or a line that leaves its view;
 - a scale that is not resolved or not verified, or a known length that comes out wrong;
-- `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile (also in the short form `1:500/100`), a note about exaggeration, or a scale note that the tool cannot read;
+- `NTS` or `NOT TO SCALE` in the view or within 72 pt of it, also over several lines, a printed ratio other than the given one, two different ratios as in a profile (also in a short form such as `1:500/100`, `1:500 & 100` or `1"=40'/4'`), a ratio that is said to be the one across or the one up (`1:500H/100V`, `HORIZ. 1:500`), a note about exaggeration, or a scale note that the tool cannot read;
 - no scale printed at this view, and only other scales elsewhere on the sheet.
 
 `1:3` can also be a slope. A ratio below 1:50 is listed as "maybe a slope" and blocks nothing only if its text is a word such as slope, batter or taper, alone or with words such as max, typ, side or a percentage. `TAPERED INLET 1:20` is the title of a detail. Every other ratio, and every `1/2" = 1'-0"`, counts as a scale.
@@ -68,7 +68,7 @@ Not tested: any real drawing. How often real CAD exports hit one of the refusals
 ## Limits
 
 - **A wrong line that shows and fits the points is accepted.** The texts nearby and the preview are there for a person to notice it.
-- **A profile without a printed note.** If it is given as an ordinary view and its scale is tested along the stations only, a sloping line gets a wrong length. The same goes for text that was exported as outlines: the tool then finds no scale notes. `printed_scale_agrees` is `false` in both cases.
+- **A profile without a printed note.** If it is given as an ordinary view and its scale is tested along the stations only, a sloping line gets a wrong length. The same goes for text that was exported as outlines: the tool then finds no scale notes. `printed_scale_agrees` is `false` in both cases. It is `true`, and the length is wrong, if the second scale is printed as a bare number that has no word for its direction and does not stand behind `/`, `\`, `|`, `&`, `+` or `AND`, as in `1:500, 100`.
 - **An inset inside a plan.** The boxes of two views must not overlap under the line, so a detail in the middle of a plan can only be left out: its printed scale blocks the plan. Draw the box of the plan around it, or measure by hand.
 - **A page with more than 10,000 lines and shapes** is refused. `--max-items` allows up to 100,000; that takes longer.
 - **Dashes that the CAD program wrote as separate short lines** are not joined, nor is a line that is broken at a symbol. Give the ends of the pieces, or measure by hand. If another line leads from the same start to the same end by another way, it is taken, and the broken one stands only under `not_taken`.
