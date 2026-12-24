@@ -142,6 +142,7 @@ class RegisterTests(RegisterCase):
                 with_scale(verified=dict(verified, points=[[100, 300], [622.425, 300]])),
             "outside the box": with_scale(box=[0, 0, 300, 500]),
             "known length lies outside": with_scale(verified=dict(verified, points=[[100, 900], [638.5827, 900]])),
+            "geometry lies outside": with_scale(box=[0, 250, 1000, 500]),  # in another view than the known length
             "SCALE_VERIFIED missing: a known length, its two ends": with_scale(verified=dict(verified, points=KNOWN[:1])),
             "viewport and the box": with_scale(box=None),
         }
@@ -663,6 +664,22 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(self.run_main("check", third, "--pdf", ROOT / "examples/synthetic_sheet.pdf")[0], 2)  # which revision?
         self.assertEqual(self.run_main("check", third, "--since", second)[0], 0)
         self.assertEqual(self.run_main("check", second, "--since", third)[0], 2)
+
+    def test_a_revision_without_its_pdf_is_refused(self):
+        """Nothing would read it, and a register of revision A would pass for B with exit 0."""
+        first = self.save(register(take(row(), "AI_PROPOSED", "MEASURED")))
+        self.assertEqual(self.run_main("check", first)[0], 0)
+        code, text = self.run_main("check", first, "--revision", "B")
+        self.assertEqual(code, 2)
+        self.assertIn("--pdf and --revision belong together", text)
+
+    def test_an_option_with_an_empty_value_is_not_skipped(self):
+        """A script whose variables were empty got exit 0, although nothing had been compared."""
+        first = self.save(register(take(row(), "AI_PROPOSED", "MEASURED")))
+        for options in (("--pdf", "", "--revision", ""), ("--pdf", "", "--revision", "A"), ("--since", "")):
+            with self.subTest(options=options):
+                code, text = self.run_main("check", first, *options)
+                self.assertEqual((code, text.split(":")[0]), (2, "REFUSED"), text)
 
     def test_a_second_ratio_for_one_viewport_is_not_recorded(self):
         half = drawn("Length", [[100, 220], [383.4646, 220]], 25, markup_id="SYN-002", scale=scale_at(250, 47.5, KNOWN))
