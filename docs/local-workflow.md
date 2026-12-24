@@ -72,7 +72,7 @@ Files are only added, never changed, so every earlier state is still there. A st
 
 **Several files may be read.** What one of them says against a row stays open until that row is read again and agrees, or is sent back. A measurement in no plan stays open until the file is read again, under the same name, without it. A row that is missing in the file of its own name is open; in a file of another name it is a note.
 
-**After `revise` a rejection is not forgotten.** `revise` prints the reason of every row that is still sent back. If the plan leads to the same line again on the new revision, the row stays open until a person has decided on it; another line only gets a note with that reason. If the content of the sheet moved by more than 1 pt, the same line is another one to the tool, so read that note.
+**After `revise` a rejection is not forgotten.** `revise` prints the reason of every row that is still sent back. If the plan leads to the same line again on the new revision, the row stays open until a person has decided on that line, also if a person decided on another line for this row before; another line only gets a note with that reason. If the content of the sheet moved by more than 1 pt, the same line is another one to the tool, so read that note.
 
 **The old files stay old, too.** A file from which a row was once measured on an earlier revision gives no total on this one, also if the row was measured again from another file before the revision changed. For that the tool reads every register of the earlier revisions; if one is missing, there is no total until it is back. A register in the folder that no step knows, for example a copy in which somebody recorded a step of their own, is mentioned as a note, and nothing in it counts.
 
