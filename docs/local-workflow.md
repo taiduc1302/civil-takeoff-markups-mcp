@@ -26,7 +26,7 @@ What you should see:
 To see the later steps, type in an invented version. Nothing in such a job is evidence:
 
 ```bash
-python tools/takeoff.py readback my-job --saved examples/synthetic_sheet_marked.pdf --by "Your Name" --host-version 0.0 # exits 1: five lines in no plan
+python tools/takeoff.py readback my-job --saved examples/synthetic_sheet_marked.pdf --by "Your Name" --host-version 0.0 # exits 1: five lines in no plan, and 75.0 against 73.4
 python tools/takeoff.py look my-job --plan-id S-M2 --by "Your Name"    # QA_CHECKED
 python tools/takeoff.py look my-job --plan-id S-M1 --by "Your Name"    # exits 1: 75.0 against 73.4, a person decides
 python tools/takeoff.py report my-job                                  # exits 1, still no total
@@ -45,6 +45,8 @@ A person decides what is measured. The plan is a JSON file; [examples/takeoff_pl
 | `points` | Instead of `near`, the shape itself, for an area or a line that is not on the drawing. Nothing compares it with the drawing |
 | `printed` | What the drawing says about this quantity: `kind`, `ref`, `value`. This is the independent evidence |
 
+Under a line that was found, `candidates` also names what may still speak against it and stops nothing: another line that runs along it, other lines that leave it and come back, a stretch that does not show on the sheet, such as one behind a label. Look at the picture for these.
+
 All coordinates are PDF user space, y counted up. `python tools/target_paths.py sheet.pdf --near "X,Y" --list` shows the lines near a point ([notes](vector-paths.md)).
 
 A row with neither `near` nor `points`, and every count and volume, is `BY_HAND`: it stays in the report as open.
@@ -57,7 +59,7 @@ A row with neither `near` nor `points`, and every count and volume, is `BY_HAND`
 | `candidates` | `plan-N.json`, `candidates-N.json`, a picture for every line | none; nothing is in the register yet |
 | `propose` | `register-N.json` with every row that was found | `AI_PROPOSED` |
 | `dry-run` | `work-N.pdf` to draw in, `steps-N.txt`, `bridge-N.json` | the same |
-| `readback` | `readback-N.json`, a picture of every saved markup, the next register | `MEASURED`, if the saved file agrees in every point and the version is given |
+| `readback` | `readback-N.json`, a picture of every saved markup, the next register | `MEASURED`, if the saved file agrees in every point and the version is given. If the row contradicts its printed number, it is recorded all the same, named as still open, and the step exits 1 |
 | `look` | the next register | `QA_CHECKED`, if somebody found the markup on the right feature and the independent evidence agrees |
 | `send-back` | the next register | `REJECTED-REWORK`, with the reason. Then change the plan and go on with `candidates` |
 | `revise` | the next drawing, `compare-N.json` | every quantity of the old revision stops counting |
@@ -69,6 +71,8 @@ Files are only added, never changed, so every earlier state is still there. A st
 **The plan may change on the way.** Change your own file, not the copy in the job, and give it to `candidates --plan`. New rows go through the steps on their own; what was measured before stays. If the new plan says something else about a measured row (subject, page, printed number, line, scale, `do_not_sum`), the report shows it as open: send the row back, or correct the plan. A new `bid_item_id` is taken over by `propose`, because it is no part of the measurement. A row that left the plan and was never in the register is mentioned as a note. This also goes for a line that a person drew and `adopt` took over: it may lie 5 pt beside the points of the plan, not more.
 
 **Several files may be read.** What one of them says against a row stays open until that row is read again and agrees, or is sent back. A measurement in no plan stays open until the file is read again, under the same name, without it. A row that is missing in the file of its own name is open; in a file of another name it is a note.
+
+**After `revise` the old files stay old.** A file from which a row was once measured on an earlier revision gives no total on this one, also if the row was measured again from another file before the revision changed. For that the tool reads every register of the earlier revisions; if one is missing, there is no total until it is back. A register in the folder that no step knows, for example a copy in which somebody recorded a step of their own, is mentioned as a note, and nothing in it counts.
 
 Everything the tools know is in the folder, and it holds your drawing. **Keep it out of this repository** and out of any public place. Nothing is sent anywhere. The report and the export contain no paths of your computer. The export contains no names; the report names the person to whom the file ascribes a decision. Both contain your subjects and references, and the report also your reasons; read them before you pass them on.
 
@@ -102,6 +106,7 @@ Limits that this tool adds to those of the others:
 - The names after `--by`, the version after `--host-version` and the `scope` of the plan are taken as typed.
 - `look` records that somebody looked. It cannot know whether anybody did.
 - A change that somebody makes in the PDF after the last `readback` is not noticed until the file is read again. If a markup was deleted and the file has another name, there is only a note.
+- A file that was read on an earlier revision without any row becoming `MEASURED` from it is not recognised after `revise`. If its sheet is the same on the new revision, it can be read again there and counts. Save a new file from the new drawing.
 - One folder is for one drawing set and one person at a time.
 - **Rows of one `dry-run` belong into one saved file.** If S-1 is in one file and S-2 in another, one of the two is always missing. Bring the markups together in one file and read that.
 - **A row that was sent back blocks the totals of its revision** until it is measured again. If it is not wanted any more, start a new job. If the same line comes back unchanged, for example because only the printed number was misread, a person has to decide on it.
