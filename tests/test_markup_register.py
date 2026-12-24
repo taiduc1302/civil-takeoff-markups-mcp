@@ -680,6 +680,9 @@ class CommandTests(unittest.TestCase):
             stdin.isatty.return_value = False
             self.assertEqual((self.run_main(*command, *person)[0], out.exists(), typed.called), (2, False, False))
             stdin.isatty.return_value = True
+            typed.side_effect = EOFError  # NUL counts as a terminal on Windows and ends at once
+            self.assertEqual((self.run_main(*command, *person)[0], out.exists()), (2, False))
+            typed.side_effect = None
             typed.return_value = "yes"
             self.assertEqual((self.run_main(*command, *person)[0], out.exists()), (2, False))
             typed.return_value = "SYN-1"

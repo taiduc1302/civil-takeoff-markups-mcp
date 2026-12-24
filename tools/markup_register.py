@@ -550,6 +550,14 @@ def add_event(row, to, by, at, reason=None, review=None):
     return row
 
 
+def typed_again(reference: str, purpose: str) -> bool:
+    """Not proof of identity, only a stop for scripts: a decision is typed at a terminal."""
+    try:
+        return sys.stdin.isatty() and input(f"Type {reference} again to {purpose}: ") == reference
+    except EOFError:  # NUL counts as a terminal on Windows and ends at once
+        return False
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -597,8 +605,7 @@ def main(argv=None):
         if clash:
             raise ValueError("; ".join(f"{name}: {text}" for name, text in clash.items()))
         if review:
-            # Not proof of identity, only a stop for scripts: a decision is typed at a terminal.
-            if not sys.stdin.isatty() or input(f"Type {args.decision_ref} again to record {args.to}: ") != args.decision_ref:
+            if not typed_again(args.decision_ref, f"record {args.to}"):
                 raise ValueError("a person's decision is typed at a terminal; nothing was recorded")
         text = (json.dumps(register, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
         with open(args.out, "xb") as target:
