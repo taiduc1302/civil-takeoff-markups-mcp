@@ -584,16 +584,22 @@ def beside_the_plan(receipt, rows, marks):
     The payload holds only what waited to be drawn. What was measured before is no surprise in the file, if it is the same.
     A row of an earlier round that is not in this file is fine: every round may have a copy of its own.
     """
-    planned, extra, changed = {plan_name(op) for op in receipt["operations"]}, [], []
+    planned, changed = {plan_name(op) for op in receipt["operations"]}, []
     before = {row["markup_id"]: row for row in rows if status_of(row) in WITH_QUANTITY and plan_name(row) not in planned}
-    for item in receipt["measurements_not_in_the_plan"]:
-        row, same = before.get(item["native_id"]), [mark for mark in marks if mark["native_id"] == item["native_id"]]
-        if row is None or len(same) != 1:
-            extra.append(item)
-        elif not unchanged(row, item["native_id"], same[0]) or same[0]["problems"]:
-            said = "; ".join(same[0]["problems"]) or f"{amount(same[0]['quantity'], row['unit'])}, or another path"
-            changed.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "quantity": same[0]["quantity"],
-                            "why": differs(row, said)})
+    ids = [mark["native_id"] for mark in marks]
+    extra = [item for item in receipt["measurements_not_in_the_plan"]
+             if item["native_id"] not in before or ids.count(item["native_id"]) != 1]
+    for mark in marks:  # all of them: one that does not look measured any more is not in the receipt
+        row, said = before.get(mark["native_id"]), list(mark["problems"])
+        if row is None:
+            continue
+        if without_operation(mark["subject"]).split() != without_operation(row["subject"]).split():
+            said.append(f'its subject is "{mark["subject"]}"')
+        if mark["page_index"] != row["page_index"]:
+            said.append(f"it is on page_index {mark['page_index']}")
+        if said or not unchanged(row, mark["native_id"], mark):
+            changed.append({"markup_id": row["markup_id"], "plan_id": row["plan_id"], "quantity": mark["quantity"],
+                            "why": differs(row, "; ".join(said) or f"{amount(mark['quantity'], row['unit'])}, or another path")})
     return extra, changed
 
 

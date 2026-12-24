@@ -385,6 +385,28 @@ class NotQuietlyTests(JobCase):
         self.read(one, two, name="second.pdf")
         self.assertIn("| 33.01 | 100 m | S-1, S-2 |", self.run_it("report"))
 
+    def test_earlier_markup_that_is_another_one_now(self):
+        """Renamed by a person, or turned into a plain line: the id and the path are the same, the measurement is not."""
+        one, two = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m")
+        self.second_round(one)
+        self.read(("WRONG LINE - DO NOT SUM | S-1 | synthetic", RUN, "50.00 m"), two, name="second.pdf", code=1)
+        self.run_it("look", "--plan-id", "S-2", "--by", "agent")
+        text = self.run_it("report", code=1)
+        self.assertIn('the file that was read last says something else: its subject is "WRONG LINE - DO NOT SUM', text)
+        self.assertNotIn("| 33.01 |", text)
+        self.read(one, two, name="second.pdf")
+        self.assertIn("| 33.01 | 100 m | S-1, S-2 |", self.run_it("report"))
+        file, plain = self.saved(one, two), self.dir / "plain.pdf"
+        with fitz.open(file) as doc:
+            xref = next(xref for xref in range(1, doc.xref_length()) if doc.xref_get_key(xref, "NM")[1] == "NATIVE1")
+            for key in ("Measure", "IT", "MeasurementTypes"):
+                doc.xref_set_key(xref, key, "null")
+            doc.save(plain)
+        self.run_it("readback", "--saved", plain, "--by", "agent", "--host-version", VERSION, code=1)
+        text = self.run_it("report", code=1)
+        self.assertIn("S-1: it is QA_CHECKED with 50.00 m, but the file", text)
+        self.assertNotIn("| 33.01 |", text)
+
     def test_unplanned_measurement_of_an_earlier_file_stays_open(self):
         one, two = ("DUCT | S-1 | synthetic", RUN, "50.00 m"), ("DUCT | S-2 | synthetic", OTHER, "50.00 m")
         self.second_round(one, ("DUCT | S-9 | synthetic", [[100, 400], [440, 400]], "59.97 m"))
