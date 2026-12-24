@@ -46,8 +46,13 @@ The file supplies the geometry. A person decides what to measure. The model does
 | `tests/test_marked_example.py` | Compares the saved marked PDF with the current candidates: same subjects, same coordinates |
 | `tests/test_qa_transitions.py` / `tests/test_register.py` | Tests of existing lifecycle and legacy traceability-string validators |
 | `tools/validate_candidates.py` | Fail-closed structural validation before creating a proposed MCP payload |
+| `tools/vector_readback.py` | Reads vector geometry and text back from a saved PDF ([notes](docs/vector-readback.md)) |
+| `tools/verify_source_register.py` | Checks that the PDF named in a register is still the same file, revision and page ([evidence](docs/testing/SOURCE_REGISTER_OFFLINE_2026-11-17.md)) |
+| `tools/target_vectors.py` | Picks one drawn line near an anchor, or refuses when two are possible, and draws a preview for a person to check ([evidence](docs/testing/TARGET_VECTORS_2026-11-17.md)) |
+| `tools/reconcile_quantity_preview.py` | Preview of quantities by revision; one unresolved row blocks every total ([evidence](docs/testing/QUANTITY_PREVIEW_2026-11-17.md)) |
+| `tools/open_pdf_studio_adapter.py` | Experimental route to a second PDF tool, tested only against a fake app ([evidence and open gates](docs/testing/OPEN_PDF_STUDIO_ADAPTER_OFFLINE_2026-11-17.md)) |
 
-**Experimental independent PDF readback:** [docs/vector-readback.md](docs/vector-readback.md) explains `tools/vector_readback.py`, which reads geometry/text back from a saved PDF with source hashing. It is local, read-only, and deliberately does not claim it selected the correct drawing feature.
+All of these run offline. None of them claims that it selected the correct drawing feature, that a quantity was read from a live Bluebeam session, or that a person approved anything.
 
 ## Try it
 

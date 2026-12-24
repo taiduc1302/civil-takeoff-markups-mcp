@@ -4,7 +4,7 @@
 
 This is the **permanent entry point** for human contributors, AI coding agents, and future sessions. Read it before changing code. Detailed technical audit: [docs/ROADMAP_2026-11-02.md](docs/ROADMAP_2026-11-02.md). Operational rules: [AGENTS.md](AGENTS.md). Contributor guide: [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Updated: **2026-11-02**. Current baseline: method + synthetic fixture + simple scripts, **not** a tested end-to-end Bluebeam takeoff product. Do not report it as production-ready.
+Updated: **2026-12-23**. Current baseline: method + synthetic fixture + simple scripts, **not** a tested end-to-end Bluebeam takeoff product. Do not report it as production-ready.
 
 ## What are we building?
 
@@ -17,6 +17,7 @@ No model can make an engineering, commercial, or estimator approval. Live MCP ca
 ## Integrated partial milestones (not closed)
 
 - 2026-11-04: [PR #9](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/9), [PR #10](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/10), and [PR #11](https://github.com/taiduc1302/civil-takeoff-markups-mcp/pull/11) merged into `main`. The audit and verification limitations are in [docs/testing/OFFLINE_MERGE_AUDIT_2026-11-04.md](docs/testing/OFFLINE_MERGE_AUDIT_2026-11-04.md). **These are partial deliveries; #3 and #4 remain open and their checkboxes below are intentionally not checked.** #2 was closed on GitHub by the merge of PR #9 while one point was open, the 17 candidates against the 21 markups of the marked PDF. `tests/test_marked_example.py` answers it: the same 17 plus 4 text labels.
+- 2026-12: PRs #14, #16, #17, #18, #19, #20 and #21 brought together on one branch, each with the fixes found by trying to break it. Offline parts of #3 (source, revision and page checks), #4 (line selection with preview) and #6 (quantity preview); #14, #16 and #17 are research. **Again partial: #3, #4 and #6 stay open.** No live Revu test was run.
 
 ## Required sequence and ownership
 
