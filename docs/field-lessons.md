@@ -118,7 +118,7 @@ These are procedures. Nothing in this repository enforces them yet unless a tool
 
 **What a person says about scope is a definition.** A statement from the estimator, the owner or a specification clause about what an item covers goes into the item's pay basis, not into a list of "conflicts". Counts and site facts reported by colleagues are different: those are claims to check.
 
-**Never delete a counted markup.** Re-subject it as NOT COUNTED with the reason, who decided and the old subject; mark re-measured originals SUPERSEDED in the same step. Before handover check each code for two counted sets covering one feature.
+**Never delete a counted markup.** Re-subject it as NOT COUNTED with the reason, who decided and the old subject; mark re-measured originals SUPERSEDED in the same step. Set `do_not_sum` in its register row as well: the preview does not guess from the words alone, it stops. Before handover check each code for two counted sets covering one feature.
 
 **When a quantity is challenged, lay out the basis first.** What was counted, what the drawing shows, why that reading was chosen, the alternative, and which numbers change where. Then propose a fix.
 

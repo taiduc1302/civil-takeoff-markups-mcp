@@ -43,7 +43,7 @@ Trying to break the gate found four defects. Each is fixed and has a regression 
 - Content that is not a PDF (an image renamed to `.pdf`) ended in a traceback with exit 1. It is now refused, exit 2.
 - The same markup entered twice, once with an upper-case and once with a lower-case hash, was not reported as a duplicate.
 
-A second AI session that had not written the code reviewed it the same day and found one more: a register that gives the same key twice, for example two revisions in one row, was read with the last value and passed. It is now refused, exit 2.
+A second AI session that had not written the code reviewed it the same day and found one more: a register that gives the same key twice, for example two revisions in one row, was read with the last value and passed. It is now refused, exit 2. A third AI session found that a file name with letters outside the Windows code page ended in a traceback, exit 1, when the output went to a pipe. This command and five others with the same fault now refuse such a file with exit 2.
 
 `matched[].page_label_source` now says whether the label came from the PDF (`pdf`) or is the page number used because the PDF has none (`page_number_fallback`).
 

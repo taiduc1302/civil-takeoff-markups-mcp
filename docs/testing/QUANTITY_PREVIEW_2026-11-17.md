@@ -15,7 +15,7 @@ Acceptance rules:
 - Every row requires stable plan + markup ID, bid-item mapping, finite numeric quantity above zero, and a structured native receipt with matching ID/source/quantity/units and a saved-output SHA.
 - An old boolean native_readback=true does not count.
 - Duplicated contributions, mixed units under one bid item, missing mapping, stale revisions or one invalid non-QA row block the ENTIRE preview. No partial totals.
-- DO NOT SUM/QA-only rows, and rows whose subject says NOT COUNTED or SUPERSEDED, are explicitly listed in excluded, never added.
+- Rows with do_not_sum=true are explicitly listed in excluded, never added. A subject that says DO NOT SUM, QA CHECK, NOT COUNTED or SUPERSEDED beside do_not_sum=false blocks: the words can also belong to a real quantity ("fittings not counted").
 - A matching paper receipt and a human_review name are NOT authenticated evidence. Results always explicitly set native_receipt_authenticated=false, human_review_authenticated=false and commercial_handoff_authorized=false. Never auto-approve, print a ready-for-bid verdict or update BAX.
 
 ## Run
@@ -53,7 +53,9 @@ A second AI session that had not written the code reviewed it the same day and f
 
 - A file that gives `do_not_sum` twice, first true and then false, turned 99 m of check geometry into quantity: JSON keeps the last value. A key given twice is now refused in both input files, exit 2.
 - A label inside a `subject` that is not text (a list, an object) went unread and the row was added. Such a row now blocks.
-- A markup relabelled `NOT COUNTED` or `SUPERSEDED`, as `docs/field-lessons.md` advises, was still added. It is now excluded and listed.
+- A markup relabelled `NOT COUNTED` or `SUPERSEDED`, as `docs/field-lessons.md` advises, was still added.
+
+A third AI session found that the first fix of the last point dropped a real quantity: a pipe of 40 m whose subject only mentions "fittings not counted" was left out, and the total said 10 m instead of 50. The label and `do_not_sum` now have to agree. One without the flag blocks the preview, and a person or agent corrects the row.
 
 Known gap: two different markups drawn over the same line are two contributions here, because a version 1 row carries no geometry.
 

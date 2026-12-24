@@ -150,21 +150,26 @@ class TargetVectorTests(unittest.TestCase):
             choose_line(report, (140, -40), (140, 40))
         self.assertEqual(choose_line(report, (10, 40), (110, 40))["start"], [10., 40.])
 
-    def raw_sheet(self, content, keys=()):
-        """One page of 300 x 180 pt whose content is given as PDF operators; there y counts up."""
+    def raw_sheet(self, content, keys=(), tile="0 0 2 2 re f", step=(4, 4)):
+        """One page of 300 x 180 pt whose content is given as PDF operators; there y counts up. tile: the pattern P0."""
         path = Path(self.tmp.name) / "raw.pdf"
         doc = fitz.open()
         page = doc.new_page(width=300, height=180)
         mask = doc.get_new_xref()  # a form that paints the whole page black: as a soft mask it hides everything
         doc.update_object(mask, "<</Type/XObject/Subtype/Form/BBox[0 0 300 180]/Group<</S/Transparency/CS/DeviceGray>>>>")
         doc.update_stream(mask, b"0 g 0 0 300 180 re f")
+        pattern = doc.get_new_xref()
+        doc.update_object(pattern, "<</Type/Pattern/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 %d %d]"
+                                   "/XStep %d/YStep %d/Resources<<>>>>" % (step * 2))
+        doc.update_stream(pattern, tile.encode())
         stream = doc.get_new_xref()
         doc.update_object(stream, "<<>>")
         doc.update_stream(stream, content.encode())
         page.set_contents(stream)
         doc.xref_set_key(page.xref, "Resources",
                          "<</Font<</F0<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>/ExtGState<<"
-                         "/CLEAR<</CA 0>>/HALF<</CA 0.5>>/MASK<</SMask<</Type/Mask/S/Luminosity/G %d 0 R>>>>>>>>" % mask)
+                         "/CLEAR<</CA 0>>/HALF<</CA 0.5>>/MASK<</SMask<</Type/Mask/S/Luminosity/G %d 0 R>>>>>>"
+                         "/ColorSpace<</PCS[/Pattern]>>/Pattern<</P0 %d 0 R>>>>" % (mask, pattern))
         for key, value in keys:
             doc.xref_set_key(page.xref, key, value)
         doc.save(path)
@@ -174,7 +179,9 @@ class TargetVectorTests(unittest.TestCase):
     def test_line_that_does_not_show_in_full_is_refused(self):
         """The same line in the file each time; only what a person sees of it differs."""
         line = " 20 160 m 120 160 l S "
-        clipped, unknown, filled, blank = "is cut off", "cannot judge", "filled area", "does not show"
+        patterned = " q /PCS CS /P0 SCN 200 20 m 260 20 l S Q "  # another stroke, painted with a pattern
+        clipped, unknown, filled, blank, end = ("is cut off", "cannot judge", "filled area", "line does not show on",
+                                                "does not show near both of its ends")
         for name, content, reason in (
                 ("60 of 100 pt clipped away", "q 0 0 60 180 re W n" + line + "Q", clipped),
                 ("clipped away as a whole", "q 0 0 10 10 re W n" + line + "Q", clipped),
@@ -189,16 +196,35 @@ class TargetVectorTests(unittest.TestCase):
                 # PyMuPDF loses count of the clips after these two and lists the line as not clipped.
                 ("cut off, after an empty clip", "q 0 0 60 180 re W n q 10 10 m W n Q" + line + "Q", unknown),
                 ("cut off, after a soft mask", "q 0 0 60 180 re W n q /MASK gs 5 5 m 9 5 l S Q" + line + "Q", unknown),
+                # It lists the patterned stroke as a clip, which made up for the empty one that it leaves out.
+                ("cut off, after an empty clip and a patterned stroke",
+                 patterned + "q 0 0 60 180 re W n q 10 10 m W n Q" + line + "Q", unknown),
                 ("never stroked", "20 160 m 120 160 l f", filled),
                 ("edge of a filled triangle", "20 160 m 120 160 l 120 100 l h f", filled),
                 ("white on white", "1 G" + line, blank),
-                ("transparent", "/CLEAR gs" + line, blank),
-                ("painted over", line + "1 g 10 150 120 20 re f", blank)):
+                ("transparent", "/CLEAR gs" + line, "transparent"),
+                ("transparent, on a longer line that shows", "20 160 m 280 160 l S q /CLEAR gs" + line + "Q", "transparent"),
+                ("painted over", line + "1 g 10 150 120 20 re f", blank),
+                ("last 70 of 100 pt painted over", line + "1 g 50 150 75 20 re f", end),
+                ("first 10 pt painted over", line + "1 g 15 150 15 20 re f", end),
+                ("another line crosses the covered end", line + "1 g 50 150 75 20 re f 115 150 m 115 170 l S", end)):
             with self.subTest(name):
                 report = inspect_pdf(self.raw_sheet(content))
                 self.assertIn("line", [v["type"] for v in report["vectors"]])
                 with self.assertRaisesRegex(TargetRefusal, reason):
                     choose_line(report, (20, 20), (120, 20))
+
+    def test_line_in_the_pattern_of_a_stroke_is_refused(self):
+        """Only the outline of the rectangle is painted, not the line inside it; the grey under it hides that."""
+        report = inspect_pdf(self.raw_sheet("0.9 g 0 100 300 80 re f /PCS CS /P0 SCN 10 10 280 165 re S",
+                                            tile="20 160 m 120 160 l S", step=(300, 180)))
+        with self.assertRaisesRegex(TargetRefusal, "cannot judge"):
+            choose_line(report, (20, 20), (120, 20))
+
+    def test_long_dashed_line_is_not_taken_for_blank(self):
+        """Looked at every 5 pt, a line of 1000 pt dashed 2 on, 3 off showed nothing but its gaps."""
+        report = inspect_pdf(self.raw_sheet("[2 3] 0 d 20 160 m 1020 160 l S", [("MediaBox", "[0 0 1100 180]")]))
+        self.assertEqual(choose_line(report, (20, 20), (1020, 20))["end"], [1020., 20.])
 
     def test_line_that_shows_is_still_selected(self):
         line = " 20 160 m 120 160 l S "
@@ -210,9 +236,14 @@ class TargetVectorTests(unittest.TestCase):
                 ("light grey hairline", "0.8 G 0 w" + line, ()),
                 ("dashed", "[6 3] 0 d" + line, ()),
                 ("dotted", "[1 3] 0 d" + line, ()),
+                ("dots far apart", "[0.5 4.5] 0 d" + line, ()),
+                ("ends in a gap of its dash pattern", "[18 18] 0 d" + line, ()),
+                ("beside a stroke painted with a pattern", line + "/PCS CS /P0 SCN 200 20 m 260 20 l S", ()),
                 ("half transparent", "/HALF gs" + line, ()),
                 ("filled and stroked", "20 160 m 120 160 l B", ()),
                 ("label on part of it", line + "1 g 55 150 30 20 re f", ()),
+                ("long label in its middle", line + "1 g 35 150 60 20 re f", ()),
+                ("symbols on both ends", line + "1 g 14 154 12 12 re f 114 154 12 12 re f", ()),
                 ("white on a dark area", "0.3 g 0 100 300 80 re f 1 G 2 w" + line, ()),
                 ("user unit of 2", " 10 170 m 60 170 l S ", [("UserUnit", "2"), ("MediaBox", "[0 0 150 180]")])):
             with self.subTest(name):

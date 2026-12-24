@@ -12,6 +12,7 @@ import json
 import math
 from pathlib import Path
 
+from validate_evidence_register import utf8_output
 from vector_readback import EDGE, inspect_pdf
 
 
@@ -168,6 +169,7 @@ def main(argv=None):
     parser.add_argument("--tolerance", type=float, default=1.0)
     parser.add_argument("--preview-png")
     args = parser.parse_args(argv)
+    utf8_output()
     try:
         report = inspect_pdf(args.pdf, page_index=args.page_index)
         choice = choose_line(report, (args.x1, args.y1), (args.x2, args.y2), args.tolerance)

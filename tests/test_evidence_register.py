@@ -1,6 +1,7 @@
 """Pure offline contract tests. Never call Bluebeam or assert a real human identity."""
 import contextlib
 import copy
+import importlib
 import io
 import json
 import sys
@@ -158,6 +159,23 @@ class EvidenceRegisterTests(unittest.TestCase):
                 path.write_text(text, encoding="utf-8")
                 with self.subTest(number), contextlib.redirect_stdout(io.StringIO()) as out:
                     self.assertEqual(main([str(path)]), expected, out.getvalue())
+
+
+class CommandOutputTests(unittest.TestCase):
+    def test_a_file_name_outside_the_code_page_is_refused_and_not_a_crash(self):
+        """A pipe on Windows has the system code page. The error message itself ended there, with exit code 1 instead of 2."""
+        name = "\u0440\u0435\u0435\u0441\u0442\u0440"
+        with tempfile.TemporaryDirectory() as folder:
+            missing, broken = Path(folder) / f"{name}.json", Path(folder) / f"{name}.pdf"
+            broken.write_bytes(b"%PDF-1.7 broken")
+            for tool, args in (("validate_evidence_register", [missing]), ("verify_source_register", [missing, broken, "A"]),
+                               ("reconcile_quantity_preview", [missing, missing]), ("target_vectors", [broken, 0, 1, 1, 90, 1]),
+                               ("open_pdf_studio_adapter", [missing]), ("validate_municipal_checks", [missing])):
+                pipe = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+                with self.subTest(tool), contextlib.redirect_stdout(pipe):
+                    self.assertEqual(importlib.import_module(tool).main([str(arg) for arg in args]), 2)
+                    pipe.flush()
+                    self.assertIn(name, pipe.buffer.getvalue().decode("utf-8"))
 
 
 if __name__ == "__main__":

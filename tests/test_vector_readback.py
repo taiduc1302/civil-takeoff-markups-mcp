@@ -86,6 +86,26 @@ class VectorReadbackTests(unittest.TestCase):
         for key in ("vectors", "text_blocks"):
             self.assertEqual(marked[key], sheet[key])
 
+    def test_text_that_does_not_show_is_marked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "text.pdf"
+            doc = fitz.open()
+            page = doc.new_page(width=400, height=300)
+            page.insert_text((40, 40), "SHOWN 1")
+            page.insert_text((40, 100), "WHITE 2", color=(1, 1, 1))
+            page.insert_text((40, 160), "INVISIBLE 3", render_mode=3)
+            page.insert_text((40, 220), "COVERED 4")
+            page.draw_rect(fitz.Rect(30, 200, 200, 230), color=None, fill=(1, 1, 1))
+            page.insert_text((40, 280), "GREY 5", color=(0.9, 0.9, 0.9))
+            doc.save(path)
+            doc.close()
+            marks = {block["text"]: "hidden" in block for block in inspect_pdf(path)["text_blocks"]}
+        self.assertEqual(marks, {"SHOWN 1": False, "WHITE 2": True, "INVISIBLE 3": True, "COVERED 4": True, "GREY 5": False})
+        sheet = inspect_pdf(ROOT / "examples" / "synthetic_sheet.pdf")
+        self.assertEqual([block for block in sheet["text_blocks"] if "hidden" in block], [])
+        self.assertEqual({v["hidden"] for v in sheet["vectors"] if "hidden" in v},
+                         {"is the edge of a filled area, not a drawn line"})  # the north arrow; no drawn line is refused
+
     def test_password_protected_pdf_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "locked.pdf"

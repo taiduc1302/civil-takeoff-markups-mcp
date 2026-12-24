@@ -14,6 +14,8 @@ import math
 import re
 from pathlib import Path
 
+from validate_evidence_register import utf8_output
+
 
 class AdapterRefusal(ValueError):
     """Stop rather than guessing a scale, source, tool, or quantity."""
@@ -249,6 +251,7 @@ def main(argv=None):
     parser.add_argument("plan", help="JSON plan with synthetic-only source and external controls")
     parser.add_argument("--execute-synthetic", action="store_true", help="requires installed Open PDF Studio Python library/app; never uses existing user session")
     args = parser.parse_args(argv)
+    utf8_output()
     try:
         ops = plan_operations(json.loads(Path(args.plan).read_text(encoding="utf-8")))
         if args.execute_synthetic:

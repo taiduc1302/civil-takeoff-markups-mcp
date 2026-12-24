@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Enforce legal QA state transitions for the lifecycle defined in
+Check a proposed QA state transition against the lifecycle defined in
 docs/qa-lifecycle.md:
 
     AI_PROPOSED -> MEASURED -> QA_CHECKED -> ESTIMATOR_REVIEWED -> APPROVED

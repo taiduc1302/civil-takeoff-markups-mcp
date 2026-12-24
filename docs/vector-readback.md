@@ -12,14 +12,16 @@ python -m unittest discover -s tests -v
 
 **Left out, and marked.** Markups saved in the PDF are not read. Their outlines and captions would otherwise come back as lines and text of the sheet, and a markup would confirm itself. `annotations_left_out` says how many there were. A markup flattened into the page cannot be told apart from the drawing.
 
-A line that is in the file but does not show on the sheet carries a `hidden` reason, and `hidden_lines` counts them:
+A line that is in the file but does not show in full on the sheet carries a `hidden` reason, and `hidden_lines` counts them:
 
+- it is transparent, or it is the edge of a filled area and not a drawn line;
 - a clip cuts off a part of it;
-- it may be cut off by a clip the reader cannot judge: any shape but one upright rectangle, and every clip on a page with a soft mask or an empty clip, because PyMuPDF loses count of the clips after those;
-- it is the edge of a filled area, not a drawn line;
-- nothing is painted along it on the rendered sheet: white on white, transparent, or painted over with white.
+- it may be cut off by a clip that the reader cannot judge: any shape but one upright rectangle, or a stroke painted with a pattern, which PyMuPDF lists as a clip. On a page with a soft mask or an empty clip this goes for every line, because PyMuPDF loses count of the clips there;
+- too little of it is painted on the rendered sheet: it is white on white, or painted over with white. A quarter has to show, both of the whole line and of its last 10 pt at either end. So a label may cover the middle and a symbol the very tip. In a dashed line only the dashes count, and the end is longer by one gap.
 
-The last check cannot see an invisible line that lies on a hatch or a filled area.
+A text block with nothing painted in its box carries a `hidden` reason too.
+
+The reader sees paint, not whose paint it is. A covered line on a hatch or a filled area, or a covered text with a new one in the same place, is not noticed.
 
 The report is local and read-only; no network, no Bluebeam modification, no automatic quantity. Preserve user PDFs in private local storage only; report JSON containing drawing geometry is also **not suitable for this public repository** unless synthetically generated. Limits protect against unbounded vector/text arrays.
 

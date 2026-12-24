@@ -27,6 +27,12 @@ KEYS = ("markup_id", "page_index", "page_label", "source_sha256", "source_revisi
         "plan_id", "status", "measurement_type", "unit", "scale_resolved", "scale_verified")
 
 
+def utf8_output():
+    """A pipe on Windows has the system code page and stops at any other letter, even inside an error message."""
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace")
+
+
 def nonempty(x):
     return isinstance(x, str) and bool(x.strip())
 
@@ -122,6 +128,7 @@ def validate(record):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    utf8_output()
     if len(argv) != 1:
         print(__doc__)
         return 2
