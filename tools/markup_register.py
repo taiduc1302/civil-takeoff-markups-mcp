@@ -512,8 +512,11 @@ def lies_on(row, then):
     pts, kind = points(part(row, "geometry")), row["measurement_type"]
     if not pts or not then:
         return False
-    if same_path(pts, then, ONE_SPOT) or kind == "Count":
-        return same_path(pts, then, ONE_SPOT)
+    if kind == "Count":  # the order means nothing
+        return len(pts) == len(then) and all(any(math.dist(p, q) <= ONE_SPOT for q in others)
+                                             for spots, others in ((pts, then), (then, pts)) for p in spots)
+    if same_path(pts, then, ONE_SPOT):
+        return True
     # A fence around a yard starts at any corner. Both ends of a loop may lie one spot beside where they belong.
     loop = kind != "Length" or all(math.dist(way[0], way[-1]) <= 2 * ONE_SPOT for way in (pts, then))
     return same_shape(pts, then, loop, ONE_SPOT)

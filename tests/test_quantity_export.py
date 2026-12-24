@@ -157,6 +157,8 @@ class TotalTests(unittest.TestCase):
         cases = {"another corner": ("Length", [a, b, c, d, a], [c, d, a, b, c], 50, True),
                  "the other way round": ("Length", [a, b, c, d, a], [b, a, d, c, b], 50, True),
                  "by hand from the middle of a side": ("Length", [a, b, c, d, a], [m, d, c, b, a, [m[0], m[1] - 1.5]], 50, True),
+                 "a count in another order": ("Count", spots(700, 800, 900), spots(800, 700, 900.5), 3, True),
+                 "another count": ("Count", spots(700, 800, 900), spots(800, 700, 902), 3, False),
                  "not closed any more": ("Length", [a, b, c, d, a], [a, b, c, d], 37.5, False)}
         for name, (kind, then, now, quantity, same) in cases.items():
             old = add_event(row("S-M1", kind, then, 3 if kind == "Count" else 50), "REJECTED-REWORK", "agent", AT, reason="the old fence")
