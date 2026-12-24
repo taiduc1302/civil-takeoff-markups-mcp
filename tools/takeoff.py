@@ -1,0 +1,742 @@
+#!/usr/bin/env python3
+"""One takeoff from the drawing to the report, step by step, in one folder (offline).
+
+    python tools/takeoff.py start JOB --pdf sheet.pdf --revision A
+    python tools/takeoff.py candidates JOB --plan plan.json
+    python tools/takeoff.py propose JOB --by NAME
+    python tools/takeoff.py dry-run JOB [--simulate]
+    python tools/takeoff.py readback JOB --saved marked.pdf --by NAME --host-version 21.10
+    python tools/takeoff.py look JOB --plan-id S-M2 --by NAME
+    python tools/takeoff.py exceptions JOB
+    python tools/takeoff.py report JOB
+
+Also: adopt (a measurement that a person drew), send-back, revise (a new revision of the drawing).
+
+JOB is a folder. Every step adds numbered files to it and changes none. This tool only joins the others: their
+rules decide. It has no connection to Revu. Between dry-run and readback a person, or an agent with its own
+connection, draws the markups in a copy and saves it. Without that nothing is ever MEASURED.
+
+It cannot tell whether a line is the right feature, who typed a name, or whether a quantity is good enough for a
+bid. A person's decision is recorded with markup_register.py event, not here.
+
+Exit codes: 0 done and nothing open, 1 done and something is open, 2 refused.
+"""
+from __future__ import annotations
+
+import argparse
+import copy
+import re
+import sys
+from pathlib import Path
+
+from markup_register import (add_event, check, contradiction, drawn_quantity, fingerprint, part, points, proposal_key,
+                             status_of, validate)
+from quantity_export import build_export, total_quantities, verify_export
+from reconcile_quantity_preview import TYPES, good_text
+from register_proposals import add_proposals, as_text, now, plan_name, same_shape, write_new
+from revision_lineage import (add_revision, attach_register, compare_revisions, current, earlier, lineage_notes,
+                              load_registers, newest, not_from, read_sheets, sha256)
+from revu_bridge import approve, checklist, make_plan, operation_in, read_back, record, row_refusals, without_operation, write
+from saved_markups import read_saved
+from target_paths import _hash, check_views, choose_path, preview_length, proposed_row
+from target_vectors import TargetRefusal
+from validate_evidence_register import load_json, utf8_output
+from vector_readback import inspect_pdf
+
+PLAN_KEYS = {"schema_version", "scope", "views", "rows"}
+ROW_KEYS = {"plan_id", "subject", "measurement_type", "page_index", "do_not_sum"}
+MORE_KEYS = {"near", "part", "tolerance_pt", "points", "bid_item_id", "station", "note", "printed"}
+WORDS = {None: "NOT PROPOSED", "AI_PROPOSED": "PROPOSED", "MEASURED": "MEASURED", "QA_CHECKED": "QA_CHECKED",
+         "ESTIMATOR_REVIEWED": "HUMAN REVIEW, reviewed", "APPROVED": "HUMAN REVIEW, approved",
+         "REJECTED-REWORK": "SENT BACK"}
+AROUND = 60  # points of the sheet shown around a line in a picture
+
+
+# ---- the folder ----
+
+def numbered(folder, kind, suffix=".json"):
+    """[(number, path)] of the files of one kind, the oldest first."""
+    found = [(re.fullmatch(rf"{kind}-([1-9]\d*){re.escape(suffix)}", path.name), path) for path in Path(folder).iterdir()]
+    return sorted((int(match[1]), path) for match, path in found if match)
+
+
+def latest(folder, kind, suffix=".json"):
+    files = numbered(folder, kind, suffix)
+    return files[-1][1] if files else None
+
+
+def next_file(folder, kind, suffix=".json"):
+    files = numbered(folder, kind, suffix)
+    return Path(folder) / f"{kind}-{files[-1][0] + 1 if files else 1}{suffix}"
+
+
+def put_copy(source, target, digest):
+    """The same bytes under a new name. A copy that a broken run left behind is used if it is complete."""
+    if not target.exists():
+        with open(target, "xb") as file:
+            file.write(Path(source).read_bytes())
+    if sha256(target) != digest:
+        raise ValueError(f"{target.name} is there and is not the same file; look at it, then remove it by hand")
+
+
+class Job:
+    """What the folder says now: the revision in force, its drawing and the newest register of it."""
+
+    def __init__(self, folder):
+        self.folder = Path(folder)
+        path = latest(self.folder, "lineage") if self.folder.is_dir() else None
+        if path is None:
+            raise ValueError(f"{self.folder.name} is no job folder; begin with: takeoff.py start")
+        self.lineage = newest(path)
+        self.registers, errors, gaps = load_registers(self.lineage, self.folder)
+        self.missing = [text for text in gaps if text.endswith("is missing")]
+        if errors:
+            raise ValueError("; ".join(errors))
+        self.source = current(self.lineage)
+        self.drawing = self.folder / f"drawing-{len(self.lineage['revisions'])}.pdf"
+        if not self.drawing.is_file() or sha256(self.drawing) != self.source["sha256"].lower():
+            raise ValueError(f"{self.drawing.name} is gone or was changed; it has to be the file of revision "
+                             f"{self.source['revision']}")
+        self.register, self.attached = self.registers.get(self.source["revision"]), True
+        self._newer_register()
+
+    def _newer_register(self):
+        """Somebody may have added a register, for example with markup_register.py event. Nothing may be gone in it."""
+        path = latest(self.folder, "register")
+        known = {item["file"] for entry in self.lineage["revisions"] for item in entry["registers"]}
+        if path is None or path.name in known:
+            return
+        register = load_json(path)
+        errors = validate(register)[0]
+        if errors:
+            raise ValueError(f"{path.name}: {'; '.join(errors)}")
+        try:
+            self.lineage = attach_register(self.lineage, path.name, sha256(path), register, self.register)
+        except ValueError as exc:
+            raise ValueError(f"{path.name} does not follow the register before it: {exc}") from exc
+        self.source, self.register, self.attached = current(self.lineage), register, False
+        self.registers[self.source["revision"]] = register
+
+    def keep(self, register=None):
+        """Write the register, if it is a new one, and the lineage that names it."""
+        if not self.attached:
+            write_new(next_file(self.folder, "lineage"), as_text(self.lineage))
+            self.attached = True
+        if register is not None and register != self.register:
+            write_new(next_file(self.folder, "register"), as_text(register))
+            self._newer_register()
+            self.keep()
+
+    def rows(self):
+        return self.register["markups"] if self.register else []
+
+    def row(self, plan_id):
+        found = [row for row in self.rows() if plan_name(row) == plan_name({"plan_id": plan_id})]
+        if len(found) != 1:
+            raise ValueError(f"{plan_id}: {len(found)} rows in the register, expected one")
+        return found[0]
+
+    def record_of(self, kind):
+        """The newest file of this kind if it belongs to the revision in force, or None."""
+        path = latest(self.folder, kind)
+        data = load_json(path) if path else None
+        return data if data and data.get("source_sha256") == self.source["sha256"] else None
+
+
+# ---- the takeoff plan ----
+
+def plan_errors(plan):
+    """What is wrong with a takeoff plan. A person writes it: what to measure, and points on the wanted line."""
+    if not isinstance(plan, dict) or plan.get("schema_version") != 1 or set(plan) - PLAN_KEYS:
+        return [f"expected schema_version 1 and only the fields {', '.join(sorted(PLAN_KEYS))}"]
+    rows, scope, errors, names = plan.get("rows"), plan.get("scope"), [], set()
+    if scope is not None and (not isinstance(scope, dict) or set(scope) != {"decided_by", "reference"}
+                              or not all(map(good_text, scope.values()))):
+        errors.append("scope: decided_by and reference, both text")
+    if not isinstance(rows, list) or not rows:
+        return errors + ["rows: expected a list with at least one row"]
+    for number, row in enumerate(rows):
+        where = f"rows[{number}]: "
+        if not isinstance(row, dict) or not ROW_KEYS <= set(row) <= ROW_KEYS | MORE_KEYS:
+            errors.append(where + f"needs {', '.join(sorted(ROW_KEYS))}; may have {', '.join(sorted(MORE_KEYS))}")
+            continue
+        if not good_text(row["plan_id"]) or plan_name(row) in names:
+            errors.append(where + "plan_id: text, each one once")
+        names.add(plan_name(row))
+        if not isinstance(row["measurement_type"], str) or row["measurement_type"] not in TYPES:
+            errors.append(where + f"measurement_type: one of {', '.join(TYPES)}")
+        if not good_text(row["subject"]) or [text.strip() for text in row["subject"].split("|")][1:2] != [row["plan_id"]]:
+            errors.append(where + "subject: SCOPE | plan_id | description, with the same plan_id")
+        elif operation_in(row["subject"]):
+            errors.append(where + "subject: the operation id is added later")
+        if type(row["page_index"]) is not int or row["page_index"] < 0:
+            errors.append(where + "page_index: counted from zero")
+        if type(row["do_not_sum"]) is not bool or type(row.get("part", False)) is not bool:
+            errors.append(where + "do_not_sum and part: true or false")
+        if "near" in row and ("points" in row or row["measurement_type"] != "Length"):
+            errors.append(where + "near: points on a drawn line, for a length only, and not together with points")
+        if "points" in row and not points(row):
+            errors.append(where + "points: a list of x, y in PDF user space")
+    return errors
+
+
+def load_plan(path):
+    plan = load_json(path)
+    errors = plan_errors(plan)
+    if errors:
+        raise ValueError("takeoff plan: " + "; ".join(errors))
+    if plan.get("views"):
+        check_views(plan["views"])
+    return plan
+
+
+# ---- candidates ----
+
+def given_shape(report, spots, kind, views):
+    """(scale, reasons against one) for points that come from a person, not from a line of the drawing."""
+    box, ring = report["cropbox"], [list(map(float, p)) for p in spots] + ([list(map(float, spots[0]))] if kind == "Area" else [])
+    if any(not box[i] <= p[i] <= box[i + 2] for p in ring for i in (0, 1)):
+        return None, ["a point lies off the visible sheet"]
+    if not views:
+        return None, ["the plan has no views, so no scale belongs to this"]
+    choice = {"source_sha256": report["source_sha256"], "page_index": report["page_index"], "points": ring,
+              "curves_shorten_by_at_most_pt": 0, "geometry_hash": _hash(report["source_sha256"], report["page_index"], ring)}
+    preview = preview_length(report, choice, views)
+    return preview["scale"], preview["blocked"]
+
+
+def given_row(asked, report, revision, spots, scale, created_by, note):
+    """The proposal for points that come from a person."""
+    row = {"plan_id": asked["plan_id"], "subject": asked["subject"], "source_sha256": report["source_sha256"],
+           "source_revision": revision, "page_index": report["page_index"], "page_label": report["page_label"],
+           "measurement_type": asked["measurement_type"], "unit": TYPES[asked["measurement_type"]],
+           "do_not_sum": asked["do_not_sum"], "created_by": created_by, "note": asked.get("note", note),
+           "geometry": {"points": [list(p) for p in spots]}, "scale": copy.deepcopy(scale),
+           **{key: asked[key] for key in ("bid_item_id", "station") if asked.get(key) is not None}}
+    return {**row, "markup_id": "OP-" + proposal_key(row)[:12].upper()}
+
+
+def candidate(asked, report, revision, views):
+    """One row of the plan against the drawing: {plan_id, state, reasons, proposal, quantity, ...}."""
+    found = {"plan_id": asked["plan_id"], "state": "REFUSED", "reasons": [], "proposal": None, "quantity": None,
+             "unit": TYPES[asked["measurement_type"]], "beside": []}
+    if asked["measurement_type"] not in ("Length", "Area") or not {"near", "points"} & set(asked):
+        why = "the plan gives no points" if asked["measurement_type"] in ("Length", "Area") \
+            else f"there is no route for a {asked['measurement_type'].lower()} here"
+        return {**found, "state": "BY_HAND", "reasons": [f"{why}; a person measures it in the PDF tool"]}
+    if "points" in asked:
+        scale, reasons = given_shape(report, asked["points"], asked["measurement_type"], views)
+        found["beside"] = ["the points come from the plan; nothing here compared them with the drawing"]
+        row = given_row(asked, report, revision, asked["points"], scale, "person",
+                        "points typed in the takeoff plan, not read from the drawing")
+    else:
+        try:
+            choice = choose_path(report, asked["near"], asked.get("tolerance_pt", 1.0), asked.get("part", False))
+        except TargetRefusal as exc:
+            return {**found, "reasons": [str(exc)]}
+        preview = preview_length(report, choice, views) if views else {"scale": None, "blocked": ["the plan has no views, "
+                                                                       "so no scale belongs to this line"]}
+        reasons = preview["blocked"]
+        found["beside"] = [f"another line runs along it: {line}" for line in map(str, choice["runs_along"])]
+        remarks = {key: asked.get(key) for key in ("bid_item_id", "station", "note")}
+        row = proposed_row(choice, asked["plan_id"], asked["subject"], revision, preview if views else None,
+                           asked["do_not_sum"], **remarks)
+        del row["events"]
+    if asked.get("printed") is not None:
+        row["independent_evidence"] = copy.deepcopy(asked["printed"])
+    found["points"] = row["geometry"]["points"]
+    if reasons:
+        return {**found, "state": "NO_SCALE", "reasons": reasons}
+    reasons = [entry["text"] for entry in row_refusals(row)]
+    if reasons:
+        return {**found, "reasons": reasons}
+    row = add_event(dict(row, events=[]), "AI_PROPOSED", "check", now())  # refuses a row that the register would refuse
+    del row["events"]
+    found.update(state="FOUND", proposal=row, quantity=drawn_quantity(row))
+    return dict(found, reasons=contradiction(dict(row, computed_quantity=found["quantity"])))
+
+
+def picture(pdf, page_index, spots, out, closed=False, draw=True):
+    """The part of the sheet around these points as a new PNG. With draw the shape is painted on it, in memory only."""
+    import fitz
+    from verify_source_register import page_boxes
+    with fitz.open(pdf) as doc:
+        page = doc[page_index]
+        media, crop = page_boxes(page)
+        left, top, turned = max(media[0], crop[0]), min(media[3], crop[3]), page.rotation
+        page.set_rotation(0)
+        path = [fitz.Point(x - left, top - y) for x, y in spots]
+        if draw:
+            ink = (page.add_polygon_annot if closed else page.add_polyline_annot)(path)
+            ink.set_colors(stroke=(1, 0, 0))
+            ink.set_border(width=3)
+            ink.set_opacity(0.5)  # the line below has to stay visible
+            ink.update()
+        xs, ys = [p.x for p in path], [p.y for p in path]
+        box = fitz.Rect(min(xs) - AROUND, min(ys) - AROUND, max(xs) + AROUND, max(ys) + AROUND) & page.rect
+        zoom = min(3, 1800 / max(box.width, box.height))
+        page.get_pixmap(matrix=fitz.Matrix(zoom, zoom).prerotate(turned), clip=box, annots=True).save(out)
+    return {"file": Path(out).name, "sha256": sha256(out)}
+
+
+def picture_name(folder, kind, number, index, plan_id):
+    return Path(folder) / f"{kind}-{number}-{index:02d}-{re.sub(r'[^A-Za-z0-9._-]+', '_', plan_id)[:40]}.png"
+
+
+# ---- commands: each returns (lines to print, is something open) ----
+
+def amount(value, unit):
+    return f"{value:.2f} {unit}" if value is not None else "no number"
+
+
+def start(args):
+    folder = Path(args.job)
+    if folder.exists() and (not folder.is_dir() or any(folder.iterdir())):
+        raise ValueError(f"{folder.name} is there already and not empty; a job starts in a new folder")
+    found = read_sheets(args.pdf)
+    lineage = add_revision(None, args.revision, found)
+    folder.mkdir(parents=True, exist_ok=True)
+    put_copy(args.pdf, folder / "drawing-1.pdf", found["pdf_sha256"])
+    write_new(folder / "lineage-1.json", as_text(lineage))
+    return [f"Revision {args.revision}, {len(found['sheets'])} sheet(s), SHA-256 {found['pdf_sha256']}",
+            *(f"  page_index {sheet['index']}: label {sheet['label']}" for sheet in found["sheets"]),
+            "Next: write a takeoff plan, then: takeoff.py candidates JOB --plan plan.json"], False
+
+
+def candidates(args):
+    job = Job(args.job)
+    path = latest(job.folder, "plan")
+    plan = load_plan(args.plan or path) if args.plan or path else None
+    if plan is None:
+        raise ValueError("give the takeoff plan with --plan")
+    if path is None or load_json(path) != plan:
+        path = next_file(job.folder, "plan")
+        write_new(path, as_text(plan))
+    out, reports, rows = next_file(job.folder, "candidates"), {}, []
+    number = int(out.stem.split("-")[1])
+    for index, asked in enumerate(plan["rows"], 1):
+        page = asked["page_index"]
+        if page >= len(job.source["labels"]):
+            rows.append({"plan_id": asked["plan_id"], "state": "REFUSED", "proposal": None, "quantity": None, "beside": [],
+                         "unit": TYPES[asked["measurement_type"]], "reasons": [f"the drawing has no page_index {page}"]})
+            continue
+        if page not in reports:
+            reports[page] = inspect_pdf(job.drawing, page_index=page)
+        found = candidate(asked, reports[page], job.source["revision"], plan.get("views"))
+        spots = found.pop("points", None)
+        if spots:
+            found["picture"] = picture(job.drawing, page, spots, picture_name(job.folder, "candidate", number, index,
+                                       asked["plan_id"]), asked["measurement_type"] == "Area")
+        rows.append(found)
+    made = {"schema_version": 1, "source_sha256": job.source["sha256"], "source_revision": job.source["revision"],
+            "plan": {"file": path.name, "sha256": sha256(path)}, "rows": rows}
+    write_new(out, as_text({**made, "digest": fingerprint(made)}))
+    lines = []
+    for row in rows:
+        lines.append(f"{row['state']:<9} {row['plan_id']}: " + (f"{amount(row['quantity'], row['unit'])}, computed from the drawing, "
+                     "UNVERIFIED" if row["state"] == "FOUND" else "no number"))
+        lines += [f"          {text}" for text in row["reasons"] + row["beside"]]
+        lines += [f"          picture: {row['picture']['file']}"] if row.get("picture") else []
+    ready = sum(row["state"] == "FOUND" for row in rows)
+    return lines + [f"{ready} of {len(rows)} rows can be proposed. Look at the pictures: is the red line the right feature?",
+                    "Next: takeoff.py propose JOB --by NAME"], any(row["state"] != "FOUND" or row["reasons"] for row in rows)
+
+
+def found_candidates(job):
+    """The newest candidates, if they still belong to the newest plan and drawing."""
+    made, path = job.record_of("candidates"), latest(job.folder, "plan")
+    if made is None:
+        raise ValueError(f"no candidates for revision {job.source['revision']} yet; run: takeoff.py candidates JOB")
+    if made.get("digest") != fingerprint({key: value for key, value in made.items() if key != "digest"}):
+        raise ValueError("the candidates file was edited; run candidates again")
+    if made["plan"] != {"file": path.name, "sha256": sha256(path)}:
+        raise ValueError("the plan is another one now; run candidates again")
+    return made
+
+
+def propose(args):
+    job = Job(args.job)
+    wanted = [row["proposal"] for row in found_candidates(job)["rows"] if row["state"] == "FOUND"]
+    if not wanted:
+        raise ValueError("no row of the plan was found, so there is nothing to propose")
+    return take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB")
+
+
+def take_in(job, wanted, by, after):
+    """Proposals into the register: new ones, and another line for a row that was sent back. All of them or none."""
+    register, new, lines, at = copy.deepcopy(job.register), [], [], now()
+    for proposal in wanted:
+        twins = [(index, row) for index, row in enumerate(job.rows()) if plan_name(row) == plan_name(proposal)]
+        status = status_of(twins[0][1]) if twins else None
+        if status in (None, "AI_PROPOSED"):
+            new.append(proposal)
+        elif status != "REJECTED-REWORK":
+            lines.append(f"left alone  {proposal['plan_id']}: it is {status} already. To measure it again, send it back first")
+        elif same_shape(proposal["measurement_type"], points(proposal["geometry"]), points(part(twins[0][1], "geometry")), 1):
+            lines.append(f"still open  {proposal['plan_id']}: it was sent back, and the plan leads to the same line again")
+        else:
+            index, row = twins[0]
+            register["markups"][index] = add_event(dict(copy.deepcopy(proposal), events=copy.deepcopy(row["events"])),
+                                                   "AI_PROPOSED", by, at)
+            lines.append(f"proposed    {proposal['plan_id']}: another line than the one that was sent back")
+    if new:
+        register, report = add_proposals(register, new, by, at)
+        if report["conflicts"]:
+            raise ValueError("nothing was written. " + "; ".join(report["conflicts"])
+                             + ". Send the old proposal back first if the new one is right")
+        lines += [f"proposed    {name}" for name in report["added"]]
+        lines += [f"unchanged   {name}: it was proposed before" for name in report["unchanged"]]
+        lines += [f"note        {text}" for text in report["notes"]]
+    job.keep(register)
+    return lines + [after], any(line.startswith("still open") for line in lines)
+
+
+def scales_of(rows):
+    return list({fingerprint([row["page_index"], row["scale"]["box"], row["scale"]["resolved"]["ratio"]]):
+                 (row["page_index"], row["scale"]["box"], row["scale"]["resolved"]["ratio"]) for row in rows}.values())
+
+
+def simulate(job, waiting):
+    """The whole way with the stand-in, on a copy of its own. It shows how the steps go, never a measurement."""
+    from revu_stand_in import StandIn, make_copy
+    target = next_file(job.folder, "simulated", ".pdf")
+    make_copy(job.drawing, target, scales_of(waiting))
+    with StandIn(target) as host:
+        plan = make_plan(job.register, job.drawing, job.source["revision"], target, host)
+        written = write(plan, approve(plan, "simulation", "SIMULATED"), host)
+    receipt = read_back(plan, target, written)
+    return [f"SIMULATED with the stand-in, not Revu, in {target.name}. No status moves.",
+            *(f"  {op['plan_id']}: {op['state']}, simulated {amount((op['native_readback'] or {}).get('quantity'), op['unit'])}, "
+              f"computed {amount(op['expected_quantity'], op['unit'])}" + "".join(f"; {text}" for text in op["problems"])
+              for op in receipt["operations"])]
+
+
+def dry_run(args):
+    job = Job(args.job)
+    waiting = [row for row in job.rows() if status_of(row) == "AI_PROPOSED"]
+    if not waiting:
+        raise ValueError("no proposal waits to be drawn")
+    lines = simulate(job, waiting) if args.simulate else []
+    target, out = next_file(job.folder, "work", ".pdf"), next_file(job.folder, "bridge")
+    put_copy(job.drawing, target, job.source["sha256"])
+    plan = make_plan(job.register, job.drawing, job.source["revision"], target)
+    steps = next_file(job.folder, "steps", ".txt")
+    write_new(steps, checklist(plan))
+    write_new(out, as_text(plan))
+    job.keep()
+    lines += [f"to draw  {op['operation_id']}  {op['plan_id']}: about {amount(op['expected_quantity'], op['unit'])}"
+              for op in plan["operations"]]
+    lines += [f"not to draw  {item['markup_id']}: {item['why']}" for item in plan["left_out"]]
+    return lines + [f"Nothing was drawn. {steps.name} has the steps for a person, {out.name} the payload for an agent.",
+                    f"Draw into {target.name}, or another copy of the drawing, and save it. Without Revu the work stops here:",
+                    "the rows stay PROPOSED. Next: takeoff.py readback JOB --saved FILE --by NAME --host-version VERSION"], False
+
+
+def readback(args):
+    job = Job(args.job)
+    path = latest(job.folder, "bridge")
+    if path is None:
+        raise ValueError("nothing was planned yet; run: takeoff.py dry-run JOB")
+    plan = load_json(path)
+    if plan.get("source_sha256") != job.source["sha256"]:
+        raise ValueError("the newest dry-run is for another revision; run dry-run again")
+    host = {"host": f"as typed in by {args.by}", "host_version": args.host_version, "created_by": args.created_by}
+    receipt = read_back(plan, args.saved, None, host, load_json(args.approval) if args.approval else None)
+    register, measured, still_open = record(job.register, receipt, args.by)
+    out, pictures = next_file(job.folder, "readback"), []
+    for index, op in enumerate(receipt["operations"], 1):
+        found = op["native_readback"]
+        if found and found["points"]:
+            page = next(item["page_index"] for item in plan["operations"] if item["operation_id"] == op["operation_id"])
+            name = picture_name(job.folder, "saved", int(out.stem.split("-")[1]), index, op["plan_id"])
+            pictures.append({"plan_id": op["plan_id"], "markup_id": found["native_markup_id"],
+                             **picture(args.saved, page, found["points"], name, draw=False)})
+    write_new(out, as_text({"schema_version": 1, "source_sha256": receipt["source_sha256"], "receipt": receipt,
+                            "measured": measured, "open": still_open, "pictures": pictures}))
+    job.keep(register)
+    why, lines = {item["markup_id"]: item["why"] for item in still_open}, []
+    for op in receipt["operations"]:
+        number = (op["native_readback"] or {}).get("quantity")
+        lines.append(f"{'PROPOSED' if op['markup_id'] in why else 'MEASURED':<9} {op['plan_id']}: read back "
+                     f"{amount(number, op['unit'])}, computed {amount(op['expected_quantity'], op['unit'])}")
+        lines += [f"          not taken: {why[op['markup_id']]}"] if op["markup_id"] in why else []
+    extra = receipt["measurements_not_in_the_plan"]
+    lines += [f"not planned: {item['subject']}" for item in extra]
+    return lines + [f"{len(measured)} row(s) are MEASURED now. {receipt['warning']}",
+                    "Next: look at the pictures saved-*.png, then: takeoff.py look JOB --plan-id ID --by NAME"], \
+        bool(still_open or extra)
+
+
+def adopt(args):
+    """A measurement that a person drew without a proposal, found by the plan id in its subject."""
+    job, path = Job(args.job), latest(Path(args.job), "plan")
+    if path is None:
+        raise ValueError("there is no takeoff plan in the job; run candidates with --plan first")
+    plan, saved = load_plan(path), read_saved(args.saved)
+    if saved["file_sha256"] == job.source["sha256"]:
+        raise ValueError("this is the untouched drawing; there is nothing of a person in it")
+    known, wanted, lines, reports = {plan_name(row) for row in job.rows()}, [], [], {}
+    for asked in plan["rows"]:
+        marks = [mark for mark in saved["markups"] if mark["measurement_type"]
+                 and without_operation(mark["subject"]).split() == asked["subject"].split()]
+        if plan_name(asked) in known or not marks:
+            continue
+        name, mark, page = asked["plan_id"], marks[0], asked["page_index"]
+        if len(marks) > 1:
+            lines.append(f"open  {name}: {len(marks)} measurements in the file have this subject")
+            continue
+        if asked["measurement_type"] not in ("Length", "Area") or mark["measurement_type"] != asked["measurement_type"]:
+            lines.append(f"open  {name}: the plan asks for {asked['measurement_type']}, the file has "
+                         f"{mark['measurement_type']}; only a length or an area can be taken over")
+            continue
+        if mark["page_index"] != page or page >= len(job.source["labels"]):
+            lines.append(f"open  {name}: it is on page_index {mark['page_index']}, the plan says {page}")
+            continue
+        if page not in reports:
+            reports[page] = inspect_pdf(job.drawing, page_index=page)
+        scale, reasons = given_shape(reports[page], mark["points"], mark["measurement_type"], plan.get("views"))
+        if not reasons:
+            row = given_row(asked, reports[page], job.source["revision"], mark["points"], scale, "GUI",
+                            "drawn by a person in the PDF tool, taken over from the saved file")
+            reasons = [entry["text"] for entry in row_refusals(row)]
+        if reasons:
+            lines.append(f"open  {name}: {'; '.join(reasons)}")
+            continue
+        if asked.get("printed") is not None:
+            row["independent_evidence"] = copy.deepcopy(asked["printed"])
+        wanted.append(row)
+    if not wanted:
+        raise ValueError("no measurement to take over" + "".join(f"; {line}" for line in lines))
+    more, still = take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB, then readback with the same file")
+    return lines + more, bool(lines) or still
+
+
+def look(args):
+    """Somebody looked at the picture of the saved markup and found it on the intended feature."""
+    job = Job(args.job)
+    row, made = job.row(args.plan_id), job.record_of("readback")
+    if status_of(row) != "MEASURED":
+        raise ValueError(f"{args.plan_id} is {WORDS[status_of(row)]}; only a MEASURED row can be checked")
+    shown = [item for item in (made or {}).get("pictures", []) if item["markup_id"] == row["markup_id"]]
+    if not shown or made["receipt"]["saved_pdf_sha256"] != row["native_readback"]["saved_pdf_sha256"]:
+        raise ValueError(f"there is no picture of {args.plan_id} from the file that its number comes from; run readback")
+    file = job.folder / shown[0]["file"]
+    if not file.is_file() or sha256(file) != shown[0]["sha256"]:
+        raise ValueError(f"{file.name} is gone or was changed")
+    row = dict(copy.deepcopy(row), location_check={"image_sha256": shown[0]["sha256"], "on_intended_feature": True,
+                                                   "checked_by": args.by})
+    given = {key: value for key, value in (("kind", args.evidence), ("ref", args.ref), ("value", args.value)) if value is not None}
+    if given:
+        if part(row, "independent_evidence") and part(row, "independent_evidence") != given:
+            raise ValueError("the row has other independent evidence already; it is not exchanged here. Send the row back")
+        row["independent_evidence"] = given
+    lines, still = [f"QA_CHECKED  {args.plan_id}: {amount(row['computed_quantity'], row['unit'])}. This is not a person's review"], False
+    try:
+        row = add_event(row, "QA_CHECKED", args.by, now())
+    except ValueError as exc:
+        lines, still = [f"MEASURED  {args.plan_id}: the look is recorded, the status does not move. {exc}"], True
+    register = copy.deepcopy(job.register)
+    register["markups"][[item["markup_id"] for item in job.rows()].index(row["markup_id"])] = row
+    errors = validate(register)[0]
+    if errors:
+        raise ValueError("; ".join(errors))
+    job.keep(register)
+    return lines + [f"looked at: {file.name}"], still
+
+
+def send_back(args):
+    job = Job(args.job)
+    row = job.row(args.plan_id)
+    register = copy.deepcopy(job.register)
+    register["markups"][[item["markup_id"] for item in job.rows()].index(row["markup_id"])] = \
+        add_event(row, "REJECTED-REWORK", args.by, now(), args.reason)
+    job.keep(register)
+    return [f"SENT BACK  {args.plan_id}: {args.reason}", "Correct the plan, then: candidates, propose, dry-run, readback"], True
+
+
+def revise(args):
+    job = Job(args.job)
+    old = job.source["revision"]
+    found = read_sheets(args.pdf)
+    job.keep()
+    lineage = add_revision(job.lineage, args.revision, found)
+    drawing = job.folder / f"drawing-{len(lineage['revisions'])}.pdf"
+    put_copy(args.pdf, drawing, found["pdf_sha256"])
+    report = compare_revisions(lineage, job.registers, old, None, (job.drawing, drawing))
+    write_new(next_file(job.folder, "compare"), as_text(report))
+    write_new(next_file(job.folder, "lineage"), as_text(lineage))
+    lines = [f"Revision {args.revision} is in force. No quantity of revision {old} counts for it."]
+    lines += [f"{item['result']:<16} {item['plan_id']}: {'; '.join(item['reasons'])}" for item in report["measurements"]]
+    lines += [f"note: {text}" for text in report["notes"]] + [f"new sheet: {name}" for name in report["new_sheets"]]
+    return lines + ["Next: check page_index, points and views of the plan, then candidates again"], True
+
+
+# ---- what is open, and the report ----
+
+def overview(job, dropped=()):
+    """(rows of the report, open points as (plan id or None, text), result of the totals or None)."""
+    path, made, read = latest(job.folder, "plan"), job.record_of("candidates"), job.record_of("readback")
+    plan = load_plan(path) if path else {"rows": []}
+    problems, totals = [], None
+    if not path:
+        problems.append((None, "there is no takeoff plan yet, so nobody knows whether something is missing"))
+    if made and path and made["plan"] != {"file": path.name, "sha256": sha256(path)}:
+        problems.append((None, "the plan was changed after the candidates were read; run candidates again"))
+    looked = {plan_name(row): row for row in (made or {}).get("rows", [])}
+    unread = {item["markup_id"]: item["why"] for item in (read or {}).get("open", [])}
+    numbers = {op["markup_id"]: op["native_readback"] for op in (read or {"receipt": {"operations": []}})["receipt"]["operations"]}
+    report = check(job.register) if job.register else {"rows": []}
+    here = {plan_name(row): (row, seen) for row, seen in zip(job.rows(), report["rows"])}
+    rows = []
+    for asked in plan["rows"]:
+        if plan_name(asked) not in here:
+            found = looked.get(plan_name(asked))
+            reasons = found["reasons"] if found and found["state"] != "FOUND" else \
+                ["found, but not proposed yet"] if found else ["nobody has looked for it on this revision yet"]
+            rows.append({"plan_id": asked["plan_id"], "what": asked["subject"], "status": None, "number": "none", "verified": False})
+            problems += [(asked["plan_id"], text) for text in reasons]
+    asked_for = {plan_name(asked) for asked in plan["rows"]}
+    for name, (row, seen) in here.items():
+        status, unit = status_of(row), row["unit"]
+        if seen["measured_quantity"] is not None:
+            number = f"{amount(seen['measured_quantity'], unit)}, measured"
+        elif status == "AI_PROPOSED" and part(row, "scale"):
+            number = f"{amount(drawn_quantity(row), unit)}, computed from the drawing"
+            problems.append((row["plan_id"], "not measured yet"))
+            if row["markup_id"] in unread:
+                saved = (numbers.get(row["markup_id"]) or {}).get("quantity")
+                problems.append((row["plan_id"], f"read back {amount(saved, unit)}, not taken: {unread[row['markup_id']]}"))
+        elif row["do_not_sum"] and status == "MEASURED":
+            number = "a check, not a quantity"
+        else:
+            number = "none, see the open points"
+        rows.append({"plan_id": row["plan_id"], "what": row["subject"], "status": status, "number": number,
+                     "verified": status in ("QA_CHECKED", "ESTIMATOR_REVIEWED", "APPROVED") and seen["measured_quantity"] is not None})
+        if name not in asked_for:
+            problems.append((row["plan_id"], "it is in the register but not in the takeoff plan"))
+        if status == "MEASURED" and not row["do_not_sum"] and not part(row, "location_check"):
+            problems.append((row["plan_id"], "nobody has looked at the picture of the saved markup yet"))
+    if job.register:
+        totals = total_quantities(job.register, job.source, earlier(job.lineage, job.registers), dropped)
+        for text in totals["open"] + totals["open_in_excluded"] + totals["unconfirmed_decisions"]:
+            index = re.match(r"markups\[(\d+)\]: ", text)
+            row = job.rows()[int(index[1])] if index else None
+            if not (row and status_of(row) == "AI_PROPOSED" and text.endswith("is not QA_CHECKED")):
+                problems.append((row and row["plan_id"], text[index.end():] if index else text))
+        problems += [(None, f"note: {text}") for text in totals["notes"]]
+    else:
+        problems += [(None, f"{row['plan_id']} was in the register of revision {name}; nothing is proposed on revision "
+                      f"{job.source['revision']} yet") for name, register in earlier(job.lineage, job.registers)
+                     for row in (register or {}).get("markups", [])]
+    problems += [(None, f"measured in the saved file, but in no plan: {item['subject']}")
+                 for item in (read or {"receipt": {"measurements_not_in_the_plan": []}})["receipt"]["measurements_not_in_the_plan"]]
+    problems += [(None, text) for text in job.missing] + [(None, f"note: {text}") for text in lineage_notes(job.lineage)]
+    order = {plan_name(asked): number for number, asked in enumerate(plan["rows"])}
+    rows.sort(key=lambda row: order.get(plan_name(row), len(order)))
+    return rows, list(dict.fromkeys(problems)), totals
+
+
+def exceptions(args):
+    job = Job(args.job)
+    problems = overview(job, args.dropped)[1]
+    return [f"{name or 'job'}: {text}" for name, text in problems] or ["nothing is open"], bool(problems)
+
+
+def cell(text):
+    return " ".join(str(text).replace("|", "\\|").split())
+
+
+def report_text(job, dropped=()):
+    rows, problems, totals = overview(job, dropped)
+    done = totals is not None and totals["result"] == "TOTALS" and not any(name for name, _ in problems if name)
+    lines = ["# Takeoff report", "", "**NOT APPROVED / NOT FOR BID.** Made by `tools/takeoff.py` from the files of the job.", "",
+             f"- Drawing: revision {cell(job.source['revision'])}, SHA-256 `{job.source['sha256']}`",
+             f"- Register: SHA-256 `{job.source['register_sha256']}`" if job.register else "- Register: none yet", "",
+             "| Plan row | Description | Status | Quantity | |", "|---|---|---|---|---|"]
+    lines += [f"| {cell(row['plan_id'])} | {cell(row['what'])} | {WORDS[row['status']]} | {cell(row['number'])} | "
+              f"{'evidence complete' if row['verified'] else 'UNVERIFIED'} |" for row in rows]
+    lines += ["", "## Totals", ""]
+    if done:
+        lines += ["| Bid item | Quantity | Plan rows |", "|---|---|---|"]
+        lines += [f"| {cell(item['bid_item_id'])} | {item['quantity']} {item['unit']} | {cell(', '.join(item['plan_ids']))} |"
+                  for item in totals["totals"]]
+    else:
+        lines.append("None. One open row blocks every total, so that no part of a sum is taken for the whole.")
+    lines += ["", "## Open points", ""]
+    lines += [f"- {cell(name) if name else 'job'}: {cell(text)}" for name, text in problems] or ["Nothing."]
+    lines += ["", "## How to read this", "",
+              "- PROPOSED: a line of the drawing and a computed length. Nothing was measured.",
+              "- MEASURED: the PDF tool gave the number, and it was read from the saved file. Nobody has confirmed the feature.",
+              "- QA_CHECKED: somebody looked at the picture, and other evidence agrees. An agent can do that; it is no review.",
+              "- HUMAN REVIEW: the file says that a person decided. Nothing here can prove it; ask that person.",
+              "- UNVERIFIED: do not use the number.", ""]
+    return "\n".join(lines), done, bool(problems)
+
+
+def report(args):
+    job = Job(args.job)
+    text, done, still = report_text(job, args.dropped)
+    job.keep()
+    if job.register:
+        export = build_export(job.register, job.source["register_sha256"], job.lineage, job.registers, args.dropped)
+        result = verify_export(export)
+        if result["result"] == "CHANGED":
+            raise ValueError("the export does not pass its own check: " + "; ".join(result["problems"]))
+        path = next_file(job.folder, "export")
+        write_new(path, as_text(export))
+        text += f"\nThe numbers with their evidence: `{path.name}`, SHA-256 `{sha256(path)}`. " \
+                f"Check it with `python tools/quantity_export.py verify {path.name}`.\n"
+    out = next_file(job.folder, "report", ".md")
+    write_new(out, text)
+    return [text, f"written to {out.name}"], still or not done
+
+
+def parser():
+    top = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = top.add_subparsers(dest="command", required=True)
+
+    def command(name, run, words, *needed, **optional):
+        made = commands.add_parser(name, help=words)
+        made.set_defaults(run=run)
+        made.add_argument("job", metavar="JOB", help="the folder of this takeoff")
+        for option in needed:
+            made.add_argument("--" + option, required=True)
+        for option, text in optional.items():
+            made.add_argument("--" + option.replace("_", "-"), help=text)
+        return made
+
+    command("start", start, "register the drawing in a new folder", "pdf", "revision")
+    command("candidates", candidates, "find the lines of the takeoff plan on the drawing", plan="JSON; later the newest one of the job")
+    command("propose", propose, "put what was found into the register", "by")
+    command("dry-run", dry_run, "make the payload and the steps for a person; draws nothing").add_argument(
+        "--simulate", action="store_true", help="also run the steps with the stand-in, which is not Revu")
+    made = command("readback", readback, "read the file that was saved after drawing", "saved", "by",
+                   host_version="exact version of the program that saved the file; without it no status moves",
+                   approval="approval to write, if an agent sent the payload; see revu_bridge.py approve")
+    made.add_argument("--created-by", choices=("GUI", "MCP"), default="GUI", help="MCP if an agent sent the payload")
+    command("adopt", adopt, "take over measurements that a person drew without a proposal", "saved", "by")
+    made = command("look", look, "record that the saved markup lies on the right feature", "plan-id", "by",
+                   evidence="kind of the independent evidence, if the plan has none", ref="where it stands")
+    made.add_argument("--value", type=float, help="its number")
+    command("send-back", send_back, "a row is wrong", "plan-id", "by", "reason")
+    command("revise", revise, "a new revision of the drawing", "pdf", "revision")
+    for name, run, words in (("exceptions", exceptions, "everything that is open"), ("report", report, "write the report and the export")):
+        command(name, run, words).add_argument("--dropped", nargs="+", default=[], metavar="PLAN_ID",
+                                               help="rows of an older revision that are no longer on the drawing")
+    return top
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    utf8_output()
+    try:
+        lines, still_open = args.run(args)
+    except (OSError, UnicodeError, ValueError, RuntimeError, ImportError) as exc:
+        print(f"REFUSED: {exc}")
+        return 2
+    print("\n".join(lines))
+    return 1 if still_open else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

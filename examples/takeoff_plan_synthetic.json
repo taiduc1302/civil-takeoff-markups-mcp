@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "scope": {
+    "decided_by": "Fictional Estimator",
+    "reference": "SYN-SCOPE-1"
+  },
+  "views": [
+    {
+      "viewport": "plan view, not the profile below it",
+      "page_index": 0,
+      "box": [190, 880, 1640, 1500],
+      "resolved": {
+        "ratio": 500,
+        "read_from": "SCALE 1:500 under the plan title"
+      },
+      "verified": {
+        "basis": "duct centreline from station 0+000 to the bend printed at STA 0+095.00",
+        "known_m": 95.0,
+        "points": [[210.0, 1024.0], [748.583, 1024.0]]
+      }
+    }
+  ],
+  "rows": [
+    {
+      "plan_id": "S-M1",
+      "subject": "DUCT | S-M1 | Duct 8-125 C.E. 0+005.00 - 0+078.40",
+      "measurement_type": "Length",
+      "page_index": 0,
+      "near": [[238.35, 1024.0], [654.47, 1024.0]],
+      "part": true,
+      "bid_item_id": "SYN-DUCT",
+      "do_not_sum": false,
+      "printed": {"kind": "schedule", "ref": "duct schedule, run 1", "value": 75.0}
+    },
+    {
+      "plan_id": "S-M2",
+      "subject": "DUCT | S-M2 | Duct 8-125 C.E. 0+084.00 - 0+150.00",
+      "measurement_type": "Length",
+      "page_index": 0,
+      "near": [[686.22, 1024.0], [1054.41, 1084.78]],
+      "part": true,
+      "bid_item_id": "SYN-DUCT",
+      "do_not_sum": false,
+      "printed": {"kind": "schedule", "ref": "duct schedule, run 2", "value": 66.0}
+    },
+    {
+      "plan_id": "R-S-M2",
+      "subject": "RESTO | R-S-M2 | Trench patch 1.9 m 0+084.00 - 0+150.00",
+      "measurement_type": "Area",
+      "page_index": 0,
+      "points": [[686.22, 1029.39], [748.05, 1029.39], [1053.36, 1090.07], [1055.46, 1079.5], [749.11, 1018.61], [686.22, 1018.61]],
+      "bid_item_id": "SYN-PATCH",
+      "do_not_sum": false
+    },
+    {
+      "plan_id": "Sample A",
+      "subject": "QA CHECK - DO NOT SUM | Sample A | reinforced extent vs printed START/END REINF.",
+      "measurement_type": "Length",
+      "page_index": 0,
+      "points": [[1057.95, 1066.99], [1135.8, 1082.46]],
+      "do_not_sum": true
+    },
+    {
+      "plan_id": "VAULTS",
+      "subject": "VAULT | VAULTS | Precast vaults, thru type",
+      "measurement_type": "Count",
+      "page_index": 0,
+      "bid_item_id": "SYN-VAULT",
+      "do_not_sum": false
+    }
+  ]
+}
