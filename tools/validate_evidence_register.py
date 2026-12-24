@@ -65,7 +65,7 @@ def validate(record):
         for field in ("scale_resolved", "scale_verified"):
             if not isinstance(item[field], bool):
                 errors.append(f"{ctx}.{field}: must be boolean")
-        identity = (str(item["source_sha256"]), str(item["page_index"]), str(item["markup_id"]))
+        identity = (str(item["source_sha256"]).lower(), str(item["page_index"]), str(item["markup_id"]))
         if identity in seen:
             errors.append(f"{ctx}: duplicate markup source/page/id")
         seen.add(identity)
