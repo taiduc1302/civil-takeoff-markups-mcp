@@ -131,6 +131,23 @@ class TotalTests(unittest.TestCase):
                                                                              page_label="C-9"))
         self.assertEqual(total(PIPES[0], row("S-M9", "Length", line(100, 700, 5), 5, revision="B"))["result"], "MALFORMED")
 
+    def test_line_that_was_sent_back_on_an_earlier_revision_waits_for_a_person(self):
+        source = current(lineage("A", "B"))
+        old = add_event(row("S-M1", "Length", line(100, 200, 50), 50), "REJECTED-REWORK", "agent", AT, reason="the gas main")
+        corrected = add_event(dict(row("S-M1", "Length", line(100, 300, 50), 50), events=old["events"]), "MEASURED", "agent", AT)
+        same, other = (row("S-M1", "Length", line(100, y, 50), 50, revision="B") for y in (200, 300))
+        review = {"reviewer": "Fictional Estimator", "decision_ref": "SYN-1", "decided_on": AT[:10]}
+        decided = add_event(same, "ESTIMATOR_REVIEWED", "agent", AT, review=review)
+        for name, now, before, result, words in (
+                ("the same line", same, old, "BLOCKED", "is still that line, a person has to confirm it"),
+                ("corrected on A, and the wrong one again", same, corrected, "BLOCKED", "is still that line"),
+                ("another line", other, old, "TOTALS", "this is another line; look whether that was the reason"),
+                ("corrected on A, and that one again", other, corrected, "TOTALS", ""), ("a person decided", decided, old, "TOTALS", "")):
+            with self.subTest(name):
+                report = total_quantities(register(now), source, [("A", register(before))])
+                texts = "; ".join(report["open"] + report["notes"])
+                self.assertEqual((report["result"], words in texts, "the gas main" in texts), (result, True, bool(words)), report)
+
     def test_what_an_earlier_revision_had_is_not_forgotten(self):
         now = register(row("S-M1", "Length", line(100, 200, 50), 50, revision="B"))
         source = current(lineage("A", "B"))

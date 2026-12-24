@@ -507,6 +507,12 @@ def sent_back_between(row, between, registers):
             if plan_name(other) == plan_name(row) for event in other["events"] if event["to"] == "REJECTED-REWORK"]
 
 
+def still_sent_back(row):
+    """The last reason, if the row is sent back or still has the geometry that was, or None."""
+    if status_of(row) == "REJECTED-REWORK" or not_moved(row):
+        return [event["reason"] for event in row["events"] if event["to"] == "REJECTED-REWORK"][-1]
+
+
 def other_between(row, between, registers):
     """Which values this plan row has on the revisions in between, if they are not the same."""
     texts = []
@@ -551,6 +557,7 @@ def compare_revisions(lineage, registers, old, new=None, pdfs=None):
     mine, theirs = registers.get(old_entry["revision"]), registers.get(new_entry["revision"])
     done, done_there = (complete_rows(register) if register else set() for register in (mine, theirs))
     for row in mine["markups"] if mine else ():
+        reason = still_sent_back(row)
         state = states.get(row["page_index"])
         if state is None or state["label"] != row["page_label"]:
             state = {"same": False, "reasons": [f"page {row['page_index']} of revision {old_entry['revision']} "
@@ -560,6 +567,7 @@ def compare_revisions(lineage, registers, old, new=None, pdfs=None):
                      "reasons": (state["reasons"] or [f"the sheet is the same, but this was measured on revision "
                                                       f"{old_entry['revision']}; it does not count for "
                                                       f"{new_entry['revision']}"])
+                     + ([f"it was sent back on revision {old_entry['revision']}: {reason}"] if reason else [])
                      + sent_back_between(row, between, registers) + other_between(row, between, registers),
                      "before": side(row, row["markup_id"] in done),
                      "now": [dict(side(other, other["markup_id"] in done_there), differences=apart(row, other))
@@ -607,8 +615,7 @@ def carry_over(lineage, registers, old, plan_ids, by, at, onto=None):
             problems += [f"{plan_id}: {text}" for text in sent_back]
         elif not same:
             problems.append(f"{plan_id}: {'; '.join(reasons)}. Read the geometry from the new sheet")
-        elif status_of(row) == "REJECTED-REWORK" or not_moved(row):  # or it still has the geometry that was sent back
-            reason = [event["reason"] for event in row["events"] if event["to"] == "REJECTED-REWORK"][-1]
+        elif reason := still_sent_back(row):
             problems.append(f"{plan_id}: it was sent back on revision {old}: {reason}")
         else:
             others = other_between(row, between, registers)

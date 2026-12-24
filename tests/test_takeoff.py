@@ -700,6 +700,30 @@ class SentBackTests(JobCase):
                     "--host-version", VERSION)
         self.assertEqual(self.statuses(), {"S-1": "MEASURED"})
 
+    def test_what_was_sent_back_is_not_forgotten_on_the_next_revision(self):
+        """The same wrong line is proposed again from the uncorrected plan. Another line only gets a note."""
+        self.measured()
+        self.run_it("send-back", "--plan-id", "S-1", "--by", "agent", "--reason", "that is the gas main", code=1)
+        sheet = self.draw_sheet("b.pdf", title="REVISION B")
+        self.assertRegex(self.run_it("revise", "--pdf", sheet, "--revision", "B", code=1),
+                         "STALE +S-1: .*it was sent back on revision A: that is the gas main")
+        clicked = [RUN[0], [240, 200], RUN[1]]
+        for number, (near, drawn, code) in enumerate(((RUN, clicked, 1), (OTHER, OTHER, 0)), 1):
+            with self.subTest(near=near):
+                self.run_it("candidates", "--plan", self.plan(asked(near=near)))
+                self.run_it("propose", "--by", "agent")
+                self.run_it("dry-run")
+                self.run_it("readback", "--saved", self.saved(("DUCT | S-1 | synthetic", drawn, "50.00 m"), source=sheet, first=number),
+                            "--by", "agent", "--host-version", VERSION)
+                self.run_it("look", "--plan-id", "S-1", "--by", "agent")
+                text = self.run_it("report", code=code)
+                self.assertIn(("- " if code else "note: ") + "S-1: on revision A it was sent back: that is the gas main; ", text)
+                self.assertEqual("| 33.01 | 50 m | S-1 |" in text, not code)
+                export = json.loads(takeoff.latest(self.job, "export").read_text(encoding="utf-8")) if not code else {}
+                self.assertNotIn("gas main", json.dumps(export))  # a reason stays in the register
+            if code:
+                self.run_it("send-back", "--plan-id", "S-1", "--by", "agent", "--reason", "still the gas main", code=1)
+
     def test_changed_plan_does_not_exchange_a_proposal_quietly(self):
         self.proposed()
         self.run_it("candidates", "--plan", self.plan(asked(near=OTHER)))

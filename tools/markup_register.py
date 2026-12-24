@@ -491,23 +491,32 @@ def history_gaps(row):
     return gaps
 
 
-def not_moved(row):
-    """Why the row was sent back, as long as its geometry is the one of then and no person has decided since.
+def sent_back(row):
+    """[(reason, the points that were sent back)] for every time since a person decided on the row.
 
     A measured row can be corrected first and sent back then; what was sent back is the geometry that was measured.
     """
-    gaps, pts, last = [], points(part(row, "geometry")), None
+    found, last = [], None
     for event in row["events"]:
         if event["to"] in HUMAN_ONLY_STATES:
-            gaps = []
+            found = []
         elif event["to"] == "REJECTED-REWORK":
-            sent_back = last if last["to"] in WITH_QUANTITY else event  # a proposal may change without a new event
-            then, kind = points(part(sent_back, "geometry")), row["measurement_type"]
-            if pts and (same_path(pts, then, ONE_SPOT) or kind != "Count" and same_shape(pts, then, kind != "Length", ONE_SPOT)):
-                gaps.append(f"sent back: {event['reason']}; the geometry is still the one that was sent back, "
-                            "a person has to confirm it")
+            then = last if last["to"] in WITH_QUANTITY else event  # a proposal may change without a new event
+            found.append((event["reason"], points(part(then, "geometry"))))
         last = event
-    return gaps
+    return found
+
+
+def lies_on(row, then):
+    """Is the geometry of the row the one of then, however it was drawn?"""
+    pts, kind = points(part(row, "geometry")), row["measurement_type"]
+    return bool(pts) and (same_path(pts, then, ONE_SPOT) or kind != "Count" and same_shape(pts, then, kind != "Length", ONE_SPOT))
+
+
+def not_moved(row):
+    """Why the row was sent back, as long as its geometry is the one of then and no person has decided since."""
+    return [f"sent back: {reason}; the geometry is still the one that was sent back, a person has to confirm it"
+            for reason, then in sent_back(row) if lies_on(row, then)]
 
 
 def row_gaps(row):

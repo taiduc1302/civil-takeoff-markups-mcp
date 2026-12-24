@@ -31,12 +31,13 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evidence_gaps, fingerprint, moment, part,
-                             plain, points, proposal_key, review_errors, row_errors, status_of, two_ratios)
+from markup_register import (IDENTITY, ONE_SPOT, TOLERANCE, VERSION, check, evidence_gaps, fingerprint, lies_on, moment, part,
+                             plain, points, proposal_key, review_errors, row_errors, sent_back, status_of, two_ratios)
 from qa_state_transitions import HUMAN_ONLY_STATES, check_transition
 from reconcile_quantity_preview import ELIGIBLE_FOR_PREVIEW, good_hash, good_text, not_summed
 from register_proposals import as_text, json_name, same_shape, write_new
-from revision_lineage import current, earlier, files_read_before, load_registers, newest, not_attached, not_from, sha256
+from revision_lineage import (current, earlier, files_read_before, load_registers, newest, not_attached, not_from, sha256,
+                              still_sent_back)
 from validate_evidence_register import load_json, utf8_output
 
 CONTRACT = {"name": "civil-takeoff-quantity-export", "version": 1}
@@ -274,6 +275,32 @@ def read_back_before(rows, source, before, read_before=()):
             for index, row in rows.items() if str(part(row, "native_readback").get("saved_pdf_sha256")).lower() in old}
 
 
+def sent_back_before(rows, before):
+    """({index: open points}, notes): rows whose plan row was sent back on an earlier revision.
+
+    The same line again is open until a person decides, as it would be on one revision. Another line is a note, if the
+    row had not been corrected before the revision ended.
+    """
+    gaps, notes = defaultdict(list), []
+    for index, row in enumerate(rows):
+        if row["do_not_sum"] or any(event["to"] in HUMAN_ONLY_STATES for event in row["events"]):
+            continue
+        found = []
+        for revision, older in before:
+            for other in (older or {}).get("markups", ()):
+                if alike(other["plan_id"]) == alike(row["plan_id"]):
+                    if any(event["to"] in HUMAN_ONLY_STATES for event in other["events"]):
+                        found = []  # what was sent back before that decision is settled
+                    found += [(revision, other, reason, then) for reason, then in sent_back(other)]
+        for revision, other, reason, then in found:
+            words = f"on revision {revision} it was sent back: {reason}; "
+            if other["measurement_type"] == row["measurement_type"] and lies_on(row, then):
+                gaps[index].append(words + "this is still that line, a person has to confirm it")
+            elif still_sent_back(other):
+                notes.append(f"{row['plan_id']}: {words}this is another line; look whether that was the reason")
+    return gaps, notes
+
+
 def add_up(rows):
     items = defaultdict(list)
     for row in rows:
@@ -305,8 +332,10 @@ def total_quantities(register, source, before, dropped=(), read_before=((), ()))
         found["open_in_excluded" if text.startswith(aside) else "open"].append(text)
     behind, unknown, found["dropped"] = left_behind(register, before, dropped)
     again = [f"markups[{index}]: {text}" for index, text in read_back_before(counted, source, before, read_before[0]).items()]
+    returned, others = sent_back_before(rows, before)
+    again += [f"markups[{index}]: {text}" for index, texts in returned.items() for text in texts]
     found["open"] += gaps + again + behind + list(read_before[1])
-    found["notes"] += unknown
+    found["notes"] += unknown + others
     found["result"] = "BLOCKED" if found["open"] else "TOTALS"
     found["totals"] = [] if found["open"] else add_up(counted.values())
     return found
@@ -378,7 +407,8 @@ def build_export(register, register_sha256, lineage, registers, dropped=(), read
         "review": by_id(lambda row: [decision(event) for event in row["events"]]),
         "totals": report["totals"],
         "excluded": {"rows": report["excluded"], "dropped": report["dropped"]},
-        "open": {key: without_reasons(report[key], rows) for key in ("open", "open_in_excluded", "notes")}
+        "open": {key: without_reasons(report[key], [*rows, *(row for older in registers.values() for row in older["markups"])])
+                 for key in ("open", "open_in_excluded", "notes")}
                 | {"unconfirmed_decisions": len(report["unconfirmed_decisions"])}}
     parts = plain(copy.deepcopy(parts))
     paths = [text for text in texts_in(parts) if ABSOLUTE_PATH.search(text)]
