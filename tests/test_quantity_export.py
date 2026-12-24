@@ -440,14 +440,21 @@ class ExportTests(unittest.TestCase):
             self.assertNotIn(name, text)
         self.assertIn("SYN-1", text)
         self.assertEqual(verify_export(export)["result"], "INTACT")
-        for path in ("C:\\Users\\somebody\\list.xlsx", "see /home/somebody/list", "\\\\server\\share", "file:///x"):
+        for path in ("C:\\Users\\somebody\\list.xlsx", "see /home/somebody/list", "\\\\server\\share", "file:///x", "W:Shared\\list.xlsx",
+                     "W:My lists\\list.xlsx", "/c/Users/somebody/list", "(/w/Shared/list)", "//server/share/list", "~/list", "~somebody/list",
+                     "%USERPROFILE%\\list", "$HOME/list", "${HOME}/list", "$env:USERPROFILE\\list", "/Volumes/disk/list",
+                     "/srv/lists/one", "\\Users\\somebody\\list", "Users\\somebody\\list", "smb://server/share"):
             bad = register(row("S-M1", "Length", line(100, 200, 50), 50,
                                independent_evidence={"kind": "schedule", "ref": path, "value": 50}))
-            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "path of this computer"):
+            with self.subTest(path=path), self.assertRaisesRegex(ValueError, "looks like a path of this computer"):
                 build_export(bad, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, bad), {})
-        fine = register(row("S-M1", "Length", line(100, 200, 50), 50,
-                            independent_evidence={"kind": "schedule", "ref": "profile: sheet 1:500, and/or list", "value": 50}))
-        build_export(fine, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, fine), {})
+        for text in ("profile: sheet 1:500, and/or list", "1/2 in, 5/8 in", "0.45 m/s, 12 m3/h", "C.E. 0+005.00 to 0+055.00", "W: 1.9 m, H: 2 m",
+                     "https://example.org/lists/one.html", "S/W and N/E", "slope 2H:1V", "list 12/23/2026", "50%/50%", "~5/8 in", "A / B / C",
+                     "$/m, about $12/m", "N/A", "sheet C-101/C-102"):
+            fine = register(row("S-M1", "Length", line(100, 200, 50), 50,
+                                independent_evidence={"kind": "schedule", "ref": text, "value": 50}))
+            with self.subTest(text=text):
+                build_export(fine, "8" * 64, attach_register(lineage("A"), "r.json", "8" * 64, fine), {})
 
     def test_only_the_register_in_force_is_exported(self):
         with self.assertRaisesRegex(ValueError, "attach it first"):

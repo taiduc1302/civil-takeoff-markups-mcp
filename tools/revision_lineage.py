@@ -194,7 +194,7 @@ def current(lineage):
 
 
 def lineage_notes(lineage):
-    """What a person should know about the order; no error, because offices count their revisions differently."""
+    """What a person should know about the order and about sheets that are gone; no error, because offices count their revisions differently."""
     notes, entries = [], lineage["revisions"]
     for number, entry in enumerate(entries):
         name, before = entry["revision"], entries[number - 1]["revision"] if number else None
@@ -202,6 +202,12 @@ def lineage_notes(lineage):
                  for one in (before, name)] if before else [None]
         if None not in count and count[1] != count[0] + 1:
             notes.append(f"revision {before} is followed by {name}; is one missing, or are they out of order?")
+        here = {sheet["label"] for sheet in entry["sheets"]}
+        gone = [sheet["label"] for sheet in entries[number - 1]["sheets"] if sheet["label"] not in here] if number else []
+        if gone:
+            notes.append(f"revision {name} has no sheet {', '.join(gone[:SHOWN])}{' and others' if len(gone) > SHOWN else ''}, "
+                         f"which revision {before} had; every revision has to be the whole set, "
+                         "not only the sheets that were replaced")
         notes += [f"revision {name} is the same file as revision {other['revision']}" for other in entries[:number]
                   if other["pdf_sha256"].lower() == entry["pdf_sha256"].lower()]
     return notes
@@ -250,6 +256,11 @@ def earlier(lineage, registers):
     """[(revision, its register)] of the revisions before the one in force. None: the file is missing, {}: never had one."""
     return [(entry["revision"], registers.get(entry["revision"]) if entry["registers"] else {})
             for entry in lineage["revisions"][:-1]]
+
+
+def changes_since(older, register):
+    """Values of the register attached before that are other ones now. Allowed, but somebody should know: no event tells it."""
+    return compare(with_real_ids(older, register), register)[1] if older else []
 
 
 def attach_register(lineage, name, digest, register, older=None):
@@ -581,9 +592,9 @@ def run(args):
         found = load_registers(lineage, folder)
         if found[1]:
             raise ValueError("; ".join(found[1]))
-        lineage = attach_register(lineage, path.name, sha256(path), load_json(path),
-                                  found[0].get(lineage["revisions"][-1]["revision"]) if before else None)
-        return {"current": current(lineage)}, lineage, 0
+        register, older = load_json(path), found[0].get(lineage["revisions"][-1]["revision"]) if before else None
+        lineage = attach_register(lineage, path.name, sha256(path), register, older)
+        return {"current": current(lineage), "notes": changes_since(older, register)}, lineage, 0
     registers, errors, gaps = load_registers(lineage, folder)
     if args.command == "check":
         gaps += [f"out of date: it does not contain {name}" for name in not_contained(args.lineage, lineage)]

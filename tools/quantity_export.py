@@ -41,7 +41,16 @@ CONTRACT = {"name": "civil-takeoff-quantity-export", "version": 1}
 STATEMENT = {"warning": "NOT APPROVED / NOT FOR BID", "commercial_handoff_authorized": False, "bax_reconciled": False,
              "reviewer_authenticated": False, "native_receipt_authenticated": False, "partial_totals_released": False}
 CROSSING = 5  # points: a shorter common stretch is taken for a crossing or a joint, not for a line measured twice
-ABSOLUTE_PATH = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\|file:/|(?<![\w.])/(?:home|Users|mnt|media|tmp|var|opt|root)/", re.I)
+# Fail closed: ordinary text such as 1/2, m/s, N/E or a web address passes; what else starts like a path does not.
+ABSOLUTE_PATH = re.compile(r"""
+    (?<![A-Za-z]) [A-Za-z]: (?: / | [^\\/\n]*\\ )              # C:\x  C:/x  W:x\y
+    | \\\\ | \\ [^\\/:*?"<>|\n]+ \\                         # \\server\share  \Users\name\x
+    | (?<![\w.:/)\]}%]) //? [\w.-]+ /                      # /home/name  /c/Users  //server/share
+    | \b (?: file | smb | afp | nfs | cifs ) :/
+    | (?<![\w/]) ~ (?: [A-Za-z_][\w.-]* )? [\\/]            # ~/x  ~name/x
+    | % [A-Za-z_]\w* % [\\/]                                # %USERPROFILE%\x
+    | \$ \{? (?:env:)? [A-Za-z_]\w+ \}? [\\/]               # $HOME/x  ${HOME}/x  $env:TEMP\x
+    """, re.I | re.X)
 
 
 # ---- two markups over the same thing ----
@@ -356,7 +365,8 @@ def build_export(register, register_sha256, lineage, registers, dropped=()):
     parts = plain(copy.deepcopy(parts))
     paths = [text for text in texts_in(parts) if ABSOLUTE_PATH.search(text)]
     if paths:
-        raise ValueError(f"{len(paths)} text(s) hold a path of this computer, the first is {paths[0]!r}; correct the register")
+        raise ValueError(f"{len(paths)} text(s) hold what looks like a path of this computer, the first is {paths[0]!r}; "
+                         "correct the register: write a file name without its folder, and no slash at the start of a word")
     return {"manifest": {"contract": CONTRACT, "sha256": {name: fingerprint(parts[name]) for name in PARTS}}, "parts": parts}
 
 

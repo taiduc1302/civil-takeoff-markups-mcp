@@ -283,11 +283,33 @@ class LineageTests(ThreeRevisions):
 
     def test_same_file_and_skipped_letter_are_pointed_out(self):
         notes = self.run_main("add", self.pdf["C"], "--revision", "C", "--lineage", self.lineage("A"))["notes"]
-        self.assertEqual(notes, ["revision A is followed by C; is one missing, or are they out of order?"])
+        self.assertEqual(notes, ["revision A is followed by C; is one missing, or are they out of order?",
+                                 "revision C has no sheet C-102, which revision A had; every revision has to be the whole set, "
+                                 "not only the sheets that were replaced"])
         found = read_sheets(self.pdf["A"])
         twice = add_revision(add_revision(None, "1", found), "2", found)
         self.assertEqual(lineage_notes(twice), ["revision 2 is the same file as revision 1"])
         self.assertEqual(lineage_notes(add_revision(add_revision(None, "9", found), "10", dict(found, pdf_sha256="b" * 64))), [])
+
+    def test_a_file_with_only_the_replaced_sheets_is_pointed_out(self):
+        issued = build(self.dir / "addendum.pdf", [PLAN_B])
+        report = self.run_main("add", issued, "--revision", "B", "--lineage", self.lineage("A", "A"))
+        self.assertEqual([note for note in report["notes"] if "C-102" in note], [
+            "revision B has no sheet C-102, which revision A had; every revision has to be the whole set, "
+            "not only the sheets that were replaced"])
+        whole = add_revision(add_revision(None, "A", read_sheets(self.pdf["A"])), "B", read_sheets(self.pdf["B"]))
+        self.assertEqual(lineage_notes(whole), [])
+
+    def test_attach_names_every_value_that_is_another_one_now(self):
+        path = self.lineage("A", "A")
+        changed = copy.deepcopy(self.registers["A"])
+        changed["markups"][0]["bid_item_id"] = "99.99"  # after QA_CHECKED, and without an event
+        later = path.parent / "register-A2.json"
+        later.write_text(json.dumps(changed), encoding="utf-8")
+        self.assertEqual(self.run_main("attach", later, "--lineage", path)["notes"],
+                         ['markups[0]: bid_item_id was "33.01", now "99.99"'])
+        later.write_text(json.dumps(self.registers["A"], indent=1), encoding="utf-8")
+        self.assertEqual(self.run_main("attach", later, "--lineage", path)["notes"], [])
 
     def test_revision_that_is_left_without_a_register_is_pointed_out(self):
         report = self.run_main("add", self.pdf["B"], "--revision", "B", "--lineage", self.lineage("A", ""))
