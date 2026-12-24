@@ -1,5 +1,8 @@
 """Local source SHA/revision/page readback, never an approval test."""
+import contextlib
 import hashlib
+import io
+import json
 import sys
 import tempfile
 import unittest
@@ -8,7 +11,7 @@ from pathlib import Path
 import fitz
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from verify_source_register import verify_pdf_source
+from verify_source_register import main, verify_pdf_source
 
 
 class SourceRegisterTests(unittest.TestCase):
@@ -70,6 +73,32 @@ class SourceRegisterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_pdf_source(self.register, self.pdf, "")
 
+    def full_row(self, **changes):
+        """A row the v1 structural validator accepts, so the CLI reaches the source check."""
+        row = dict(self.row, markup_id="SYN-001", plan_id="S-M1", status="AI_PROPOSED",
+                   measurement_type="Length", unit="m", scale_resolved=False, scale_verified=False)
+        row.update(changes)
+        return row
+
+    def run_cli(self, register, pdf=None, revision="A"):
+        path = Path(self.tmp.name) / "register.json"
+        path.write_text(json.dumps(register), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main([str(path), str(pdf or self.pdf), revision])
+        return code, out.getvalue()
+
+    def test_cli_accepts_matching_source_and_flags_stale_revision(self):
+        good = {"schema_version": 1, "markups": [self.full_row()]}
+        self.assertEqual(self.run_cli(good)[0], 0)
+        self.assertEqual(self.run_cli(good, revision="B")[0], 1)
+
+    def test_empty_register_proves_nothing(self):
+        empty = {"schema_version": 1, "markups": []}
+        r = verify_pdf_source(empty, self.pdf, "A")
+        self.assertFalse(r["source_match"])
+        self.assertIn("no markup rows", " ".join(r["unresolved"]))
+        self.assertEqual(self.run_cli(empty)[0], 1)
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,6 +38,8 @@ def verify_pdf_source(register, pdf_path, current_revision):
         raise ValueError("PDF changed during source verification")
     errors = []
     matched = []
+    if not rows:
+        errors.append("register has no markup rows; nothing was verified")
     for i, row in enumerate(rows):
         if not isinstance(row, dict):
             errors.append(f"markups[{i}]: expected object")
