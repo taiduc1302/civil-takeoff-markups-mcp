@@ -153,20 +153,23 @@ class TotalTests(unittest.TestCase):
         def spots(*xs):
             return [[x, 700.4] for x in xs]
         a, b, c, d = box(100, 200, 12.5, 12.5)
-        m = [a[0], (a[1] + d[1]) / 2]
+        m, a_box = [a[0], (a[1] + d[1]) / 2], [a, b, c, d]
         cases = {"another corner": ("Length", [a, b, c, d, a], [c, d, a, b, c], 50, True),
                  "the other way round": ("Length", [a, b, c, d, a], [b, a, d, c, b], 50, True),
                  "by hand from the middle of a side": ("Length", [a, b, c, d, a], [m, d, c, b, a, [m[0], m[1] - 1.5]], 50, True),
+                 "an area that is a volume now": ("Volume", a_box, a_box, 312.5, True),
                  "a count in another order": ("Count", spots(700, 800, 900), spots(800, 700, 900.5), 3, True),
                  "another count": ("Count", spots(700, 800, 900), spots(800, 700, 902), 3, False),
                  "not closed any more": ("Length", [a, b, c, d, a], [a, b, c, d], 37.5, False)}
         for name, (kind, then, now, quantity, same) in cases.items():
-            old = add_event(row("S-M1", kind, then, 3 if kind == "Count" else 50), "REJECTED-REWORK", "agent", AT, reason="the old fence")
-            again = dict(row("S-M1", kind, now, quantity), events=old["events"])
+            depth = {"depth_m": 2} if kind == "Volume" else {}
+            before = {"Count": 3, "Volume": 156.25}.get(kind, 50)
+            old = add_event(row("S-M1", "Area" if depth else kind, then, before), "REJECTED-REWORK", "agent", AT, reason="the old fence")
+            again = dict(row("S-M1", kind, now, quantity, **depth), events=old["events"])
             for state in ("AI_PROPOSED", "MEASURED", "QA_CHECKED"):
                 again = add_event(again, state, "agent", AT)
             for where, report in (("one revision", total(again)), ("the next one", total_quantities(
-                    register(row("S-M1", kind, now, quantity, revision="B")), current(lineage("A", "B")), [("A", register(old))]))):
+                    register(row("S-M1", kind, now, quantity, revision="B", **depth)), current(lineage("A", "B")), [("A", register(old))]))):
                 with self.subTest(name, where=where):
                     self.assertEqual((report["result"], "the old fence" in " ".join(report["open"])),
                                      ("BLOCKED", True) if same else ("TOTALS", False), report)

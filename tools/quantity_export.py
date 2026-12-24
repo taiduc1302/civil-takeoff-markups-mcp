@@ -297,7 +297,7 @@ def sent_back_before(rows, before):
         decided = any(event["to"] in HUMAN_ONLY_STATES for event in row["events"])
         for revision, other, reason, then, tell in [item for item in found if not settled(row, item[3])]:
             words = f"on revision {revision} it was sent back: {reason}; "
-            if other["measurement_type"] == row["measurement_type"] and lies_on(row, then):
+            if lies_on(row, then):  # also if an area is a volume now
                 gaps[index].append(words + "this is still that line, a person has to confirm it")
             elif tell and not decided:
                 notes.append(f"{row['plan_id']}: {words}this is another line; look whether that was the reason")
