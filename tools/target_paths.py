@@ -548,9 +548,10 @@ def _without(line, on_chosen, nodes):
 
 
 def _symbol(line):
-    """A small closed outline, such as a valve or a catch basin."""
+    """The box of a small closed outline, such as a valve or a catch basin, or None."""
     xs, ys = zip(*line["points"])
-    return math.dist(line["points"][0], line["points"][-1]) <= JOIN and max(max(xs) - min(xs), max(ys) - min(ys)) <= SYMBOL
+    small = math.dist(line["points"][0], line["points"][-1]) <= JOIN and max(max(xs) - min(xs), max(ys) - min(ys)) <= SYMBOL
+    return [min(xs), min(ys), max(xs), max(ys)] if small else None
 
 
 def _other_ways(pieces, line, places, near, lines, index, tolerance):
@@ -559,7 +560,8 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     The lines of one way may have several styles, as in a main that changes its width at a lateral, and at one place it
     may go on from the side of a line of another style; see _groups. from and to: how far along the stretch. open: a line
     of the chosen style leaves it or comes back to it, and no given point between these two places tells which way is meant.
-    The rest of the chosen line itself, before and after the stretch, counts as another line.
+    The rest of the chosen line itself, before and after the stretch, counts as another line. Where the stretch does not
+    leave the box of a small symbol, there is no way of its own: a main that runs on behind a manhole touches its circle.
     """
     stretch = _line(pieces, line["style"], "line", [])
     on_it, nodes = Near([stretch]), _nodes(stretch)
@@ -578,6 +580,12 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
             touched[group[number]].update(at)
             alike.update({group[number]} if rest[number]["style"] == line["style"] else ())
     given = [place - places[0] for place in places]
+
+    def at_a_symbol(low, high):
+        between = [along(stretch["points"], place)[0] for place in (low, high)]
+        between += [p for place, p in zip(on_it.before[0], stretch["points"]) if low < place < high]
+        return any(all(_in_box(box, p, JOIN) for p in between) for box in boxes)
+    boxes = [box for number in by if (box := _symbol(lines[number]))]
     for point, end in ((near[0], 0), (near[-1], given[-1])):  # what passes within the tolerance fits that point as well
         here = there.at(point, tolerance)
         for key in {group[number] for number, _ in here}:
@@ -595,8 +603,9 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     ways += [(sorted(at), given[1:-1], [stretch], True) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
     found = []
     for at, decided, way, same_style in ways:
-        if at and at[-1] - at[0] > 2 * JOIN:
-            undecided = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not any(p < point < q for point in decided)]
+        apart = [(p, q) for p, q in zip(at, at[1:]) if q - p > 2 * JOIN and not at_a_symbol(p, q)]
+        if apart:
+            undecided = [(p, q) for p, q in apart if not any(p < point < q for point in decided)]
             found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided) and same_style, way))
     return found
 

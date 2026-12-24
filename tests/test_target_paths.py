@@ -282,6 +282,34 @@ class JoinTests(PathCase):
             with self.subTest(name):
                 self.refused("not the only way", self.report(way(a, b) + content), [a, b])
 
+    def test_symbols_where_the_main_runs_on_or_a_lead_joins_are_no_other_way(self):
+        """A main from manhole to manhole, or valve to valve. Between two places at one symbol there is no way of its own."""
+        def circle(x, y=200, r=5):
+            k, corners = 0.5523 * r, [(1, 0), (0, 1), (-1, 0), (0, -1), (1, 0)]
+            arcs = (f"{x + r * a - k * b} {y + r * b + k * a} {x + r * c + k * d} {y + r * d - k * c} {x + r * c} {y + r * d} c"
+                    for (a, b), (c, d) in zip(corners, corners[1:]))
+            return f" {x + r} {y} m " + " ".join(arcs) + " S "
+
+        def diamond(x, y=200):
+            return way((x + 4, y), (x, y + 4), (x - 4, y), (x, y - 4), (x + 4, y))
+        a, b, c, d = (50, 200), (200, 200), (400, 200), (550, 200)
+        main, leads = way(a, b, c, d), way(b, (200, 140)) + way(c, (400, 140))
+        for symbol in (circle, diamond):
+            for style in (" 0.5 w", ""):  # also in the style of the main
+                symbols = style + "".join(symbol(x) for x in (50, 200, 400, 550))
+                for name, content, ends, part in (("a part", main, (b, c), True), ("a part up to the end", main, (c, d), True),
+                                                  ("runs", way(a, b) + way(b, c) + way(c, d) + leads, (b, c), False),
+                                                  ("a lead", main + leads, (a, d), False)):
+                    with self.subTest(name, symbol=symbol.__name__, style=style):
+                        found = choose_path(self.report("1.2 w" + content + symbols), ends, part=part)
+                        self.assertEqual((found["length_pt"], found["other_ways"]), (ends[1][0] - ends[0][0], []))
+        with self.subTest("a detour from symbol to symbol"):
+            self.refused("not the only way", self.report("1.2 w" + main + way(b, (200, 300), (400, 300), c) + " 0.5 w" + circle(200)
+                                                         + circle(400)), [a, d])
+        with self.subTest("a loop that comes back to the symbol"):
+            loop = way(a, b, (200, 300), (150, 300), b, d)
+            self.refused("not the only way", self.report("1.2 w" + loop + " 0.5 w" + circle(200)), [a, d])
+
     def test_what_leads_nowhere_else_is_no_other_way(self):
         """Laterals, a crossing, a line drawn over a part of the chosen one, and a second duct in the same trench."""
         a, b, j, k = (50, 200), (450, 200), (150, 200), (320, 200)
