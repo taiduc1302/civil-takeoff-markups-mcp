@@ -1407,11 +1407,17 @@ class ViewTests(PathCase):
         found = self.length(self.drawing(text(520, 390, "SCALE: N.T.S."), plan="PLAN", detail="DETAIL A"), views)
         self.assertIsNone(found["length_m"])
         self.assertIn("no scale is printed at this view, and elsewhere the sheet has NOT TO SCALE: 'SCALE: N.T.S.'", " / ".join(found["blocked"]))
+        self.assertIn("if that belongs to another view, give that view as well; its name, page and box are enough", " / ".join(found["blocked"]))
         # one that prints its scale is not concerned, nor one whose scale the sheet prints somewhere, nor the plan when a detail is meant
         for extra, plan in ((text(520, 390, "SCALE: N.T.S."), "SCALE 1:500"), (text(520, 390, "SCALE: N.T.S.") + text(300, 385, "SCALE 1:500"), "PLAN"),
                             (text(400, 230, "DETAIL A NTS"), "PLAN")):
             with self.subTest(extra=extra, plan=plan):
                 self.assertAlmostEqual(self.length(self.drawing(extra, plan=plan, detail="DETAIL A"), views)["length_m"], 30, places=3)
+        with self.subTest("a plan with nothing but a scale bar, beside a key plan"):
+            drawing = self.drawing(text(520, 390, "KEY PLAN N.T.S."), plan="PLAN", detail="DETAIL A")
+            self.assertIsNone(self.length(drawing, views[:1])["length_m"])
+            key_plan = {"viewport": "key plan", "page_index": 0, "box": [500, 380, 590, 398]}
+            self.assertAlmostEqual(self.length(drawing, [views[0], key_plan])["length_m"], 30, places=3)
 
     def test_ordinary_slope_notes_are_no_scale(self):
         for note, length in (("DITCH SIDE SLOPES 1:3", 30), ("SLOPE 1:3 TO MATCH EXISTING GROUND", 30), ("EMBANKMENT SLOPE 1:2", 30),

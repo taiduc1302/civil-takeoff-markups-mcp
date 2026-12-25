@@ -1514,7 +1514,7 @@ def _printed_problems(view, notes, elsewhere, at_others):
         if _doubt(note) and (note["one_direction"] or note["exaggerated"] or any(_agrees(ratio, printed) for printed in note["ratios"])
                              or note["not_to_scale"] and not printed_somewhere):
             problems.append(f"no scale is printed at this view, and elsewhere the sheet has {_doubt(note)}: {note['text']!r}; "
-                            "if that belongs to another view, give that view as well")
+                            "if that belongs to another view, give that view as well; its name, page and box are enough")
     for note in said:
         about = f"{note['text']!r} {note['where']}" + (", a text that does not show" if "hidden" in note else "")
         if _doubt(note):
