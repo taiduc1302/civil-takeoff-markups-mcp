@@ -704,6 +704,25 @@ class DoubtTests(PathCase):
             self.assertAlmostEqual(found["length_pt"], 300, places=3)
             self.assertIn("put together from 2 lines", found["doubts"][0])
 
+    def test_the_length_against_the_way_over_the_points_is_the_first_doubt(self):
+        """The only sign that told the wrong lines of real sheets from the right ones."""
+        half = [(200 - 100 * math.cos(math.radians(a)), 200 + 100 * math.sin(math.radians(a))) for a in range(0, 181, 5)]
+        corner = [(50, 200), (250, 200), (250, 300), (300, 300)]
+        for name, line, points, expected in (
+                ("straight", [(50, 200), (400, 200)], [(50, 200), (200, 200), (400, 200)], None),
+                ("a quarter of a circle, one point between", half[:19], half[:19:9], None),
+                ("half a circle, one point between", half, half[::18], "11% longer than the way over the points, 314.1 pt against 282.8 pt. Is there a curve"),
+                ("a corner that nobody clicked", corner, [corner[0], (150, 200), corner[-1]],
+                 "25% longer than the way over the points, 350.0 pt against 280.3 pt, and from point 2 to point 3 it is 250.0 pt against 180.3 pt. Is there")):
+            with self.subTest(name):
+                doubts = choose_path(self.report(way(*line)), points)["doubts"]
+                self.assertEqual(len(doubts), bool(expected))
+                self.assertIn(expected or "", "".join(doubts))
+        shorter = {"request": {"tolerance_pt": 1}, "from_point_to_point": [{"pt": 47, "straight_pt": 50}, {"pt": 49, "straight_pt": 50}]}
+        self.assertIn("4% shorter than the way over the points, 96.0 pt against 100.0 pt. Is it another line?", target_paths.over_the_points(shorter)[1])
+        found = choose_path(self.report(way((50, 200), (250, 200), (250, 300))), [(50, 200), (250, 300)])  # with two points nobody knows the corners
+        self.assertEqual((found["doubts"], target_paths.over_the_points(found)), ([], (None, None)))
+
     def test_what_stops_a_line_anyway_is_said_first(self):
         """Nobody is asked for a point between if the line is refused with that point, too: here for a lane line of filled dashes."""
         def dash(x, end):

@@ -55,6 +55,9 @@ TOUCH = 0.3  # points, a tenth of a millimetre on paper; where a line ends this 
 STRAIGHT = 5  # degrees; a line goes straight on if it turns by less
 TURN = 50  # degrees; the chords of a curve and the bends of a pipe turn by less
 MOST_WAYS = 8  # from one point to the next; where so many lead there, a point more says it better
+LONGER = 0.05  # part of the way over the points; a quarter of a circle with one point between is 0.03 longer than that way
+SHORTER = 0.03  # the same; no curve makes a line shorter than the way over its points, only points beside it do
+DETOUR = 0.1  # part of the straight way from one point to the next; a line longer than that has a bend there which nobody clicked
 RIVAL = 0.5  # part of the way; what runs beside the chosen line for longer, in pieces, may be the wanted one
 
 
@@ -1043,6 +1046,27 @@ def _put_together(sheet, near, tolerance, part):
     return found, why
 
 
+def over_the_points(selection):
+    """(by which part the line is longer than the straight way from point to point, a doubt if that is much); (None, None) with two points.
+
+    It compares the line with nothing but the points, so a curve with few points on it looks the same as a wrong line.
+    """
+    legs = selection["from_point_to_point"]
+    if len(legs) < 2:
+        return None, None
+    line, straight = (math.fsum(leg[key] for leg in legs) for key in ("pt", "straight_pt"))
+    more, room = line / straight - 1, 2 * selection["request"]["tolerance_pt"]
+    detours = [(leg["pt"] - leg["straight_pt"], number) for number, leg in enumerate(legs, 1) if leg["pt"] > leg["straight_pt"] * (1 + DETOUR) + room]
+    if -SHORTER <= more <= LONGER and not detours:
+        return more, None
+    said = f"the line is {abs(more):.0%} {'longer' if more >= 0 else 'shorter'} than the way over the points, {line:.1f} pt against {straight:.1f} pt"
+    if detours:
+        number = max(detours)[1]
+        leg = legs[number - 1]
+        said += f", and from point {number} to point {number + 1} it is {leg['pt']:.1f} pt against {leg['straight_pt']:.1f} pt"
+    return more, said + (". Is there a curve or a bend that has no point, or is it another line?" if more > 0 or detours else ". Is it another line?")
+
+
 def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=None):
     """The one line that starts at the first point, passes those between in order and ends at the last one.
 
@@ -1053,6 +1077,8 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
     or lead another way. If only the start and the end are given, this is a refusal. With a point between, the line is given
     and what speaks against it stands under doubts, for the person who looks. If no line fits in one piece, it is put
     together where it goes straight on over a node or a gap; that is a doubt, too.
+
+    The first doubt is always the length of the line against the way over the points, if the two differ by much.
 
     If more than two points are given and all lie within SNAP of one line, that one is taken, and what else fits is a doubt.
 
@@ -1066,6 +1092,10 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
     sheet = sheet or Sheet(report)
     if sheet.report is not report:
         raise TargetRefusal("the sheet belongs to another report")
+
+    def told(found):
+        doubt = over_the_points(found)[1]
+        return dict(found, doubts=[doubt] * bool(doubt) + found["doubts"])
     found = error = None
     try:
         found = _choose(sheet, asked, near, tolerance_pt, part, frame)
@@ -1079,10 +1109,10 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
         if exact and (error or exact["drawing_objects"] != found["drawing_objects"] or abs(exact["length_pt"] - found["length_pt"]) > JOIN):
             other = str(error).split(". ")[0] if error else f"{found['length_pt']:.1f} pt fit as well"
             exact["doubts"].append(f"it lies within {SNAP} pt of every point, so it was taken; within {tolerance_pt:g} pt: {other}")
-            return dict(exact, request=_request(asked, tolerance_pt, part, frame))
+            return told(dict(exact, request=_request(asked, tolerance_pt, part, frame)))
     if error:
         raise error
-    return found
+    return told(found)
 
 
 def _request(asked, tolerance, part, frame):
@@ -1231,7 +1261,8 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
             "points": saved, "length_pt": round(path_length(points), 4), "doubts": doubts,
             "curves_shorten_by_at_most_pt": round(math.fsum(piece["lost"] for piece in pieces), 4),
             "part_of_a_longer_line": places[0] > 0 or places[-1] < whole or any(runs_on),
-            "at_the_points": at_points, "style": line["style"], **_drawn_as(line), "drawing_objects": line["drawings"],
+            "at_the_points": at_points, "from_point_to_point": [{"pt": round(on_line, 3), "straight_pt": round(straight, 3)} for on_line, straight in legs],
+            "style": line["style"], **_drawn_as(line), "drawing_objects": line["drawings"],
             "covered": [[round(end, 1) for end in stretch] for stretch in covered],
             "runs_along": alongside + beside, "other_ways": [
                 {"style": way[0]["style"], "leaves_at": leaves, "comes_back_at": back, "undecided": bool(undecided), "lines": len(way),

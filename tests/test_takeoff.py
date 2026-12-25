@@ -6,6 +6,7 @@ repository; the version of the program is invented. No test shows that Revu did 
 import contextlib
 import copy
 import io
+import itertools
 import json
 import re
 import shutil
@@ -200,6 +201,15 @@ class WholeWayTests(JobCase):
 
 
 class DoubtTests(JobCase):
+    def test_a_line_that_takes_another_way_than_the_points_is_told_first(self):
+        """The corners of the wanted line were clicked. The only line that passes them has a detour of 2 x 40 pt between two of them."""
+        spots, up = [[100, 200], [200, 200], [300, 200], [400, 200]], [[200, 240], [300, 240]]
+        self.sheet = self.draw_sheet("detour.pdf", lines=itertools.pairwise([*spots[:2], *up, *spots[2:]]))
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        text = self.run_it("candidates", "--plan", self.plan(asked(near=spots)), code=1)  # nor does the printed length fit it
+        self.assertRegex(text, r"FOUND +S-1: .*\n +CHECK: .*\n +to check: the line is 27% longer than the way over the points, 380.0 pt against 300.0 pt, "
+                               r"and from point 2 to point 3 it is 180.0 pt against 100.0 pt")
+
     def test_what_speaks_against_a_line_reaches_the_person_who_looks(self):
         """The line is broken at a letter, 14 pt wide. With a point between it is given, and the gap is told at every step."""
         self.sheet = self.draw_sheet("broken.pdf", lines=((RUN[0], [230, 200]), ([244, 200], RUN[1]), OTHER))
@@ -220,11 +230,13 @@ class DoubtTests(JobCase):
         """On a real sheet dozens of lines run beside the one that is meant. The layer often says what a line is."""
         style = [{"color": [0, 0, 0], "width": width, "dashes": "[] 0", "layer": layer} for width, layer in
                  ((1, "xr_base|C-MARKING"), (2, None), (3, "C-HATCH"), (4, "a"), (5, "b"))]
-        choice = {"style": style[0], "filled_width_pt": 1.2, "drawn_again": 2, "runs_along": [
+        choice = {"style": style[0], "from_point_to_point": [{"pt": 100, "straight_pt": 100}, {"pt": 101, "straight_pt": 100}],
+                  "request": {"tolerance_pt": 1}, "filled_width_pt": 1.2, "drawn_again": 2, "runs_along": [
             {"style": style[number], "length_pt": length} for number, length in ((1, 7.5), (2, 20.0), (2, 30.5), (3, 5.0), (4, 1.0))],
             "other_ways": [{"style": style[2], "leaves_at": [1, 2], "comes_back_at": [3, 4], "undecided": told} for told in (True, False, False)]}
         self.assertEqual(takeoff.drawing_says(choice), [
-            "the line: [0, 0, 0] 1 pt [] 0, layer C-MARKING; a filled strip 1.2 pt wide, and its middle line is measured; 3 times in the file, and it counts once",
+            "the line: [0, 0, 0] 1 pt [] 0, layer C-MARKING; a filled strip 1.2 pt wide, and its middle line is measured; 3 times in the file, and it counts once"
+            "; 0.5% longer than the way over the points",
             "along it run: 2 x [0, 0, 0] 3 pt [] 0, layer C-HATCH, 50.5 pt in all; 1 x [0, 0, 0] 2 pt [] 0, 7.5 pt in all; "
             "1 x [0, 0, 0] 4 pt [] 0, layer a, 5.0 pt in all; and 1 more styles",
             "others leave it and come back, and one of them may be the way that is meant: 1.00,2.00 to 3.00,4.00 ([0, 0, 0] 3 pt [] 0, layer C-HATCH)"])

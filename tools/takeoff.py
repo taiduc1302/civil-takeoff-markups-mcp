@@ -44,7 +44,7 @@ from revu_bridge import (approve, checklist, drawn_another_way, make_plan, opera
                          without_operation, write)
 from revu_bridge import same_shape as paths_agree
 from saved_markups import read_saved
-from target_paths import Sheet, _hash, _nearest, check_views, choose_path, preview_length, proposed_row, style_text
+from target_paths import Sheet, _hash, _nearest, check_views, choose_path, over_the_points, preview_length, proposed_row, style_text
 from target_vectors import TargetRefusal
 from validate_evidence_register import load_json, utf8_output
 from vector_readback import ITEMS_HELP, MAX_ITEMS, inspect_pdf
@@ -281,6 +281,9 @@ def drawing_says(choice):
         said[0] += f"; a filled strip {choice['filled_width_pt']} pt wide, and its middle line is measured"
     if "drawn_again" in choice:
         said[0] += f"; {choice['drawn_again'] + 1} times in the file, and it counts once"
+    more, told = over_the_points(choice)
+    if more is not None and not told:
+        said[0] += f"; {abs(more):.1%} {'longer' if more >= 0 else 'shorter'} than the way over the points"
     for line in choice["runs_along"]:
         together[style_text(line["style"])].append(line["length_pt"])
     beside = [f"{len(lengths)} x {style}, {sum(lengths):.1f} pt in all" for style, lengths in sorted(together.items(), key=lambda item: -sum(item[1]))]
