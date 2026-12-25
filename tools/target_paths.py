@@ -1068,12 +1068,12 @@ def _request(asked, tolerance, part, frame):
 def _choose(sheet, asked, near, tolerance_pt, part, frame):
     """choose_path with one tolerance. asked: the points as they were given; near: the same in the coordinates of the report."""
     report, lines, index = sheet.report, sheet.lines, sheet.index
-    beside_it, doubts = [], []  # what speaks for another line, and what else a person has to look at
+    beside_it, doubts, refused = [], [], []  # what speaks for another line, what else a person has to look at, and with two points: why not
 
     def doubt(text, advice, found=(), more="", told=doubts):
         if len(near) < 3:
-            raise _refusal(f"a line fits, but {text}{more}. {advice}, or a point between: then the line is given, and this is told as a doubt.",
-                           [_describe(report, line, near, "fits all points"), *found])
+            refused.append(_refusal(f"a line fits, but {text}{more}. {advice}, or a point between: then the line is given, and this is told as a doubt.",
+                                    [_describe(report, line, near, "fits all points"), *found]))
         told.append(text)
     close = {number for point in near for number, _ in index.at(point, 2 * tolerance_pt)}
     fits, rivals, others, same = [], [], [], []  # same: the numbers of the lines that are one course for the answer
@@ -1167,6 +1167,8 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
     saved = to_user_space(report, points)
     if any(math.dist(place["taken"], end) > 2 * JOIN for place, end in zip((at_points[0], at_points[-1]), (saved[0], saved[-1]))):
         raise TargetRefusal("the stretch that was cut out does not end at the points; this is an error of the tool")
+    if refused:  # not before what stops the line with a point between as well
+        raise refused[0]
     ways = _other_ways(pieces, line, places, near, sheet, same, tolerance_pt)
     on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]
     around = {}
@@ -1184,6 +1186,8 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
     if rival:
         doubt(rival, "Give the points more exactly, or a smaller tolerance", (),
               ": " + "; ".join(styles) + ". They may be the wanted line, drawn in pieces", beside_it)
+    if refused:
+        raise refused[0]
     if beside_it:
         doubts.insert(0, "is it the line you mean? " + "; ".join(beside_it))
     return {"source_sha256": report["source_sha256"], "page_index": report["page_index"],

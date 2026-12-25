@@ -654,6 +654,15 @@ class DoubtTests(PathCase):
         self.assertAlmostEqual(found["length_pt"], 300 + 16 * math.pi, delta=0.05)
         self.assertTrue(all(p != q for p, q in itertools.pairwise(found["points"])))
 
+    def test_what_stops_a_line_anyway_is_said_first(self):
+        """Nobody is asked for a point between if the line is refused with that point, too: here for a lane line of filled dashes."""
+        def dash(x, end):
+            return f" {x} 199 m {x} 201 l {end} 199 l h {x} 201 m {end} 199 l {end} 201 l h f"
+        report = self.report("".join(dash(50 + 20 * n, 62 + 20 * n) for n in range(10)))
+        for points in ([(50, 200), (242, 200)], [(50, 200), (116, 200), (242, 200)]):
+            with self.subTest(points=points):
+                self.refused("^the line is the edge of a filled area, not a drawn line$", report, points)
+
     def test_the_end_has_to_lie_on_a_line(self):
         dashes = "".join(way((50 + 20 * n, 200), (60 + 20 * n, 200)) for n in range(10))
         self.refused("0 fit", self.report(dashes), [(50, 200), (110, 200), (225, 200)], part=True)
