@@ -535,7 +535,7 @@ def _covered(pieces, style):
 
 
 def _alongside(same, chosen, lines, near, tolerance, reach):
-    """(other lines that lie within the tolerance of the chosen one for more than a crossing, a doubt). same: those on its course, with itself.
+    """(other lines that lie within the tolerance of the chosen one for more than a crossing, a doubt, the styles in it). same: those on its course, with itself.
 
     There is a doubt if lines go the same way within the reach, for a good part of it: the wanted line may be drawn in pieces,
     also of several styles, and then no single one of them comes past all points. One that runs along all the way in one
@@ -557,14 +557,12 @@ def _alongside(same, chosen, lines, near, tolerance, reach):
         for number in close:
             together[number] += length / steps
     pieces = {number: at for number, at in beside.items() if len(at) < 0.98 * steps}
-    styles = {json.dumps(lines[number]["style"]): lines[number]["style"] for number in pieces}
+    styles = list(dict.fromkeys(style_text(lines[number]["style"]) for number in pieces))
     shared, rival = len(set().union(*pieces.values())) * length / steps, None
     if shared >= RIVAL * length:
-        rival = (f"others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
-                 + "; ".join(f"{style['color']} {style['width']} pt {style['dashes']}" for style in styles.values())
-                 + ". They may be the wanted line, drawn in pieces")
+        rival = f"others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way"
     return [{"style": lines[number]["style"], "kind": lines[number]["kind"], "length_pt": round(shared, 1)}
-            for number, shared in sorted(together.items()) if shared > max(BESIDE, 5 * tolerance)], rival
+            for number, shared in sorted(together.items()) if shared > max(BESIDE, 5 * tolerance)], rival, styles
 
 
 def _nearer(same, near, index, lines, tolerance):
@@ -851,9 +849,15 @@ def _hash(sha, page, points):
     return hashlib.sha256(f"{sha}:{page}:{min(way, way[::-1])}".encode()).hexdigest()
 
 
+def style_text(style):
+    """A style in a few words. Of a layer that belongs to a referenced drawing only its own name, which often says what a line is."""
+    layer = (style.get("layer") or "").split("|")[-1]
+    return f"{style.get('color')} {style.get('width')} pt {style.get('dashes')}" + (f", layer {layer}" if layer else "")
+
+
 def _refusal(what, found):
-    text = "; ".join(f"[{number}] {line['style']['color']} {line['style']['width']} pt {line['style']['dashes']}, "
-                     f"{line['length_pt']:.1f} pt long: {line['why_not']}" for number, line in enumerate(found[:5], 1))
+    text = "; ".join(f"[{number}] {style_text(line['style'])}, {line['length_pt']:.1f} pt long: {line['why_not']}"
+                     for number, line in enumerate(found[:5], 1))
     error = TargetRefusal(what + (f" Nearby: {text}" if text else ""))
     error.nearby = found
     return error
@@ -1063,13 +1067,14 @@ def _request(asked, tolerance, part, frame):
 
 def _choose(sheet, asked, near, tolerance_pt, part, frame):
     """choose_path with one tolerance. asked: the points as they were given; near: the same in the coordinates of the report."""
-    report, lines, index, doubts = sheet.report, sheet.lines, sheet.index, []
+    report, lines, index = sheet.report, sheet.lines, sheet.index
+    beside_it, doubts = [], []  # what speaks for another line, and what else a person has to look at
 
-    def doubt(text, advice, found=()):
+    def doubt(text, advice, found=(), more="", told=doubts):
         if len(near) < 3:
-            raise _refusal(f"a line fits, but {text}. {advice}, or a point between: then the line is given, and this is told as a doubt.",
+            raise _refusal(f"a line fits, but {text}{more}. {advice}, or a point between: then the line is given, and this is told as a doubt.",
                            [_describe(report, line, near, "fits all points"), *found])
-        doubts.append(text)
+        told.append(text)
     close = {number for point in near for number, _ in index.at(point, 2 * tolerance_pt)}
     fits, rivals, others, same = [], [], [], []  # same: the numbers of the lines that are one course for the answer
     for number in sorted(close):
@@ -1092,7 +1097,7 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
             fits, rivals = [max(fits, key=lambda fit: (not any(piece["never"] for piece in fit[0]["pieces"]), fit[0]["drawings"]))], []
         elif all(ways) and len(near) > 2 and max(lengths) - min(lengths) <= SAME_LENGTH * min(lengths) + 2 * SAME_WAY:
             same = [number for *_, number in fits + rivals]
-            doubts.append(f"{len(ways) - 1} more come past all points; their lengths differ by {max(lengths) - min(lengths):.2f} pt at most")
+            beside_it.append(f"{len(ways) - 1} more {'comes' if len(ways) == 2 else 'come'} past all points, and the lengths differ by {max(lengths) - min(lengths):.2f} pt at most")
             fits, rivals = [min(fits, key=lambda fit: sum(math.dist(point, along(fit[0]["points"], at)[0]) for point, at in zip(near, fit[1])))], []
     why = ""
     if not fits and not rivals:
@@ -1132,13 +1137,14 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
                  if line["gaps"] else ""), "Give the ends of one of them")
     nearer = _nearer(same, near, index, lines, tolerance_pt)
     if nearer:
-        doubt("another one lies nearer to point " + ", ".join(str(number) for number, _ in nearer) + ". It may be the wanted one, drawn in pieces",
-              "Give the points more exactly", [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer])
+        doubt("another one lies nearer to point " + ", ".join(str(number) for number, _ in nearer), "Give the points more exactly",
+              [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer],
+              ". It may be the wanted one, drawn in pieces", beside_it)
     pieces = _in_pieces(same, near, sheet, tolerance_pt)
     if pieces:
-        doubt("others that meet end to end come past all points as well. They may be the wanted one, drawn in pieces",
-              "Give points that only the wanted one passes",
-              [_describe(report, other, near, "is a part of another way past all points") for other in pieces])
+        doubt("others that meet end to end come past all points as well", "Give points that only the wanted one passes",
+              [_describe(report, other, near, "is a part of another way past all points") for other in pieces],
+              ". They may be the wanted one, drawn in pieces", beside_it)
     turned = places[0] > places[-1]
     if turned:
         whole, line = path_length(line["points"]), dict(_turned(line), runs_on=line.get("runs_on", (False, False)))
@@ -1163,17 +1169,23 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
         raise TargetRefusal("the stretch that was cut out does not end at the points; this is an error of the tool")
     ways = _other_ways(pieces, line, places, near, sheet, same, tolerance_pt)
     on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]
-    for (_, _, undecided, way), (leaves, back) in zip(ways, on_sheet):
+    around = {}
+    for (_, _, undecided, way), ends in zip(ways, on_sheet):
         if undecided:
-            doubt(f"it is not the only way: at {leaves[0]:.2f},{leaves[1]:.2f} other lines leave it, "
-                  f"and at {back[0]:.2f},{back[1]:.2f} they come back to it, some in its style",
-                  "Give a point between these two places that only the wanted way passes",
-                  [_describe(report, other, near, "is a part of the other way") for other in way[:20]])
+            around.setdefault(" to ".join(f"{x:.2f},{y:.2f}" for x, y in ends), way)
+    if around:
+        doubt("it is not the only way: other lines, some in its style, leave it and come back to it, from " + ", from ".join(list(around)[:3])
+              + (f", and at {len(around) - 3} more places" if len(around) > 3 else ""),
+              "Give a point between two such places that only the wanted way passes",
+              [_describe(report, other, near, "is a part of the other way") for other in next(iter(around.values()))[:20]])
     alongside = [{"style": lines[number]["style"], "kind": lines[number]["kind"], "length_pt": round(path_length(points), 1)}
                  for number in same if number != chosen and chosen is not None]
-    beside, rival = _alongside(same, points, lines, index, tolerance_pt, tolerance_pt + max(place["distance_pt"] for place in at_points))
+    beside, rival, styles = _alongside(same, points, lines, index, tolerance_pt, tolerance_pt + max(place["distance_pt"] for place in at_points))
     if rival:
-        doubt(rival, "Give the points more exactly, or a smaller tolerance")
+        doubt(rival, "Give the points more exactly, or a smaller tolerance", (),
+              ": " + "; ".join(styles) + ". They may be the wanted line, drawn in pieces", beside_it)
+    if beside_it:
+        doubts.insert(0, "is it the line you mean? " + "; ".join(beside_it))
     return {"source_sha256": report["source_sha256"], "page_index": report["page_index"],
             "page_label": report["page_label"], "coordinate_system": report["page_box_coordinate_system"],
             "points": saved, "length_pt": round(path_length(points), 4), "doubts": doubts,

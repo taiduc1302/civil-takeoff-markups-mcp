@@ -846,6 +846,14 @@ class ReadbackTests(BridgeCase):
         receipt = self.hand(mark, mark.replace("Types 130", "Types 134"))[1]
         self.assertIn("2 measurements in the saved file carry the plan id", receipt["operations"][0]["problems"][0])
 
+    def test_a_line_drawn_without_the_measuring_tool_is_named(self):
+        """A person drew a plain polyline and typed the length. The row stays open, and the reason says what is there."""
+        plain = f"<< /Type /Annot /Subtype /PolyLine /Rect [ 1 2 3 4 ] /Subj (DUCT | S-M1 | synthetic run) /Contents (50.00 m) /Vertices [ {' '.join(f'{x} {y}' for x, y in RUN)} ] >>"
+        receipt = self.hand(plain)[1]
+        self.assertEqual(receipt["operations"][0]["problems"], [
+            "0 measurements in the saved file carry the plan id S-M1; one is needed. "
+            "A markup that carries it is there, but it is no measurement: it was drawn without the measuring tool"])
+
     def test_one_markup_does_not_serve_two_rows(self):
         register = self.register(self.row(), self.row(pts=[[100, 200], [383.4646, 200.5]], markup_id="SECOND-PIECE"))
         receipt = read_back(self.plan(register), self.draw(by_hand("DUCT | S-M1 | synthetic run", RUN, "50.00 m")),

@@ -30,7 +30,7 @@ import math
 import os
 import re
 import sys
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 
 from markup_register import (WITH_QUANTITY, add_event, check, contradiction, drawn_quantity, fingerprint, not_moved, part, points,
@@ -40,11 +40,11 @@ from reconcile_quantity_preview import TYPES, good_text
 from register_proposals import add_proposals, as_text, now, plan_name, same_shape, write_new
 from revision_lineage import (add_revision, attach_register, changes_since, compare_revisions, current, earlier, files_read_before,
                               lineage_notes, load_registers, newest, not_attached, not_from, read_sheets, sha256)
-from revu_bridge import (approve, checklist, make_plan, operation_in, read_back, record, row_refusals, same_sheets,
+from revu_bridge import (approve, checklist, drawn_another_way, make_plan, operation_in, read_back, record, row_refusals, same_sheets,
                          without_operation, write)
 from revu_bridge import same_shape as paths_agree
 from saved_markups import read_saved
-from target_paths import Sheet, _hash, _nearest, check_views, choose_path, preview_length, proposed_row
+from target_paths import Sheet, _hash, _nearest, check_views, choose_path, preview_length, proposed_row, style_text
 from target_vectors import TargetRefusal
 from validate_evidence_register import load_json, utf8_output
 from vector_readback import ITEMS_HELP, MAX_ITEMS, inspect_pdf
@@ -272,19 +272,22 @@ def given_row(asked, report, revision, spots, scale, created_by, note):
 
 
 def drawing_says(choice):
-    """What else the drawing shows about a line, for the person who looks at the picture. See choose_path."""
-    said, together = [], defaultdict(list)
+    """What the drawing shows about a line, for the person who looks at the picture. See choose_path."""
+    def first(texts, what):
+        return "; ".join(texts[:3]) + (f"; and {len(texts) - 3} more {what}" if len(texts) > 3 else "")
+
+    said, together = ["the line: " + style_text(choice["style"])], defaultdict(list)
     if "filled_width_pt" in choice:
-        said.append(f"the drawing has it as a filled strip {choice['filled_width_pt']} pt wide; its middle line is measured")
+        said[0] += f"; a filled strip {choice['filled_width_pt']} pt wide, and its middle line is measured"
     if "drawn_again" in choice:
-        said.append(f"the drawing has it in the file more than once ({choice['drawn_again']} more); it counts once")
+        said[0] += f"; {choice['drawn_again'] + 1} times in the file, and it counts once"
     for line in choice["runs_along"]:
-        together[json.dumps(line["style"])].append(line["length_pt"])
-    said += [f"{'another line runs' if len(lengths) == 1 else f'{len(lengths)} other lines run'} along it, {sum(lengths):.1f} pt in all: {style}"
-             for style, lengths in together.items()]
-    return said + [f"other lines leave it at {way['leaves_at'][0]:.2f},{way['leaves_at'][1]:.2f} and come back at "
-                   f"{way['comes_back_at'][0]:.2f},{way['comes_back_at'][1]:.2f}: {way['style']}. One of them may be the way that is meant"
-                   for way in choice["other_ways"] if not way["undecided"]]
+        together[style_text(line["style"])].append(line["length_pt"])
+    beside = [f"{len(lengths)} x {style}, {sum(lengths):.1f} pt in all" for style, lengths in sorted(together.items(), key=lambda item: -sum(item[1]))]
+    ways = list(dict.fromkeys(f"{' to '.join('{:.2f},{:.2f}'.format(*way[end]) for end in ('leaves_at', 'comes_back_at'))} ({style_text(way['style'])})"
+                              for way in choice["other_ways"] if not way["undecided"]))
+    return said + (["along it run: " + first(beside, "styles")] if beside else []) + (
+        ["others leave it and come back, and one of them may be the way that is meant: " + first(ways, "ways")] if ways else [])
 
 
 def candidate(asked, report, revision, views, sheet=None):
@@ -686,7 +689,10 @@ def readback(args):
         lines += [f"          not taken: {why[op['markup_id']]}"] if op["markup_id"] in why else []
         lines += [f"          recorded, and still open: {text}" for text in doubts.get(plan_name(op), [])]
     lines += [f"{WORDS[status_of(before[plan_name(item)])]:<9} {item['plan_id']}: {item['why']}" for item in changed]
-    lines += [f"not planned: {item['subject']}" for item in extra]
+    lines += [f"not planned: {subject}" + (f" ({times} times)" if times > 1 else "") for subject, times in Counter(item["subject"] for item in extra).items()]
+    if other_way := [op["plan_id"] for op in receipt["operations"] if op["markup_id"] in why and drawn_another_way(op)]:
+        lines.append(f"Drawn another way than proposed: {', '.join(other_way)}. Draw the proposed line; or, if the drawn one is the right one, "
+                     "take that: send-back JOB --plan-id ID --by NAME --reason TEXT, then adopt JOB --saved FILE --by NAME, dry-run, readback")
     waiting = any(row and status_of(row) == "MEASURED" for row in after.values())
     drew = "a person drew it (GUI)" if args.created_by == "GUI" else "an agent sent it over its own connection (MCP)"
     return lines + [f"Taken as: {drew}. If that is wrong, say so with --created-by.",
@@ -706,11 +712,13 @@ def adopt(args):
     pages = {row["page_index"] for row in plan["rows"] if row["page_index"] < len(job.source["labels"])}
     if other := same_sheets(job.drawing, args.saved, pages):
         raise ValueError(f"the saved file: {'; '.join(other)}")
-    known, wanted, lines, reports = {plan_name(row) for row in job.rows() if status_of(row) != "REJECTED-REWORK"}, [], [], {}
+    known, wanted, lines, reports = {plan_name(row): status_of(row) for row in job.rows() if status_of(row) != "REJECTED-REWORK"}, [], [], {}
+    proposed = []
     for asked in plan["rows"]:
         marks = [mark for mark in saved["markups"] if mark["measurement_type"]
                  and without_operation(mark["subject"]).split() == asked["subject"].split()]
         if plan_name(asked) in known or not marks:
+            proposed += [asked["plan_id"]] if marks and known[plan_name(asked)] == "AI_PROPOSED" else []
             continue
         name, mark, page = asked["plan_id"], marks[0], asked["page_index"]
         if len(marks) > 1:
@@ -737,7 +745,8 @@ def adopt(args):
             row["independent_evidence"] = copy.deepcopy(asked["printed"])
         wanted.append(row)
     if not wanted:
-        raise ValueError("no measurement to take over" + "".join(f"; {line}" for line in lines))
+        raise ValueError("no measurement to take over" + "".join(f"; {line}" for line in lines) + (
+            f"; proposed already: {', '.join(proposed)}. To take the drawn line instead of the proposed one, send-back that row first" if proposed else ""))
     more, same_again = take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB, then readback with the same file", plan)
     return lines + more, bool(lines) or same_again
 

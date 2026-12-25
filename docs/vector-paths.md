@@ -20,25 +20,51 @@ The preview shows the chosen line in red and the lines that pass the same points
 
 The first point is the start, the last one the end, and points between them say which way to go. Each may lie up to `--tolerance` off the line (1 pt; at most 5, and at most a tenth of the distance between two points). The result says how far off each one was. Without `--part` the first and the last point have to be the ends of the line. With it, the stretch between them is taken, and a point within the tolerance of an end means that end.
 
+If something speaks against that line, and more than two points were given and all lie within 0.2 pt of one line, that line is taken as it is and the other one becomes a doubt. A PDF tool that snaps to the drawing gives such points, so use them if you can.
+
 Everything is in PDF user space: points, y counted up, as in the [register](markup-register-v2.md). `tools/vector_readback.py` counts y down from the top of the visible page; `--frame reader` accepts that. If the points fit a line only in the other frame, the refusal says so. If they happen to lie on *another* line there, nobody notices, except whoever looks at the preview. Write `--near="-50,20 ..."` with the equals sign if the first number is negative.
 
-## What is joined, and what is refused
+## What is joined
 
 The segments of one drawing object follow each other as the file says, up to where the pen was lifted. From there, and from one object to the next, two lines are joined where two free ends of the same style (colour, width, dashes, layer, opacity) meet within 0.05 pt and no third line of that style touches the place.
 
-Refused, each with a list of the lines nearby, their style and the reason:
+- **A strip of filled triangles counts as its middle line.** CAD programs store a pavement marking that way, and other lines with a width of their own. The strip is up to 10 pt wide, at least three times as long, about as wide everywhere, and its triangles stand in one drawing object. `filled_width_pt` gives the width.
+- **What the file draws several times counts once**: in one style and place, and also where two lines nowhere lie more than 0.1 pt apart. The one on top is taken, `runs_along` names the others.
+- **If no line fits in one piece, it is put together from lines of one style.** The way goes straight on, within 5 degrees, where more of them meet; only if that does not lead to the next point may it turn there by up to 50 degrees. It also goes straight on over a gap of up to 25 pt, such as a letter, a symbol or the space between two dashes, and the gap counts in the length. At a point that you give it may turn into any line of its style that begins there. A way between two points that is longer than 1.6 times the straight distance and 20 pt more is not taken.
 
-- no line through the points, or more than one: a duplicate on top, a parallel existing service, a leader, the edge of a restoration area, a curve and its chord. A point between can decide it;
-- a line that fits while another one lies nearer to one of the points, or while other lines, of one style or several, run along it for half of the way. They may be the wanted line, drawn in pieces because a lateral joins there or because its dashes are separate strokes;
-- a line that fits while others that touch each other, of whatever style, come past all points as well, for example between the same two manholes. A point between can decide it. Lines of two styles that touch only at the side do not count here if one of them runs on beyond the first or the last point: a main and a property line pass both ends of a lateral, and the next lateral joins them;
-- a way that would have to turn at a branch or change its style;
-- a line that fits, but is not the only way: other lines, in one piece or several, leave it at one place and come back to it at another, and one of them that touches it has its style. The others may have another one, as in a main that changes its width at a lateral. The drawing program may have written either way as one stroke, so that decides nothing. A point between the two places decides, if only the wanted way passes it. Lines touch where an end or a corner of one lies on the other, within 0.05 pt; elsewhere they only cross. A line within the tolerance of the first or the last point counts as touching the chosen one there. A way may change its style where two lines meet end to end or run on along each other, and once where one of them ends or turns at the side of the other. If it does that more than once, as over two laterals and the property line they end on, it is not followed. If one of the lines runs on beyond the place where it touches the chosen one, that is a second time: such a way is listed and not refused. What goes on behind the first or the last point in the wanted line itself does not count as touching it there. The lines of a hatch are not followed to the side of another line either: three or more straight ones of one other style and direction that end on the wanted line. A way that begins with one of them, for example to the very corner of a patch, is listed and not refused. A closed outline of up to 20 pt, such as the diamond of a valve or a basin with one side on the line, is taken for a symbol, and so are several that touch each other. If nothing else hangs on them, they are neither refused nor listed. If the main runs on there or a lead joins, they are not either: between two places at one symbol there is no other way, as long as the wanted line stays inside it between them;
-- a closed outline, a line that comes past one of the points twice, and one that runs back over itself;
+## What is refused
+
+Each refusal has a list of the lines nearby, their style and the reason:
+
+- no line through the points. If a way was begun, the refusal names up to three places where it ended, how far before the next point, and why. If the wanted line turns there, give that place as a point;
+- more than one line or way through the points, if their lengths differ by more than 0.5 %. The refusal gives the lengths. A point between can decide it;
+- **with only a start and an end, everything under Doubts.** A point between turns such a refusal into an answer with a doubt;
+- a closed outline, unless you ask for a part of it and give a point between, which says which way round;
+- a line that comes past one of the points twice, and one that runs back over itself;
 - a line that is transparent, cut off by a clip or by the page, only the edge of a filled area, blank near one of its ends, or blank for more than 72 pt. A shorter blank, such as a label, is allowed and listed under `covered`;
 - a page that is a scan or a flattened picture. There is no geometry to read in it. Measure by hand in the PDF tool;
 - a damaged file, or a page that could not be read completely. The missing part may hold the wanted line or a second one.
 
-A refusal also names the layers that are switched off and counts the saved markups, because neither is read. `other_ways` in the result lists lines that leave the chosen one and come back to it, with both places. Where they touch it they have another style, run on beyond the place or belong to a hatch, or a point that was given lies between the two places, so they do not stop it. One of them may still be the way you meant. `lines` and `length_pt` count everything that hangs together there, side branches too.
+A refusal also names the layers that are switched off and counts the saved markups, because neither is read.
+
+## Doubts
+
+With a point between the start and the end, a line is given although something speaks for another one, and `doubts` says what. `takeoff.py candidates` shows each doubt as "to check", and it stands in the `note` of the register row until a person has looked. A doubt is not an error: on the real sheets below, most of the right answers had one. It is what to look at in the preview.
+
+- **"Is it the line you mean?"** The number is the length of the line that was given; the question is whether that is the right one. `takeoff.py` names its colour, width and layer. Behind the question stands what else is there:
+  - more lines come past all points, and their lengths differ by 0.5 % at most. The one nearest to the points was given;
+  - another line lies nearer to one of the points. It may be the wanted one, drawn in pieces;
+  - others that meet end to end come past all points as well, of whatever style, for example between the same two manholes. Lines of two styles that touch only at the side do not count here if one of them runs on beyond the first or the last point: a main and a property line pass both ends of a lateral, and the next lateral joins them;
+  - others run along it for half of the way, of one style or several. The wanted line may be drawn in pieces there, because a lateral joins it or because its dashes are separate strokes.
+- **"It is put together"** from several lines of its style: how many, at how many places more of them meet, the sharpest turn there, and how many gaps are counted in the length.
+- **"It is not the only way"**: other lines leave it at one place and come back to it at another, and one of them that touches it has its style. The doubt gives up to three such stretches; a point in there that only the wanted way passes decides it.
+- **"It lies within 0.2 pt of every point, so it was taken"**, and what else fits within the tolerance.
+
+For the last one these rules hold. The other lines may have another style in between, as in a main that changes its width at a lateral. The drawing program may have written either way as one stroke, so that decides nothing. Lines touch where an end or a corner of one lies on the other, within 0.05 pt; elsewhere they only cross. A line within the tolerance of the first or the last point counts as touching the chosen one there. A way may change its style where two lines meet end to end or run on along each other, and once where one of them ends or turns at the side of the other. If it does that more than once, as over two laterals and the property line they end on, it is not followed. If one of the lines runs on beyond the place where it touches the chosen one, that is a second time.
+
+A hatch and a symbol are no other way. The lines of a hatch, three or more straight ones of one other style and direction that end on the wanted line, are not followed to the side of another line. A closed outline of up to 20 pt, such as the diamond of a valve or a basin with one side on the line, is taken for a symbol, and so are several that touch each other. If nothing else hangs on them, they are neither told as a doubt nor listed. If the main runs on there or a lead joins, they are not either: between two places at one symbol there is no other way, as long as the wanted line stays inside it between them.
+
+`other_ways` lists what leaves the chosen line and comes back to it, with both places. `undecided` is true if it is told as a doubt. The others have another style where they touch the line, run on beyond the place, belong to a hatch, or a point that was given lies between the two places. One of them may still be the way you meant. `lines` and `length_pt` count everything that hangs together there, side branches too.
 
 A curve becomes short lines that stay within 0.02 pt of it. `curves_shorten_by_at_most_pt` is a limit for the length that this loses.
 
@@ -65,7 +91,14 @@ The length is computed from the drawing. It is a preview, not a measurement, and
 
 `tests/test_target_paths.py` writes drawings as PDF operators, saves them and reads them back. The expected values are the numbers in those operators, the printed stations of the synthetic sheet, the points of the markups that the PDF tool saved in `examples/synthetic_sheet_marked.pdf`, and a separate integration for the curves. Rotated, cropped and shifted pages are covered, in all 36 combinations.
 
-Not tested: any real drawing. How often real CAD exports hit one of the refusals is unknown.
+**On real drawings.** On 7 plan sheets of one project, with 141,000 to 222,000 lines and shapes each, 112 lines that people had measured in the PDF tool were asked for again: by their ends and corners, each 1 to 3 pt beside the line as a hand does it, and with up to two points more where a refusal asked for one.
+
+- 91 lines were given. Two of them were the wrong line, 5.9 pt longer and 7.1 pt shorter than the person's; both carried doubts, but so did nearly all the right ones. The lengths were 0.4 % off at the median, and at most 1.7 % in nine of ten cases: the ends were clicked, not snapped.
+- 21 were refused to the end: whole closed outlines, lines in many pieces with a corner in each, dashes made of separate triangles, and places where several lines fit within the tolerance.
+- With the points of the markups themselves, 81 were given: 55 the same line, 15 of the same length up to 1 pt beside it, and 11 another way, nine of which ran 0.8 to 1 pt beside the person's points and were about 1 % shorter. 31 were refused, most of them because no drawn line comes past all the points.
+- A line took 1.2 seconds at the median and 16 at most, all its questions together, after the page had been read once.
+
+That is one project from one CAD program. On other drawings the numbers will be others.
 
 ## Limits
 
@@ -73,9 +106,10 @@ Not tested: any real drawing. How often real CAD exports hit one of the refusals
 - **A profile without a printed note.** If it is given as an ordinary view and its scale is tested along the stations only, a sloping line gets a wrong length. The same goes for text that was exported as outlines: the tool then finds no scale notes. `printed_scale_agrees` is `false` in both cases, unless the title block gives the tested ratio without a word about the other direction. It is also `true`, and the length wrong, if the second scale is printed as a bare number that has no word for its direction and does not stand behind `/`, `\`, `|`, `&`, `+` or `AND`, as in `1:500, 100`, or if the word for the direction is a text of its own without the word scale.
 - **An inset inside a plan.** The boxes of two views must not overlap under the line, so a detail in the middle of a plan can only be left out: its printed scale blocks the plan. Draw the box of the plan around it, or measure by hand.
 - **A page with more than 300,000 lines and shapes** is refused. `--max-items` allows up to 1,000,000; that takes minutes and some GB of memory.
-- **Dashes that the CAD program wrote as separate short lines** are not joined, nor is a line that is broken at a symbol. Give the ends of the pieces, or measure by hand. If another line leads from the same start to the same end by another way, it is taken, and the broken one stands only under `not_taken`.
-- **A hatch of which only one or two lines end on the wanted line** cannot be told from a way. Beside another line in the style of the wanted one that ends on it, such as the edge of a side street, it is refused. Give a point between the last of them and that line. The same goes for a hatch in the style of the wanted line.
-- **Lines that almost touch** are not followed as another way: a gap of more than 0.05 pt ends it, except within the tolerance of the first and the last point.
-- **Lines only.** No areas, no closed outlines, no line that was exported as a thin filled shape.
+- **A line in pieces is put together only if nothing fits in one piece.** If another line leads from the same start to the same end, that one is taken. The broken one is told as a doubt where it runs along it, and stands under `not_taken`.
+- **Dashes in a tight curve** and gaps of more than 25 pt are not bridged: give a point at each end of the gap, or measure by hand. A gap that belongs to no line, such as the space between two runs of one style in one direction, is bridged, counted and told.
+- **A hatch of which only one or two lines end on the wanted line** cannot be told from a way. Beside another line in the style of the wanted one that ends on it, such as the edge of a side street, it is a doubt. The same goes for a hatch in the style of the wanted line.
+- **Lines that almost touch** are not followed as another way: a gap of more than 0.05 pt ends it, except within the tolerance of the first and the last point. When a line is put together, ends within 0.3 pt touch.
+- **Lines only.** No areas, no whole closed outlines. A filled shape is a line only if it is one of the strips above. A marking whose triangles stand in several drawing objects, or one that is a single filled outline, is not found as a line.
 - A white line under or over another one counts as a second line. A covered line with new paint right on top of it, such as a hatch, is not noticed, as in the [reader](vector-readback.md).
 - A page with a `UserUnit` is refused. A line longer than 20,000 pt is refused even if a part of it shows.

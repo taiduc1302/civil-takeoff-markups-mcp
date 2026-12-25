@@ -632,10 +632,20 @@ def find_saved(op, marks, grouped, by_hand):
             (None, None, [f"{len(named)} markups in the saved file carry this operation id"])
     if not by_hand:
         return None, None, ["it is not in the saved file"]
-    carry = [mark for mark in marks if mark["looks_measured"]
-             and [text.strip() for text in mark["subject"].split("|")][1:2] == [op["plan_id"]]]
+    named = [mark for mark in marks if [text.strip() for text in mark["subject"].split("|")][1:2] == [op["plan_id"]]]
+    carry = [mark for mark in named if mark["looks_measured"]]
     return (carry[0], "plan id", []) if len(carry) == 1 else \
-        (None, None, [f"{len(carry)} measurements in the saved file carry the plan id {op['plan_id']}; one is needed"])
+        (None, None, [f"{len(carry)} measurements in the saved file carry the plan id {op['plan_id']}; one is needed"
+                      + (". A markup that carries it is there, but it is no measurement: it was drawn without the measuring tool" if named and not carry else "")])
+
+
+OTHER_POINTS = "its points are not the planned ones"
+OTHER_QUANTITY = "its quantity is "
+
+
+def drawn_another_way(op):
+    """The saved markup is the measurement that was asked for, and only its path is another one than the proposed."""
+    return OTHER_POINTS in op["problems"] and all(text == OTHER_POINTS or text.startswith(OTHER_QUANTITY) for text in op["problems"])
 
 
 def mark_problems(op, mark, how, answered_id):
@@ -654,13 +664,13 @@ def mark_problems(op, mark, how, answered_id):
     if (mark["measurement_type"], mark["unit"]) != (op["measurement_type"], op["unit"]):
         problems.append(f"it is {mark['measurement_type']} in {mark['unit']}, not {op['measurement_type']} in {op['unit']}")
     if not same_shape(mark["points"], op["points"], op["measurement_type"] == "Area", ONE_SPOT if by_plan else SAME_POINT):
-        problems.append("its points are not the planned ones")
+        problems.append(OTHER_POINTS)
     if mark["ratio"] is None or not abs(mark["ratio"] - op["ratio"]) <= TOLERANCE * op["ratio"]:
         problems.append(f"it was measured at 1:{mark['ratio']}, the register tested 1:{op['ratio']}")
     if mark["quantity"] is None:
         problems.append("no quantity could be read")
     elif differs(mark["quantity"], op["expected_quantity"], op["measurement_type"]):
-        problems.append(f"its quantity is {mark['quantity']} {mark['unit']}, the planned geometry gives "
+        problems.append(f"{OTHER_QUANTITY}{mark['quantity']} {mark['unit']}, the planned geometry gives "
                         f"{op['expected_quantity']:.2f} {op['unit']}")
     return problems
 

@@ -7,6 +7,7 @@ import contextlib
 import copy
 import io
 import json
+import re
 import shutil
 import sys
 import tempfile
@@ -207,7 +208,7 @@ class DoubtTests(JobCase):
         self.assertRegex(text, "REFUSED +S-1: no number\n.* or a point between: then the line is given")
         text = self.run_it("candidates", "--plan", self.plan(asked(near=[RUN[0], [150, 200], RUN[1]])))
         words = "to check: it is put together from 2 lines of its style, gaps: 1, 14.0 pt in all, the longest 14.0 pt, which are counted"
-        self.assertRegex(text, f"FOUND +S-1: 50.00 m, .*\n +{words}\n")
+        self.assertRegex(text, f"FOUND +S-1: 50.00 m, .*\n +{words}\n +the line: ")
         self.run_it("propose", "--by", "agent")
         self.assertEqual(self.register()["markups"][0]["note"], words)
         self.run_it("dry-run")
@@ -215,15 +216,18 @@ class DoubtTests(JobCase):
         self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
         self.assertIn(words, self.run_it("look", "--plan-id", "S-1", "--by", "agent"))
 
-    def test_neighbours_are_told_once_for_each_style(self):
-        choice = {"filled_width_pt": 1.2, "drawn_again": 2, "runs_along": [
-            {"style": {"width": 1}, "length_pt": 20.0}, {"style": {"width": 2}, "length_pt": 7.5}, {"style": {"width": 1}, "length_pt": 30.5}],
-            "other_ways": [{"style": {"width": 1}, "leaves_at": [1, 2], "comes_back_at": [3, 4], "undecided": told} for told in (True, False)]}
+    def test_what_the_drawing_shows_about_a_line_is_told_in_three_lines(self):
+        """On a real sheet dozens of lines run beside the one that is meant. The layer often says what a line is."""
+        style = [{"color": [0, 0, 0], "width": width, "dashes": "[] 0", "layer": layer} for width, layer in
+                 ((1, "xr_base|C-MARKING"), (2, None), (3, "C-HATCH"), (4, "a"), (5, "b"))]
+        choice = {"style": style[0], "filled_width_pt": 1.2, "drawn_again": 2, "runs_along": [
+            {"style": style[number], "length_pt": length} for number, length in ((1, 7.5), (2, 20.0), (2, 30.5), (3, 5.0), (4, 1.0))],
+            "other_ways": [{"style": style[2], "leaves_at": [1, 2], "comes_back_at": [3, 4], "undecided": told} for told in (True, False, False)]}
         self.assertEqual(takeoff.drawing_says(choice), [
-            "the drawing has it as a filled strip 1.2 pt wide; its middle line is measured",
-            "the drawing has it in the file more than once (2 more); it counts once",
-            '2 other lines run along it, 50.5 pt in all: {"width": 1}', 'another line runs along it, 7.5 pt in all: {"width": 2}',
-            "other lines leave it at 1.00,2.00 and come back at 3.00,4.00: {'width': 1}. One of them may be the way that is meant"])
+            "the line: [0, 0, 0] 1 pt [] 0, layer C-MARKING; a filled strip 1.2 pt wide, and its middle line is measured; 3 times in the file, and it counts once",
+            "along it run: 2 x [0, 0, 0] 3 pt [] 0, layer C-HATCH, 50.5 pt in all; 1 x [0, 0, 0] 2 pt [] 0, 7.5 pt in all; "
+            "1 x [0, 0, 0] 4 pt [] 0, layer a, 5.0 pt in all; and 1 more styles",
+            "others leave it and come back, and one of them may be the way that is meant: 1.00,2.00 to 3.00,4.00 ([0, 0, 0] 3 pt [] 0, layer C-HATCH)"])
 
 
 class ByHandTests(JobCase):
@@ -259,6 +263,26 @@ class ByHandTests(JobCase):
         self.assertEqual(self.statuses(), {"S-1": "AI_PROPOSED"})
         self.run_it("adopt", "--saved", self.sheet, "--by", "agent", code=2)
 
+
+    def test_a_line_that_a_person_drew_another_way_than_proposed(self):
+        """Each step says what comes next, down to the measurement of the person. A subject that nobody planned is named once."""
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        self.run_it("candidates", "--plan", self.plan(asked()))
+        self.run_it("propose", "--by", "agent")
+        self.run_it("dry-run")
+        shorter = [[RUN[0][0] + 3, RUN[0][1]], RUN[1]]
+        kerb = [("KERB | other work", [[100 + 30 * n, 60], [120 + 30 * n, 60]], "3.53 m") for n in range(3)]
+        file = self.saved(("DUCT | S-1 | synthetic", shorter, "49.47 m"), *kerb)
+        text = self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=1)
+        self.assertEqual(re.findall("not planned: .*", text), ["not planned: KERB | other work (3 times)"])
+        self.assertIn("Drawn another way than proposed: S-1. Draw the proposed line; or,", text)
+        self.assertIn("proposed already: S-1. To take the drawn line", self.run_it("adopt", "--saved", file, "--by", "agent", code=2))
+        self.run_it("send-back", "--plan-id", "S-1", "--by", "agent", "--reason", "the duct ends at the wall", code=1)
+        self.run_it("adopt", "--saved", file, "--by", "agent")
+        self.run_it("dry-run")
+        text = self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION, code=1)
+        self.assertRegex(text, "MEASURED +S-1: read back 49.47 m")
+        self.assertNotIn("Drawn another way", text)
 
     def test_plan_that_changed_after_a_line_was_drawn_by_hand(self):
         """On a scan the plan leads to no line, so nothing of the drawing could contradict what was adopted."""
@@ -747,7 +771,7 @@ class NotQuietlyTests(JobCase):
             doc.save(self.sheet)
         self.run_it("start", "--pdf", self.sheet, "--revision", "A")
         text = self.run_it("candidates", "--plan", self.plan(asked()))
-        self.assertRegex(text, r"other lines leave it at 150.00,200.00 and come back at 350.00,200.00: .*'width': 0.5")
+        self.assertRegex(text, r"others leave it and come back, .*: 150.00,200.00 to 350.00,200.00 \(\[.*\] 0.5 pt")
         self.assertRegex(text, r"it does not show on the sheet from 1\d\d.\d pt to 1\d\d.\d pt")
 
 

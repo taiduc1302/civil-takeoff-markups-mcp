@@ -41,11 +41,11 @@ A person decides what is measured. The plan is a JSON file; [examples/takeoff_pl
 | `scope` | Optional: `decided_by` and `reference`. Taken as typed |
 | `views` | Every view with its scale: `viewport`, `source_sha256`, `page_index`, `box`, `resolved`, `verified`, as in the [register](markup-register-v2.md). `source_sha256` is the PDF on which the scale was read and tested; `start` and `revise` print it. After `revise`, renew every view or take it out: one that still names the old file stops every length and area |
 | `rows` | One for each measurement: `plan_id`, `subject` (`SCOPE \| plan_id \| description`), `measurement_type`, `page_index` from zero, `do_not_sum`; optional `bid_item_id`, `station`, `note` |
-| `near` | For a length: points on the drawn line, at least its start and its end. The tool finds the line or refuses. `part: true` takes a stretch of a longer line; `tolerance_pt` is 1 if it is not given |
+| `near` | For a length: points on the drawn line, its start and its end, and better one or two between, at its corners first. The tool finds the line or refuses; with a point between it also gives a line that something speaks against, and says what. `part: true` takes a stretch of a longer line; `tolerance_pt` is 1 if it is not given |
 | `points` | Instead of `near`, the shape itself, for an area or a line that is not on the drawing. Nothing compares it with the drawing |
 | `printed` | What the drawing says about this quantity: `kind`, `ref`, `value`. This is the independent evidence |
 
-Under a line that was found, `candidates` also names what may still speak against it and stops nothing: another line that runs along it, other lines that leave it and come back, a stretch that does not show on the sheet, such as one behind a label. Look at the picture for these.
+Under a line that was found, `candidates` also names what may still speak against it and stops nothing: another line that runs along it, other lines that leave it and come back, a stretch that does not show on the sheet, such as one behind a label. What begins with "to check" is a [doubt](vector-paths.md#doubts), for example a line that was put together over a gap, or another one that lies nearer to a point. It also stands in the note of the row, and `look` shows it again. Look at the picture for these.
 
 All coordinates are PDF user space, y counted up. `python tools/target_paths.py sheet.pdf --near "X,Y" --list` shows the lines near a point ([notes](vector-paths.md)).
 

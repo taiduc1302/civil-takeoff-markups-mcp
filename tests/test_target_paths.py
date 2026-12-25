@@ -167,7 +167,7 @@ class JoinTests(PathCase):
                 self.assertEqual([choose_path(report, near)["length_pt"] for near in ([a, (250, 200), b], [a, j, (250, 320), k, b])], [400, 640])
                 found = choose_path(report, [a, j, k, b])  # nobody who means the long way around leaves out its corners
                 self.assertEqual((found["length_pt"], [doubt[:27] for doubt in found["doubts"]]),
-                                 (400, ["it is put together from 3 l", "it is not the only way: at "]))
+                                 (400, ["it is put together from 3 l", "it is not the only way: oth"]))
         near_by = pairs(a, j) + pairs(j, (150, 240), (350, 240), k) + pairs(j, k) + pairs(k, b) + "S"
         self.refused("0 fit. 2 ways lead from point to point over nodes and gaps, 400.0, 480.0 pt long", self.report(near_by), [a, j, k, b])
         tee = pairs((50, 200), (225, 200)) + pairs((225, 200), (225, 350)) + pairs((225, 200), (400, 200)) + "S"
@@ -204,7 +204,7 @@ class JoinTests(PathCase):
         }
         for name, content in cases.items():
             with self.subTest(name):
-                self.refused("not the only way: at 150.00,200.00 .* at (350|150).00,200.00 ", self.report(content), [a, b])
+                self.refused("not the only way: .* from 150.00,200.00 to (350|150).00,200.00", self.report(content), [a, b])
         for name, between, expected in (("straight in one stroke", (250, 200), 400), ("around in one stroke", (250, 320), 640),
                                         ("around in one stroke, the other way in two", (250, 320), 640)):
             with self.subTest(name, between=between):
@@ -214,7 +214,7 @@ class JoinTests(PathCase):
         with self.subTest("a point where the two ways meet decides nothing"):
             found = choose_path(self.report(cases["straight in one stroke"]), [a, j, b])
             self.assertEqual(found["length_pt"], 400)
-            self.assertRegex(found["doubts"][0], "^it is not the only way: at 150.00,200.00 .* at 350.00,200.00 ")
+            self.assertRegex(found["doubts"][0], "^it is not the only way: .* from 150.00,200.00 to 350.00,200.00")
         with self.subTest("a part: straight on from (250, 320), or back and over the short way"):
             self.refused("not the only way", self.report(cases["around in one stroke"]), [(250, 320), b], part=True)
 
@@ -228,7 +228,7 @@ class JoinTests(PathCase):
                                     ("a detour that comes back before the end", way(a, j, (150, 320), (350, 320), k, b)
                                      + way(j, m) + " 1.5 w" + way(m, k) + way(m, (250, 100)), "350")):
             with self.subTest(name):
-                self.refused(f"not the only way: at 150.00,200.00 .* at {back}.00,200.00 ", self.report(content), [a, b])
+                self.refused(f"not the only way: .* from 150.00,200.00 to {back}.00,200.00", self.report(content), [a, b])
         found = choose_path(self.report(around + " 1.5 w" + way(j, m) + " 2 w" + way(m, b)), [a, b])
         self.assertEqual([(line["leaves_at"], line["comes_back_at"], line["style"]["width"], line["other_widths"])
                           for line in found["other_ways"]], [([150, 200], [450, 200], 1.5, [2])])
@@ -243,7 +243,7 @@ class JoinTests(PathCase):
                               ("from the side", way(j, (250, 120)) + thick + way((250, 60), (250, 160), b)),
                               ("a corner in the middle", way(j, (250, 120), (260, 60)) + thick + way((230, 120), (270, 120), b))):
             with self.subTest(name):
-                self.refused("not the only way: at 150.00,200.00 .* at 450.00,200.00 ", self.report(around + content), [a, b])
+                self.refused("not the only way: .* from 150.00,200.00 to 450.00,200.00", self.report(around + content), [a, b])
         with self.subTest("between the same two ends"):
             content = way(a, (50, 320), (450, 320), b) + " 0.7 w" + way(a, (251, 200)) + thick + way((249, 200), b)
             self.refused("others that meet end to end come past all points", self.report(content), [a, b])
@@ -258,7 +258,7 @@ class JoinTests(PathCase):
         for beside in (50.1, 50.5, 50.9):
             for points in ([a, b], [b, a]):
                 with self.subTest(beside=beside, points=points):
-                    self.refused("not the only way: at .*50.00,200.00 ", self.report(around + way((beside, 200), k)), points)
+                    self.refused("not the only way: .* 50.00,200.00", self.report(around + way((beside, 200), k)), points)
         found = choose_path(self.report(around + " 2 w" + way((50.5, 200), k)), [a, b])  # another style is named, as elsewhere
         self.assertEqual([(line["leaves_at"], line["comes_back_at"]) for line in found["other_ways"]], [([50, 200], [350, 200])])
         for name, content in (("1.2 pt beside it", way((51.2, 200), k)), ("a tick at the start", way((40, 200.5), (50, 200.5)))):
@@ -271,7 +271,7 @@ class JoinTests(PathCase):
         for x in (250, 240, 200, 300):  # 250 is the middle of the straight way
             with self.subTest(x=x):
                 content = way(a, j, (150, 300), (x, 300), (x, 100), (350, 100), k, b) + way(j, k)
-                self.refused("not the only way: at 150.00,200.00 .* at 350.00,200.00 ", self.report(content), [a, b])
+                self.refused("not the only way: .* from 150.00,200.00 to 350.00,200.00", self.report(content), [a, b])
 
     def test_small_symbols_on_the_line_are_no_other_way(self):
         """Diamonds whose corners lie on the line, as for a valve. A larger outline, or one that something hangs on, still counts."""
@@ -661,7 +661,7 @@ class DoubtTests(PathCase):
         """Two lines past three points: 0.4 pt apart, the one or the other; and one with a detour of 40 pt."""
         beside = way((50, 200), (400, 200)) + " q 0.6 G" + way((50, 200.4), (400, 200.4)) + " Q"
         found = choose_path(self.report(beside), [(50, 200), (225, 200), (400, 200)])
-        self.assertEqual((found["length_pt"], found["doubts"][0]), (350, "1 more come past all points; their lengths differ by 0.00 pt at most"))
+        self.assertEqual((found["length_pt"], found["doubts"]), (350, ["is it the line you mean? 1 more comes past all points, and the lengths differ by 0.00 pt at most"]))
         detour = way((50, 200), (400, 200)) + " q 0.6 G" + way((50, 200), (100, 200), (100, 220), (120, 220), (120, 200), (400, 200)) + " Q"
         self.refused("2 fit", self.report(detour), [(50, 200), (225, 200), (400, 200)])
 
