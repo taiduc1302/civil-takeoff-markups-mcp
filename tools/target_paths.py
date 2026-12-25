@@ -500,7 +500,7 @@ def _cut(line, start, end):
             points, at = [list(along(piece["points"], low)[0])], 0
             for a, b in _segments(piece["points"]):
                 at += math.dist(a, b)
-                if low < at < high:
+                if low + 1e-9 < at < high - 1e-9:  # or the same point would stand there twice, as a segment without length
                     points.append(b)
             points.append(piece["points"][-1] if high == length else list(along(piece["points"], high)[0]))
             bare = [[max(a, low) - low, min(b, high) - low] for a, b in piece["bare"] if min(b, high) > max(a, low)]

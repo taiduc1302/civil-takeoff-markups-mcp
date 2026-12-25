@@ -46,6 +46,16 @@ def pairs(*points):
     return " " + " ".join(f"{a} {b} m {c} {d} l" for (a, b), (c, d) in zip(points, points[1:])) + " "
 
 
+def ring(start, end, r=16, ends=None):
+    """Operators of one stroke: from start to end, there once around a circle that lies behind the end, and on to a third point."""
+    (x, y), k = end, 0.5523 * r
+    corners = [(0, 0), (r, r), (2 * r, 0), (r, -r), (0, 0)]
+    pulls = [(0, k), (k, 0), (0, -k), (-k, 0), (0, k)]
+    arcs = " ".join(f"{x + p + u} {y + q + v} {x + s - w} {y + t - z} {x + s} {y + t} c"
+                    for (p, q), (s, t), (u, v), (w, z) in zip(corners, corners[1:], pulls, pulls[1:]))
+    return f" {start[0]} {start[1]} m {x} {y} l {arcs} " + (f"{ends[0]} {ends[1]} l S " if ends else "S ")
+
+
 def length(points):
     return sum(math.hypot(u - x, v - y) for (x, y), (u, v) in zip(points, points[1:]))
 
@@ -635,6 +645,14 @@ class DoubtTests(PathCase):
         self.refused("On the way to point 3", self.report(aside), [(50, 200), (100, 200), (300, 202)])
         other = way((50, 200), (150, 200)) + " q 3 w" + way((160, 200), (300, 200)) + " Q"
         self.refused("On the way to point 3", self.report(other), [(50, 200), (100, 200), (300, 200)])
+
+    def test_a_point_between_two_items_of_one_stroke(self):
+        """A place that lies on a corner but for the rounding of the lengths before it is cut there once."""
+        a, node, lateral = (100, 200), (250, 200), way((250, 200), (250, 260))
+        report = self.report(way(a, node) + lateral + ring(node, (400, 200)))
+        found = choose_path(report, [a, (175, 200), (416, 216), (432, 200)], part=True)
+        self.assertAlmostEqual(found["length_pt"], 300 + 16 * math.pi, delta=0.05)
+        self.assertTrue(all(p != q for p, q in itertools.pairwise(found["points"])))
 
     def test_the_end_has_to_lie_on_a_line(self):
         dashes = "".join(way((50 + 20 * n, 200), (60 + 20 * n, 200)) for n in range(10))
