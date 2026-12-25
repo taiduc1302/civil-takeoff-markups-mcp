@@ -11,6 +11,7 @@ separate gated task.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import math
@@ -24,7 +25,11 @@ END = 10  # points, 3.5 mm on paper: the end of a line; a symbol such as a manho
 EVERYWHERE = (-math.inf, -math.inf, math.inf, math.inf)
 CUT_OFF = "is cut off by a clip: a part of it is in the file but never on the sheet"
 LONGEST = 20000  # points, 7 m on paper; what is longer is not looked at piece by piece
-ABOUT_FONTS = re.compile(r"\b(?:fonts?|glyphs?|cmap|encoding|icc|metadata)\b", re.I)  # no line is lost by these
+# No line is lost by these. Where layer marks and clips cross, as in most CAD exports, a line loses at most its layer name.
+HARMLESS = re.compile(r"\b(?:fonts?|glyphs?|cmap|encoding|icc|metadata)\b|marked content sequence / clip nesting", re.I)
+MAX_ITEMS = 300000  # lines and shapes of one page; 87 real CAD sheets had 107,000 to 898,000 of them, half of the sheets under 177,000
+MOST_ITEMS = 1000000  # what max_items can allow; about 2.5 GB of memory
+ITEMS_HELP = f"refuse a page with more lines and shapes than that; at most {MOST_ITEMS}, which takes minutes and some GB of memory"
 SAVE_ANEW = "Open the file in the PDF program, save it anew, compare it with the original and use that file"
 FLAT = 0.02  # points; how far a curve may lie from the short lines that stand for it, 4 mm on the ground at 1:500
 
@@ -299,7 +304,7 @@ def _why_blank(drawing, painted, pixel, path):
     return None
 
 
-def inspect_pdf(path, page_index=0, max_items=10000):
+def inspect_pdf(path, page_index=0, max_items=MAX_ITEMS):
     """Return explicit source-identified candidates, never approved quantities.
 
     A page that MuPDF could not read completely is refused, because nobody knows what is missing. MuPDF goes on
@@ -322,7 +327,7 @@ def inspect_pdf(path, page_index=0, max_items=10000):
     finally:
         tools.mupdf_display_errors(before[0])
         tools.mupdf_display_warnings(before[1])
-    lost = [line for line in said if not ABOUT_FONTS.search(line)]
+    lost = [line for line in said if not HARMLESS.search(line)]
     if lost:
         raise ValueError(f"the page could not be read completely, so lines may be missing: {lost[0]}. {SAVE_ANEW}")
     return {**report, "reader_messages": said}
@@ -334,8 +339,8 @@ def _inspect(fitz, path, page_index, max_items):
         raise ValueError("expected an existing .pdf file")
     if not isinstance(page_index, int) or isinstance(page_index, bool):
         raise ValueError("page_index must be an integer")
-    if not isinstance(max_items, int) or isinstance(max_items, bool) or not 1 <= max_items <= 100000:
-        raise ValueError("max_items must be in 1..100000")
+    if not isinstance(max_items, int) or isinstance(max_items, bool) or not 1 <= max_items <= MOST_ITEMS:
+        raise ValueError(f"max_items must be in 1..{MOST_ITEMS}")
     raw_hash = hashlib.sha256(path.read_bytes()).hexdigest()
     with fitz.open(path) as document:
         if not document.is_pdf:
@@ -391,8 +396,8 @@ def _inspect(fitz, path, page_index, max_items):
                            and round(math.prod([opacity for _, opacity in faded], start=drawing["stroke_opacity"]), 3)})
             for item_index, item in enumerate(drawing["items"]):
                 if len(vectors) >= max_items:
-                    raise ValueError(f"the page has more than {max_items} lines and shapes; allow more, up to 100000, "
-                                     "with --max-items or max_items")
+                    raise ValueError(f"the page has more than {max_items} lines and shapes" + (
+                        f"; allow more, up to {MOST_ITEMS}, with --max-items or max_items" if max_items < MOST_ITEMS else ", more than this tool takes"))
                 kind = item[0]
                 if kind == "l":
                     shape = {"type": "line", "start": _point(item[1]), "end": _point(item[2])}
@@ -470,13 +475,13 @@ def _inspect(fitz, path, page_index, max_items):
 
 
 def main(argv=None):
-    args = sys.argv[1:] if argv is None else argv
-    if len(args) not in (1, 2):
-        print("Usage: python tools/vector_readback.py file.pdf [zero-based-page-index]", file=sys.stderr)
-        return 2
+    parser = argparse.ArgumentParser(description="Print the lines, shapes and texts of one page of a saved PDF as JSON.")
+    parser.add_argument("pdf")
+    parser.add_argument("page_index", type=int, nargs="?", default=0, help="counted from zero")
+    parser.add_argument("--max-items", type=int, default=MAX_ITEMS, help=ITEMS_HELP)
+    args = parser.parse_args(argv)
     try:
-        page = int(args[1]) if len(args) == 2 else 0
-        report = inspect_pdf(args[0], page_index=page)
+        report = inspect_pdf(args.pdf, page_index=args.page_index, max_items=args.max_items)
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"UNRESOLVED: {exc}", file=sys.stderr)
         return 2

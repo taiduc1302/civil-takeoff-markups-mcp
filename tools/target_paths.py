@@ -31,7 +31,7 @@ from markup_register import (SAME_POINT, TOLERANCE, drawn_quantity, drawn_twice,
 from reconcile_quantity_preview import good_quantity
 from target_vectors import TargetRefusal, _point
 from validate_evidence_register import load_json, utf8_output
-from vector_readback import EDGE, END, SHOWN, along, dash_ink, flat_curve, inspect_pdf, path_length
+from vector_readback import EDGE, END, ITEMS_HELP, MAX_ITEMS, SHOWN, along, dash_ink, flat_curve, inspect_pdf, path_length
 
 JOIN = SAME_POINT  # points; two ends closer than that are one end. Saved files round coordinates
 CELL = 25  # points; see Near
@@ -1110,7 +1110,7 @@ def proposed_row(selection, plan_id, subject, source_revision, preview=None, do_
 
 # ---- preview ----
 
-def preview_path(pdf_path, selection, output_png, dpi=120, max_items=10000):
+def preview_path(pdf_path, selection, output_png, dpi=120, max_items=MAX_ITEMS):
     """Draw the chosen line in red and the ones that were not taken in orange into a new PNG.
 
     The line is read from the PDF once more and has to be the one that was chosen. The PDF is never saved.
@@ -1175,8 +1175,7 @@ def main(argv=None):
     parser.add_argument("--list", action="store_true", help="show every line near the points and choose none")
     parser.add_argument("--within", type=float, default=20, help="points; how far --list looks")
     parser.add_argument("--views", help="JSON list of views with their scales; adds the length or the reason for none")
-    parser.add_argument("--max-items", type=int, default=10000,
-                        help="refuse a page with more lines and shapes than that; at most 100000, which takes minutes")
+    parser.add_argument("--max-items", type=int, default=MAX_ITEMS, help=ITEMS_HELP)
     parser.add_argument("--preview-png", help="new file; the chosen line in red, others nearby in orange")
     args = parser.parse_args(argv)
     if args.list and (args.views or args.preview_png):

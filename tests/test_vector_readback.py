@@ -141,5 +141,62 @@ class VectorReadbackTests(unittest.TestCase):
                 inspect_pdf(fake)
 
 
+class LayerMarkTests(unittest.TestCase):
+    """The marks of layers and the clips of a page close in another order than they were opened, as a CAD export writes them."""
+
+    def read(self, content, layer_on=True, **how):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "marks.pdf"
+            doc = fitz.open()
+            page = doc.new_page(width=300, height=300)
+            layer, stream = doc.add_ocg("LAYER A", on=layer_on), doc.get_new_xref()
+            doc.update_object(stream, "<< >>")
+            doc.update_stream(stream, content.encode())
+            doc.xref_set_key(page.xref, "Resources", f"<< /Properties << /x {layer} 0 R >> >>")
+            doc.xref_set_key(page.xref, "Contents", f"{stream} 0 R")
+            doc.save(path)
+            doc.close()
+            return inspect_pdf(path, **how)
+
+    CROSSED = ("q 10 10 280 280 re W n /OC /x BDC 20 30 m 250 30 l S Q q 10 10 280 280 re W n 20 60 m 250 60 l S EMC "
+               "20 90 m 250 90 l S Q 20 120 m 250 120 l S")
+
+    def test_no_line_is_lost_where_marks_and_clips_cross(self):
+        """MuPDF said so on 61 of 61 real sheets that were looked at, and each of them was refused for it."""
+        report = self.read(self.CROSSED)
+        self.assertEqual([(line["start"], line["end"], line.get("hidden")) for line in report["vectors"]],
+                         [([20, 300 - y], [250, 300 - y], None) for y in (30, 60, 90, 120)])
+        self.assertIn("clip nesting", " ".join(report["reader_messages"]))
+
+    def test_only_the_layer_that_is_off_is_left_out(self):
+        report = self.read(self.CROSSED, layer_on=False)
+        self.assertEqual([line["start"] for line in report["vectors"]], [[20, 210], [20, 180]])
+        self.assertEqual(report["layers_off"], ["LAYER A"])
+
+    def test_other_messages_still_stop_the_page(self):
+        with self.assertRaisesRegex(ValueError, "could not be read completely"):
+            self.read("20 30 m 250 30 l S Q 20 60 m 250 60 l S Q")  # two Q without a q
+
+
+class SizeLimitTests(unittest.TestCase):
+    def test_the_limit_and_the_option_that_the_message_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "three.pdf"
+            with fitz.open() as doc:
+                page = doc.new_page(width=300, height=300)
+                for y in (50, 100, 150):
+                    page.draw_line((20, y), (200, y))
+                doc.save(path)
+            with self.assertRaisesRegex(ValueError, "more than 2 lines and shapes; allow more, up to 1000000, with --max-items"):
+                inspect_pdf(path, max_items=2)
+            for wrong in (0, 1000001, True, 2.0):
+                with self.subTest(wrong), self.assertRaisesRegex(ValueError, "max_items must be in 1..1000000"):
+                    inspect_pdf(path, max_items=wrong)
+            for args, code in (([path], 0), ([path, "0"], 0), ([path, "--max-items", "2"], 2), ([path, "0", "--max-items", "3"], 0), ([path, "7"], 2)):
+                with self.subTest(args), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertEqual(main([str(arg) for arg in args]), code)
+                    self.assertEqual("--max-items" in said.getvalue(), args[1:] == ["--max-items", "2"])
+
+
 if __name__ == "__main__":
     unittest.main()

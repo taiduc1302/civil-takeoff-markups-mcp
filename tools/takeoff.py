@@ -46,7 +46,7 @@ from saved_markups import read_saved
 from target_paths import _hash, _nearest, check_views, choose_path, preview_length, proposed_row
 from target_vectors import TargetRefusal
 from validate_evidence_register import load_json, utf8_output
-from vector_readback import inspect_pdf
+from vector_readback import ITEMS_HELP, MAX_ITEMS, inspect_pdf
 
 PLAN_KEYS = {"schema_version", "scope", "views", "rows"}
 ROW_KEYS = {"plan_id", "subject", "measurement_type", "page_index", "do_not_sum"}
@@ -380,7 +380,7 @@ def candidates(args):
                          "unit": TYPES[asked["measurement_type"]], "reasons": [f"the drawing has no page_index {page}"]})
             continue
         if page not in reports:
-            reports[page] = inspect_pdf(job.drawing, page_index=page)
+            reports[page] = inspect_pdf(job.drawing, page_index=page, max_items=args.max_items)
         try:
             found = candidate(asked, reports[page], job.source["revision"], plan.get("views"))
         except ValueError as exc:
@@ -709,7 +709,7 @@ def adopt(args):
             lines.append(f"open  {name}: it is on page_index {mark['page_index']}, the plan says {page}")
             continue
         if page not in reports:
-            reports[page] = inspect_pdf(job.drawing, page_index=page)
+            reports[page] = inspect_pdf(job.drawing, page_index=page, max_items=args.max_items)
         scale, reasons = given_shape(reports[page], mark["points"], mark["measurement_type"], plan.get("views"))
         if not reasons:
             row = given_row(asked, reports[page], job.source["revision"], mark["points"], scale, "GUI",
@@ -980,7 +980,7 @@ def parser():
         return made
 
     command("start", start, "register the drawing in a new folder", "pdf", "revision")
-    command("candidates", candidates, "find the lines of the takeoff plan on the drawing", plan="JSON; later the newest one of the job")
+    reads = [command("candidates", candidates, "find the lines of the takeoff plan on the drawing", plan="JSON; later the newest one of the job")]
     command("propose", propose, "put what was found into the register", "by")
     command("dry-run", dry_run, "make the payload and the steps for a person; draws nothing").add_argument(
         "--simulate", action="store_true", help="also run the steps with the stand-in, which is not Revu")
@@ -988,7 +988,7 @@ def parser():
                    host_version="exact version of the program that saved the file; without it no status moves",
                    approval="approval to write, if an agent sent the payload; see revu_bridge.py approve")
     made.add_argument("--created-by", choices=("GUI", "MCP"), default="GUI", help="MCP if an agent sent the payload")
-    command("adopt", adopt, "take over measurements that a person drew without a proposal", "saved", "by")
+    reads.append(command("adopt", adopt, "take over measurements that a person drew without a proposal", "saved", "by"))
     made = command("look", look, "record that the saved markup lies on the right feature", "plan-id", "by",
                    evidence="kind of the independent evidence, if the plan has none", ref="where it stands")
     made.add_argument("--value", type=float, help="its number")
@@ -997,6 +997,8 @@ def parser():
     for name, run, words in (("exceptions", exceptions, "everything that is open"), ("report", report, "write the report and the export")):
         command(name, run, words).add_argument("--dropped", nargs="+", default=[], metavar="PLAN_ID",
                                                help="rows of an older revision that are no longer on the drawing")
+    for made in reads:
+        made.add_argument("--max-items", type=int, default=MAX_ITEMS, help=ITEMS_HELP)
     return top
 
 
