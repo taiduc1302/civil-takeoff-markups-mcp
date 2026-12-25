@@ -708,7 +708,7 @@ class DoubtTests(PathCase):
             self.assertIn("put together from 2 lines", found["doubts"][0])
 
     def test_the_length_against_the_way_over_the_points_is_the_first_doubt(self):
-        """The only sign that told the wrong lines of real sheets from the right ones."""
+        """The one sign that stood on most wrong lines of real sheets and on no right one."""
         half = [(200 - 100 * math.cos(math.radians(a)), 200 + 100 * math.sin(math.radians(a))) for a in range(0, 181, 5)]
         corner = [(50, 200), (250, 200), (250, 300), (300, 300)]
         for name, line, points, expected in (
