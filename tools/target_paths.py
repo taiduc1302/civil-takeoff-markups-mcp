@@ -46,6 +46,8 @@ FRAMES = ("pdf", "reader")
 NEEDED_KEYS = {"viewport", "source_sha256", "page_index", "box"}
 VIEW_KEYS = NEEDED_KEYS | {"resolved", "verified"}
 SYMBOL = 20  # points, 7 mm on paper; a closed outline up to that size that hangs on nothing else is a symbol, not a way
+STRIP = 10  # points; a filled strip up to that width is a line that was drawn with a width of its own
+SAME_WAY = 0.1  # points; two lines that nowhere lie farther apart have one course
 RIVAL = 0.5  # part of the way; what runs beside the chosen line for longer, in pieces, may be the wanted one
 
 
@@ -220,11 +222,63 @@ def _points(pieces):
     return found
 
 
-def _line(pieces, style, kind, drawings):
+def _line(pieces, style, kind, drawings, filled=0, again=0):
+    """filled: the width of the filled strip of which this is the middle line. again: so many objects more draw the same."""
     points = _points(pieces)
     closed = kind in ("rectangle", "quad") or len(pieces) > 1 and math.dist(points[0], points[-1]) <= JOIN
     return {"pieces": pieces, "points": points, "style": style, "kind": kind, "closed": closed,
-            "drawings": list(dict.fromkeys(drawings))}
+            "drawings": list(dict.fromkeys(drawings)), "filled": filled, "again": again}
+
+
+def _alike(line, other):
+    """Are two lines drawn in one style, and if they are filled strips, about as wide?"""
+    return abs(line["filled"] - other["filled"]) <= 0.1 + 0.2 * min(line["filled"], other["filled"]) and line["style"] == other["style"]
+
+
+def _strips(pieces):
+    """The middle lines of an object that is made of filled strips: [(their pieces, the width)], else None.
+
+    A CAD program writes a line with a width of its own, such as a pavement marking, as triangles. Each of them takes over
+    two corners of the one before it and adds a new one on the other side. So every two corners are a cut across the strip,
+    and the middle between them is a point of the line that was drawn.
+    """
+    if len(pieces) % 3:
+        return None
+    runs, found = [], []
+    for sides in zip(pieces[::3], pieces[1::3], pieces[2::3]):
+        a, b, c = corners = [side["points"][0] for side in sides]
+        if [side["points"][1:] for side in sides] != [[b], [c], [a]]:
+            return None
+        if runs and runs[-1][0][-2:] == [a, b]:
+            runs[-1][0].append(c)
+            runs[-1][1].append(sides[1])
+        else:
+            runs.append((corners, [sides[1]]))
+    for corners, second_sides in runs:
+        middle = [[(p[i] + q[i]) / 2 for i in (0, 1)] for p, q in zip(corners[::2], corners[1::2])]
+        lengths = [math.dist(p, q) for p, q in _segments(middle)]
+        if len(corners) % 2 or not all(lengths):
+            return None
+        cuts = list(zip(corners[::2], corners[1::2]))
+        widths = [abs((q[0] - p[0]) * (b[1] - a[1]) - (q[1] - p[1]) * (b[0] - a[0])) / length  # square to the part, at both of its ends
+                  for p, q, length, *both in zip(middle, middle[1:], lengths, cuts, cuts[1:]) for a, b in both]
+        if max(widths) > STRIP or sum(lengths) < 3 * max(widths) or max(widths) - min(widths) > 0.1 + 0.2 * max(widths):
+            return None
+        # The second side of every other triangle leads from cut to cut, so it shows where the strip is covered.
+        found.append(([dict(side, points=[p, q], lost=0, bare=[[end * length / path_length(side["points"]) for end in stretch] for stretch in side["bare"]])
+                       for side, p, q, length in zip(second_sides[::2], middle, middle[1:], lengths)], sum(widths) / len(widths)))
+    return found
+
+
+def _once(lines):
+    """The same lines without those that are drawn once more: one style, one course. Of two such the one that shows better is kept."""
+    found = {}
+    for line in lines:
+        way = tuple(map(tuple, line["points"]))
+        key = json.dumps([line["style"], line["kind"], round(line["filled"], 1)]), min(way, way[::-1])
+        found.setdefault(key, []).append(line)
+    return [dict(min(same, key=lambda line: sum(bool(piece["never"]) + bool(piece["bare"]) + bool(piece["shown_in"]) for piece in line["pieces"])),
+                 again=len(same) - 1) for same in found.values()]
 
 
 def _placed(pieces):
@@ -241,7 +295,7 @@ def _turned(line):
     pieces = [dict(piece, points=piece["points"][::-1],
                    bare=[[path_length(piece["points"]) - end for end in stretch[::-1]] for stretch in piece["bare"][::-1]])
               for piece in line["pieces"][::-1]]
-    return _line(pieces, line["style"], line["kind"], line["drawings"][::-1])
+    return _line(pieces, line["style"], line["kind"], line["drawings"][::-1], line["filled"], line["again"])
 
 
 def _joints(lines):
@@ -254,7 +308,7 @@ def _joints(lines):
             place, others = line["points"][end], set()
             for other, step in near.at(place, JOIN):
                 there = lines[other]
-                if there["style"] != line["style"]:
+                if not _alike(there, line):
                     continue
                 free = [side for side, last in ((0, 0), (-1, len(there["points"]) - 2)) if not there["closed"]
                         and step == last and math.dist(there["points"][side], place) <= JOIN]
@@ -279,17 +333,24 @@ def whole_lines(report):
 
     The items of one drawing object follow each other as the file says, up to where the pen was lifted. Beyond that,
     and from one object to the next, two lines are joined only where two free ends of the same style meet and no third
-    line of that style is near. Rectangles stay on their own.
+    line of that style is near. Rectangles stay on their own. A filled strip counts as its middle line, and what the file
+    draws several times in one style and one place counts once.
     """
-    lines, last = [], None
-    for number, style, kind, piece in _items(report):
-        outline = kind in ("rectangle", "quad")
-        if last == (number, piece["points"][0]) and not outline and not piece["pen_lifted"]:
-            lines[-1][0].append(piece)
-        else:
-            lines.append(([piece], style, kind if outline else "line", [number]))
-        last = None if outline else (number, piece["points"][-1])
-    lines = [_line(*line) for line in lines]
+    lines = []
+    for number, items in itertools.groupby(_items(report), key=lambda item: item[0]):
+        items, last = list(items), None
+        strips = _strips([piece for *_, piece in items]) if all(kind == "line" for _, _, kind, _ in items) else None
+        if strips:
+            lines += [(pieces, items[0][1], "strip", [number], width) for pieces, width in strips]
+            continue
+        for number, style, kind, piece in items:
+            outline = kind in ("rectangle", "quad")
+            if last == piece["points"][0] and not outline and not piece["pen_lifted"]:
+                lines[-1][0].append(piece)
+            else:
+                lines.append(([piece], style, kind if outline else "line", [number]))
+            last = None if outline else piece["points"][-1]
+    lines = _once([_line(*line) for line in lines])
     joints, done, joined = _joints(lines), set(), []
     starts = [(n, 0) for n in range(len(lines)) if (n, 0) not in joints] + \
              [(n, -1) for n in range(len(lines)) if (n, -1) not in joints] + [(n, 0) for n in range(len(lines))]
@@ -301,7 +362,8 @@ def whole_lines(report):
             number, end = joints.get((number, -1 - end), (number, end))
         if chain:
             joined.append(_line([piece for line in chain for piece in line["pieces"]], chain[0]["style"],
-                                chain[0]["kind"], [n for line in chain for n in line["drawings"]]))
+                                chain[0]["kind"], [n for line in chain for n in line["drawings"]], chain[0]["filled"],
+                                min(line["again"] for line in chain)))
     return joined
 
 
@@ -361,10 +423,15 @@ def _describe(report, line, near, reason, texts=True):
              "from": to_user_space(report, points[:1])[0], "to": to_user_space(report, points[-1:])[0],
              "length_pt": round(path_length(points), 3), "segments": len(points) - 1,
              "distance_pt": round(min(_nearest(p, a, b)[0] for p in near for a, b in _segments(points)), 3),
-             "hidden": sorted({piece["hidden"] for piece in line["pieces"] if piece["hidden"]}), "why_not": reason}
+             "hidden": sorted({piece["hidden"] for piece in line["pieces"] if piece["hidden"]}), "why_not": reason, **_drawn_as(line)}
     if texts:
         found["nearby_text"] = nearby_text(report, points)
     return found
+
+
+def _drawn_as(line):
+    """What the points of a line do not tell: the width of the strip, and how often the file draws it once more."""
+    return {**({"filled_width_pt": round(line["filled"], 2)} if line["filled"] else {}), **({"drawn_again": line["again"]} if line["again"] else {})}
 
 
 def nearby_text(report, points, most=5):
@@ -459,29 +526,31 @@ def _covered(pieces, style):
     return covered, None
 
 
-def _alongside(own, chosen, lines, near, tolerance, reach):
-    """Other lines that lie within the tolerance of the chosen one for more than a crossing.
+def _alongside(same, chosen, lines, near, tolerance, reach):
+    """Other lines that lie within the tolerance of the chosen one for more than a crossing. same: those on its course, with itself.
 
     Refuses if lines go the same way within the reach, for a good part of it: the wanted line may be drawn in pieces,
-    also of several styles, and then no single one of them comes past all points.
+    also of several styles, and then no single one of them comes past all points. One that runs along all the way in one
+    piece was looked at before: it does not come within the tolerance of the points.
     """
-    length, together, shared, styles = path_length(chosen), defaultdict(float), 0, {}
+    length, together, beside = path_length(chosen), defaultdict(float), defaultdict(set)
     steps = min(2000, math.ceil(length / 2))
     for step in range(steps):
         place, (x, y) = along(chosen, (step + 0.5) * length / steps)
-        close, same_way = set(), False
+        close = set()
         for (number, segment), distance in near.at(place, max(tolerance, reach)).items():
-            if number == own:
+            if number in same:
                 continue
             if distance <= tolerance:
                 close.add(number)
             (a, b), (c, d) = lines[number]["points"][segment:segment + 2]
             if distance <= reach and abs((c - a) * x + (d - b) * y) > 0.95 * math.dist((a, b), (c, d)):  # 18 degrees
-                styles[json.dumps(lines[number]["style"])] = lines[number]["style"]
-                same_way = True
+                beside[number].add(step)
         for number in close:
             together[number] += length / steps
-        shared += same_way * length / steps
+    pieces = {number: at for number, at in beside.items() if len(at) < 0.98 * steps}
+    styles = {json.dumps(lines[number]["style"]): lines[number]["style"] for number in pieces}
+    shared = len(set().union(*pieces.values())) * length / steps
     if shared >= RIVAL * length:
         raise TargetRefusal(
             f"a line fits, but others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
@@ -526,7 +595,7 @@ def _contacts(index, nodes, spots):
         for other, step in index.at(node, JOIN):
             if other != number:
                 there = index.lines[other]
-                found.append((number, place, other, there["style"] == line["style"] or place < 2 and (  # the two ends come first
+                found.append((number, place, other, _alike(there, line) or place < 2 and (  # the two ends come first
                     any(math.dist(end, node) <= JOIN for end in nodes[other])
                     or _along(line["points"][:2] if place == 0 else line["points"][-2:], there["points"][step:step + 2]))))
     return found
@@ -624,13 +693,13 @@ def _runs_past(index, place, within, belongs):
                for p, q in itertools.combinations(arms, 2))
 
 
-def _in_pieces(chosen, near, sheet, tolerance):
-    """The lines at the points if others that touch each other come past all of them, though no single one does."""
+def _in_pieces(same, near, sheet, tolerance):
+    """The lines at the points if others that touch each other come past all of them, though no single one does. same: see _alongside."""
     index = sheet.index
-    at_points = [{number for number, _ in index.at(point, tolerance) if number != chosen} for point in near]
+    at_points = [{number for number, _ in index.at(point, tolerance) if number not in same} for point in near]
     if not all(at_points):
         return []
-    group, sides = _groups(len(sheet.lines), [contact for contact in sheet.contacts if chosen not in (contact[0], contact[2])])
+    group, sides = _groups(len(sheet.lines), [contact for contact in sheet.contacts if contact[0] not in same and contact[2] not in same])
     groups = [{group[number] for number in there} for there in at_points]
     past_all = set.intersection(*groups).union(*(
         pair for pair in sides if all(there & set(pair) for there in groups)
@@ -655,7 +724,16 @@ def _without(line, on_chosen, nodes):
                 left[-1][1] = high
             else:
                 left.append([low, high])
-    return [_line(pieces, line["style"], "line", line["drawings"]) for low, high in left if (pieces := _cut(line, low, high))]
+    return [_line(pieces, line["style"], "line", line["drawings"], line["filled"]) for low, high in left if (pieces := _cut(line, low, high))]
+
+
+def _one_way(first, second):
+    """Do two stretches run on one course, the same way or the opposite one? Then they have one length, whatever draws them."""
+    if math.dist(first[0], second[0]) > math.dist(first[0], second[-1]):
+        second = second[::-1]
+    return max(math.dist(first[0], second[0]), math.dist(first[-1], second[-1])) <= SAME_WAY and all(
+        all(there.at(point, SAME_WAY) for point in points) for there, points in ((Near([{"points": first}]), second), (Near([{"points": second}]), first))
+    ) and abs(path_length(first) - path_length(second)) <= 2 * SAME_WAY
 
 
 def _symbol(line):
@@ -775,7 +853,8 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
     """The one line that starts at the first point, passes those between in order and ends at the last one.
 
     With part=True the first and the last point only have to lie on the line, and the stretch between them is
-    taken. A second line that fits as well, of whatever style, ends in a refusal; so does a line that does not
+    taken. A second line that fits as well, of whatever style, ends in a refusal, unless it runs on the same course
+    between the points: then both have one length, and it is named under runs_along. So does a line that does not
     show in full. Everything in the result is in PDF user space. sheet: Sheet(report), if several lines are asked for.
     """
     asked, near = near, _check_request(report, near, tolerance_pt, frame)
@@ -788,16 +867,22 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
         raise TargetRefusal("the sheet belongs to another report")
     lines, index = sheet.lines, sheet.index
     close = {number for point in near for number, _ in index.at(point, 2 * tolerance_pt)}
-    fits, rivals, others = [], [], []
+    fits, rivals, others, same = [], [], [], []  # same: the numbers of those that fit or are rivals
     for number in sorted(close):
         places, reason, reaches = _why_not(lines[number], near, tolerance_pt, part)
         if places:
             fits.append((lines[number], places))
-            chosen = number
+            same.append(number)
         elif reaches:
             rivals.append((lines[number], reason))
+            same.append(number)
         else:
             others.append((lines[number], reason))
+    if fits and len(same) > 1:
+        parts = [(number, _why_not(lines[number], near, tolerance_pt, True)[0]) for number in same]
+        ways = [_points(_cut(lines[number], *sorted((places[0], places[-1])))) if places else None for number, places in parts]
+        if all(ways) and all(_one_way(ways[0], way) for way in ways[1:]):  # the one on top, if nothing hides it
+            fits, rivals = [max(fits, key=lambda fit: (not any(piece["never"] for piece in fit[0]["pieces"]), fit[0]["drawings"]))], []
     if len(fits) != 1 or rivals:
         found = [_describe(report, line, near, "fits all points") for line, _ in fits]
         found += [_describe(report, line, near, reason) for line, reason in rivals + others]
@@ -807,13 +892,14 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
         hint = "" if fits or rivals else _nothing_found(report) or _hint(report, asked, tolerance_pt, part, frame, lines)
         raise _refusal(what + "." + hint, found)
     line, places = fits[0]
+    chosen = next(number for number in same if lines[number] is line)
     nearer = _nearer(line, near, index, lines, tolerance_pt)
     if nearer:
         raise _refusal("a line fits, but another one lies nearer to point " + ", ".join(str(number) for number, _ in nearer)
                        + ". It may be the wanted one, drawn in pieces. Give the points more exactly.",
                        [_describe(report, line, near, "fits all points")]
                        + [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer])
-    pieces = _in_pieces(chosen, near, sheet, tolerance_pt)
+    pieces = _in_pieces(same, near, sheet, tolerance_pt)
     if pieces:
         raise _refusal("a line fits, but others that meet end to end come past all points as well. They may be the wanted one, "
                        "drawn in pieces. Give a point between that only the wanted one passes.",
@@ -848,18 +934,19 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
                            f"and at {back[0]:.2f},{back[1]:.2f} they come back to it, some in its style. Give a point between these two "
                            "places that only the wanted way passes.", [_describe(report, line, near, "fits all points")]
                            + [_describe(report, other, near, "is a part of the other way") for other in way[:20]])
-    alongside = _alongside(chosen, points, lines, index, tolerance_pt,
-                           tolerance_pt + max(place["distance_pt"] for place in at_points))
+    alongside = [{"style": lines[number]["style"], "kind": lines[number]["kind"], "length_pt": round(path_length(points), 1)}
+                 for number in same if number != chosen]
+    alongside += _alongside(same, points, lines, index, tolerance_pt, tolerance_pt + max(place["distance_pt"] for place in at_points))
     return {"source_sha256": report["source_sha256"], "page_index": report["page_index"],
             "page_label": report["page_label"], "coordinate_system": report["page_box_coordinate_system"],
             "points": saved, "length_pt": round(path_length(points), 4),
             "curves_shorten_by_at_most_pt": round(math.fsum(piece["lost"] for piece in pieces), 4),
             "part_of_a_longer_line": places[0] > 0 or places[-1] < path_length(line["points"]),
-            "at_the_points": at_points, "style": line["style"], "drawing_objects": line["drawings"],
+            "at_the_points": at_points, "style": line["style"], **_drawn_as(line), "drawing_objects": line["drawings"],
             "covered": [[round(end, 1) for end in stretch] for stretch in covered],
             "runs_along": alongside, "other_ways": [
                 {"style": way[0]["style"], "leaves_at": leaves, "comes_back_at": back, "lines": len(way),
-                 "other_widths": sorted({other["style"]["width"] for other in way} - {way[0]["style"]["width"]}),
+                 "other_widths": sorted({other["style"]["width"] or 0 for other in way} - {way[0]["style"]["width"] or 0}),
                  "length_pt": round(sum(path_length(other["points"]) for other in way), 1)}
                 for (_, _, _, way), (leaves, back) in zip(ways, on_sheet)],
             "nearby_text": nearby_text(report, points),

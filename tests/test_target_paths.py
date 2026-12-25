@@ -480,12 +480,78 @@ class CurveTests(PathCase):
                 self.refused(reason, self.report(content), [a, d])
 
 
+def strip(*points, width=1.2):
+    """A line with a width of its own as CAD programs write it: filled triangles, cut across at the corners. points: its middle line."""
+    sides = []
+    for number, (x, y) in enumerate(points):
+        before = points[max(number - 1, 0)], points[max(number, 1)]
+        behind = points[min(number, len(points) - 2)], points[min(number + 1, len(points) - 1)]
+        (a, b), (c, d) = ([(q[i] - p[i]) / math.dist(p, q) for i in (0, 1)] for p, q in (before, behind))
+        far = width / (1 + a * c + b * d)  # half the width along the bisector: (n1 + n2) / (1 + cos)
+        sides += [(x + side * far * -(b + d) / 2, y + side * far * (a + c) / 2) for side in (1, -1)]
+    return "".join("{0:.5f} {1:.5f} m {2:.5f} {3:.5f} l {4:.5f} {5:.5f} l {0:.5f} {1:.5f} l ".format(*p, *q, *r)
+                   for p, q, r in zip(sides, sides[1:], sides[2:])) + "B"
+
+
+class StripTests(PathCase):
+    """Pavement markings, and other lines with a width: 19 of 42 lines that people had measured on real sheets."""
+
+    BLACK = " 0 w 0 g 0 G "
+
+    def test_the_middle_line_of_a_filled_strip(self):
+        report = self.report(self.BLACK + strip(*BEND))
+        found = choose_path(report, [BEND[0], BEND[-1]])
+        self.assertPoints(found["points"], BEND)
+        self.assertAlmostEqual(found["length_pt"], 420, places=2)
+        self.assertEqual((found["filled_width_pt"], found["covered"], found["other_ways"]), (1.2, [], []))
+        self.assertEqual(choose_path(report, [(120, 50), (260, 200)], part=True)["length_pt"], 80 + 100 + 70)
+
+    def test_strips_that_meet_are_joined_and_dashes_are_not(self):
+        curve = [(300 + 200 * math.sin(t / 10), 300 - 200 * math.cos(t / 10)) for t in range(11)]
+        pieces = "".join(" " + strip(p, q) for p, q in zip(curve, curve[1:]))
+        for content in (strip(*curve), pieces, pieces * 2):
+            found = choose_path(self.report(self.BLACK + content), [curve[0], curve[4], curve[-1]])
+            self.assertAlmostEqual(found["length_pt"], sum(math.dist(p, q) for p, q in zip(curve, curve[1:])), places=2)
+        dashes = "".join(" " + strip((50 + 20 * n, 200), (60 + 20 * n, 200)) for n in range(10))
+        self.refused("0 fit", self.report(self.BLACK + dashes), [(50, 200), (240, 200)])
+        wide = " " + strip((50, 200), (200, 200)) + " " + strip((200, 200), (400, 200), width=4)
+        self.refused("0 fit", self.report(self.BLACK + wide), [(50, 200), (400, 200)])  # it gets wider: another line
+
+    def test_a_strip_that_is_covered_or_white_does_not_count(self):
+        near = [(50, 200), (400, 200)]
+        self.refused("does not show", self.report(self.BLACK + strip(*near) + " 1 g 1 G 150 190 200 20 re B"), near)
+        self.refused("does not show|white", self.report(" 0 w 1 g 1 G " + strip(*near)), near)
+        found = choose_path(self.report(self.BLACK + strip(*near) + " 1 g 1 G 200 190 40 20 re B"), near)
+        self.assertEqual([[round(end) for end in stretch] for stretch in found["covered"]], [[150, 190]])
+
+    def test_what_is_no_strip(self):
+        for name, content in {
+            "a triangle, such as an arrowhead": "50 200 m 60 203 l 60 197 l 50 200 l B",
+            "a wide patch": strip((50, 200), (400, 200), width=12),
+            "a short one": strip((50, 200), (53, 200), width=1.2),
+            "it gets narrow": "50 200 m 50 204 l 400 200 l 50 200 l 50 204 m 400 200 l 400 201 l 50 204 l B",
+        }.items():
+            with self.subTest(name):
+                lines = whole_lines(self.report(self.BLACK + content))
+                self.assertTrue(lines and all(line["kind"] == "line" and line["closed"] for line in lines))
+
+    def test_a_double_line_on_a_black_border(self):
+        """Two yellow lines 2.4 pt apart on a black strip of 6 pt, as on a taxiway. Each is found by points on it."""
+        ends = (50, 200), (500, 200)
+        content = self.BLACK + strip(*ends, width=6) + " 1 0.8 0 rg 1 0.8 0 RG " + "".join(
+            " " + strip((50, 200 + side), (500, 200 + side)) for side in (1.2, -1.2))
+        for side, color, width in ((1.2, [1, 0.8, 0], 1.2), (-1.2, [1, 0.8, 0], 1.2), (0, [0, 0, 0], 6)):
+            with self.subTest(side):
+                found = choose_path(self.report(content), [(x, y + side) for x, y in ends])
+                self.assertEqual((found["length_pt"], found["style"]["color"], found["filled_width_pt"]), (450, color, width))
+        self.refused("2 fit|nearer|run along", self.report(content), [(x, y + 0.6) for x, y in ends])
+
+
 class NeighbourTests(PathCase):
     def test_neighbour_within_the_tolerance_is_refused_whatever_it_is(self):
         """The wanted line is black, 1 pt wide, from (50, 200) to (400, 200)."""
         wanted, ends = way((50, 200), (400, 200)), [(50, 200), (400, 200)]
         neighbours = {
-            "duplicate on top": wanted,
             "existing service beside it": " q 0.6 G 0.6 w [10 3 2 3] 0 d" + way((50, 200.8), (400, 200.8)) + " Q",
             "leader along it": " q 0.4 w" + way((50, 200.5), (400, 200.5), (430, 230)) + " Q",
             "restoration edge": " q 1 0 0 RG 50 200.9 350 40 re S Q",
@@ -506,7 +572,37 @@ class NeighbourTests(PathCase):
         report = self.report(way((50, 200), (400, 200)) + way((400, 200), (250, 200)))
         found = choose_path(report, [(50, 200), (400, 200)])
         self.assertEqual((found["length_pt"], len(found["runs_along"])), (350, 1))
-        self.refused("2 fit", self.report(way((50, 200), (400, 200)) + way((400, 200), (50, 200))), [(50, 200), (400, 200)])
+
+    def test_what_the_file_draws_twice_counts_once(self):
+        """A tenth to a fifth of the objects of real sheets were in the file twice. No point can tell them apart, and the length is one."""
+        a, m, b = (50, 200), (225, 200), (400, 260)
+        whole, back, halves = way(a, m, b), way(b, m, a), way(a, m) + way(m, b)
+        for name, content, again in (("once more", whole * 2, 1), ("three times, once from the other end", whole + back + whole, 2),
+                                     ("pieces that are joined", halves * 2, 1), ("one half only", halves + way(m, b), 0)):
+            with self.subTest(name):
+                found = choose_path(self.report(content), [a, b])
+                self.assertAlmostEqual(found["length_pt"], 175 + math.hypot(175, 60), places=3)
+                self.assertEqual((found.get("drawn_again", 0), found["runs_along"], found["other_ways"]), (again, [], []))
+        # another colour is another line. On the same course it has the same length: the one on top is taken, the other named
+        grey = " q 0.6 G 3 w{} Q"
+        for name, content, color in (("grey below", grey.format(whole) + whole, 0), ("grey on top", whole + grey.format(back), 0.6),
+                                     ("grey below, and longer", grey.format(way((20, 200), a, m, b)) + whole, 0)):
+            with self.subTest(name):
+                found = choose_path(self.report(content), [a, b])
+                self.assertAlmostEqual(found["length_pt"], 175 + math.hypot(175, 60), places=3)
+                self.assertEqual((found["style"]["color"], [line["style"]["color"] for line in found["runs_along"]]), ([color] * 3, [[0.6 - color] * 3]))
+        # 0.3 pt beside it is not the same course, and round a corner not either
+        for name, content in (("beside", way((50, 200.3), (225, 200.3), (400, 260.3))), ("round a corner", way(a, (225, 150), b)),
+                              ("the same ends, a small detour", way(a, (200, 200), (210, 201), (220, 200), m, b))):
+            with self.subTest(name):
+                self.refused("expected one line|not the only way|more come past", self.report(whole + grey.format(content)), [a, b])
+
+    def test_the_edge_of_a_filled_patch_has_no_width(self):
+        """Another way round over a patch that has no line around it. On a real sheet this ended the program."""
+        patch = (" q 0.6 G 1.5 w" + way((100, 200), (100, 260)) + " 0.9 g 100 200 m 100 260 l 200 260 l 200 200 l f 2 w"
+                 + way((200, 200), (200, 260)) + " Q")
+        found = choose_path(self.report(way((50, 200), (400, 200)) + patch), [(50, 200), (400, 200)])
+        self.assertEqual((found["length_pt"], [way["other_widths"] for way in found["other_ways"]]), (350, [[0, 2]]))
 
     def test_neighbour_on_a_part_of_the_line_is_named(self):
         report = self.report(way((50, 200), (400, 200)) + " q 0.6 G" + way((100, 200.5), (220, 200.5)) + " Q")
