@@ -43,7 +43,7 @@ from revu_bridge import (approve, checklist, make_plan, operation_in, read_back,
                          without_operation, write)
 from revu_bridge import same_shape as paths_agree
 from saved_markups import read_saved
-from target_paths import _hash, _nearest, check_views, choose_path, preview_length, proposed_row
+from target_paths import Sheet, _hash, _nearest, check_views, choose_path, preview_length, proposed_row
 from target_vectors import TargetRefusal
 from validate_evidence_register import load_json, utf8_output
 from vector_readback import ITEMS_HELP, MAX_ITEMS, inspect_pdf
@@ -270,8 +270,8 @@ def given_row(asked, report, revision, spots, scale, created_by, note):
     return {**row, "markup_id": "OP-" + proposal_key(row)[:12].upper()}
 
 
-def candidate(asked, report, revision, views):
-    """One row of the plan against the drawing: {plan_id, state, reasons, proposal, quantity, ...}."""
+def candidate(asked, report, revision, views, sheet=None):
+    """One row of the plan against the drawing: {plan_id, state, reasons, proposal, quantity, ...}. sheet: see choose_path."""
     found = {"plan_id": asked["plan_id"], "state": "REFUSED", "reasons": [], "proposal": None, "quantity": None,
              "unit": TYPES[asked["measurement_type"]], "beside": []}
     if asked["measurement_type"] not in ("Length", "Area") or not {"near", "points"} & set(asked):
@@ -285,7 +285,7 @@ def candidate(asked, report, revision, views):
                         asked.get("note", "points typed in the takeoff plan, not read from the drawing"))
     else:
         try:
-            choice = choose_path(report, asked["near"], asked.get("tolerance_pt", 1.0), asked.get("part", False))
+            choice = choose_path(report, asked["near"], asked.get("tolerance_pt", 1.0), asked.get("part", False), sheet=sheet)
         except TargetRefusal as exc:
             return {**found, "reasons": [str(exc)]}
         preview = preview_length(report, choice, views) if views else {"scale": None, "blocked": ["the plan has no views, "
@@ -370,8 +370,8 @@ def candidates(args):
         raise ValueError("give the takeoff plan with --plan")
     if path is None or load_json(path) != plan:
         path = next_file(job.folder, "plan")
-    out, reports, rows, by_hand = next_file(job.folder, "candidates"), {}, [], {plan_name(row): row for row in job.rows()
-                                                                                if drawn_by_hand(row)}
+    out, reports, sheets, rows = next_file(job.folder, "candidates"), {}, {}, []
+    by_hand = {plan_name(row): row for row in job.rows() if drawn_by_hand(row)}
     number = int(out.stem.split("-")[1])
     for index, asked in enumerate(plan["rows"], 1):
         page = asked["page_index"]
@@ -381,8 +381,9 @@ def candidates(args):
             continue
         if page not in reports:
             reports[page] = inspect_pdf(job.drawing, page_index=page, max_items=args.max_items)
+            sheets[page] = Sheet(reports[page])
         try:
-            found = candidate(asked, reports[page], job.source["revision"], plan.get("views"))
+            found = candidate(asked, reports[page], job.source["revision"], plan.get("views"), sheets[page])
         except ValueError as exc:
             raise ValueError(f"nothing was written; {asked['plan_id']}: {exc}") from exc
         if plan_name(asked) in by_hand:

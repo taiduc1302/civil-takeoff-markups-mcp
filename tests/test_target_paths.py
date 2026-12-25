@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import target_paths  # noqa: E402
 from markup_register import add_event, check, proposal_key, row_errors  # noqa: E402
-from target_paths import (TargetRefusal, choose_path, list_lines, main, nearby_text, preview_length, preview_path,  # noqa: E402
+from target_paths import (JOIN, Near, Sheet, TargetRefusal, _nearest, choose_path, list_lines, main, nearby_text, preview_length, preview_path,  # noqa: E402
                           printed_ratios, proposed_row, scale_notes, to_reader, to_user_space, whole_lines)
 from vector_readback import flat_curve, inspect_pdf  # noqa: E402
 
@@ -840,6 +840,57 @@ class FrameTests(PathCase):
         for tolerance in (0, -1, 6, True, None):
             with self.subTest(tolerance=tolerance), self.assertRaises(TargetRefusal):
                 choose_path(report, [(50, 120), (200, 120)], tolerance_pt=tolerance)
+
+
+class SheetTests(PathCase):
+    def test_the_lines_of_a_sheet_are_joined_once_for_all_questions(self):
+        """The answers are those of a sheet of its own for each question, also after a line was turned or refused."""
+        report = self.report(" 1 w" + way(*BEND) + way((60, 60), (300, 60)) + way((300, 60), (300, 120)) + way((180, 60), (180, 150))
+                             + way((180, 150), (240, 150), (240, 60)) + " 3 w" + way((60, 90), (150, 90)))
+        sheet, questions = Sheet(report), [(BEND, {}), (BEND[::-1], {}), ([(60, 60), (300, 120)], {}), ([(300, 120), (60, 60)], {}),
+                                           ([(60, 90), (150, 90)], {}), ([(150, 90), (70, 90)], {"part": True}), (BEND, {})]
+        answers = []
+        for near, how in questions * 2:
+            for given in ({}, {"sheet": sheet}):
+                try:
+                    answers.append(json.dumps(choose_path(report, near, **how, **given)))
+                except TargetRefusal as refusal:
+                    answers.append(str(refusal))
+        self.assertEqual(answers[::2], answers[1::2])
+        self.assertEqual(len(set(answers)), 6)
+        self.assertEqual(sum("not the only way" in answer for answer in answers), 8)
+        with self.assertRaisesRegex(TargetRefusal, "another report"):
+            choose_path(dict(report), BEND, sheet=sheet)
+
+
+class NearTests(unittest.TestCase):
+    """The grid only saves time: it has to find what looking at every segment finds."""
+
+    def test_the_grid_finds_what_looking_at_every_segment_finds(self):
+        some = random.Random(7)
+
+        def at():  # also negative, and often exactly on a line of the grid
+            return [some.choice((some.uniform(-60, 240), 5.0 * some.randint(-12, 48))) for _ in (0, 1)]
+
+        def segment(a):
+            return some.choice((at(), [a[0], at()[1]], [at()[0], a[1]], [a[0] + some.uniform(-2, 2), a[1] + some.uniform(-2, 2)]))
+        lines = []
+        for number in range(700):  # the last 300 lie in one corner, as text drawn in strokes does
+            points = [at() if number < 400 else [some.uniform(100, 108), some.uniform(100, 108)]]
+            for _ in range(some.randint(1, 5)):
+                points.append(segment(points[-1]) if number < 400 else [some.uniform(100, 108), some.uniform(100, 108)])
+            lines.append({"points": points})
+        near, hits = Near(lines), 0
+        self.assertTrue(near.fine)
+        for within in (JOIN, 0.5, 1, 5, 12.5, 40):
+            for _ in range(120):
+                a, b = (line := some.choice(lines))["points"][:2]
+                point = some.choice((at(), a, [(p + q) / 2 for p, q in zip(a, b)]))
+                every = {(number, step): distance for number, line in enumerate(lines)
+                         for step, (p, q) in enumerate(zip(line["points"], line["points"][1:])) if (distance := _nearest(point, p, q)[0]) <= within}
+                hits += len(every)
+                self.assertEqual(near.at(point, within), every)
+        self.assertGreater(hits, 2000)
 
 
 # Two views on one sheet, 600 x 400 pt. Plan 1:500 at the left, detail 1:50 at the right. 100 mm on paper are 283.46 pt.

@@ -18,6 +18,7 @@ Exit codes: 0 one line found (with --views: and a length), 1 one line found but 
 from __future__ import annotations
 
 import argparse
+import functools
 import hashlib
 import itertools
 import json
@@ -34,7 +35,9 @@ from validate_evidence_register import load_json, utf8_output
 from vector_readback import EDGE, END, ITEMS_HELP, MAX_ITEMS, SHOWN, along, dash_ink, flat_curve, inspect_pdf, path_length
 
 JOIN = SAME_POINT  # points; two ends closer than that are one end. Saved files round coordinates
-CELL = 25  # points; see Near
+CELL = 5  # points; see Near
+FINE = 10  # squares across a crowded one: text drawn as strokes can put over a thousand pieces on 5 x 5 pt
+CROWD = 40  # pieces
 COVERED = 72  # points, one inch on paper: a label covers less than that, a longer blank is something else
 BESIDE = 10  # points; another line that runs along the chosen one for longer than that is named
 NEAR_TEXT = 40  # points; how far a text may stand from a line to be shown with it
@@ -121,29 +124,63 @@ def _box_distance(box, points):
 
 # ---- from the items of the file to whole lines ----
 
+def _cells(a, b, size=CELL, within=(-math.inf, -math.inf, math.inf, math.inf)):
+    """The squares of a grid that a segment passes through, and those that it nearly touches.
+
+    within: the first and the last column and row that count, as (column, row, column, row).
+    """
+    (x0, y0), (x1, y1) = (a, b) if a[0] <= b[0] else (b, a)
+    first, last = int((x0 - EDGE) // size), int((x1 + EDGE) // size)
+    rise = (y1 - y0) / (x1 - x0) if x1 > x0 else 0
+    for column in range(max(first, within[0]), min(last, within[2]) + 1):
+        low, high = (y0, y1) if first == last or not rise else (
+            y0 + rise * (min(x1, max(x0, side)) - x0) for side in (column * size - EDGE, (column + 1) * size + EDGE))
+        for row in range(max(int((min(low, high) - EDGE) // size), within[1]), min(int((max(low, high) + EDGE) // size), within[3]) + 1):
+            yield column, row
+
+
 class Near:
     """Finds the lines near a point without looking at every line of the sheet."""
 
     def __init__(self, lines):
-        self.cells, self.before = defaultdict(set), []
+        self.cells, self.before, self.fine = defaultdict(list), [], {}
         for number, line in enumerate(lines):
-            self.before.append([0])  # how far along the line each of its points is
+            before = [0]  # how far along the line each of its points is
+            self.before.append(before)
             for step, (a, b) in enumerate(_segments(line["points"])):
-                length = math.dist(a, b)
-                self.before[-1].append(self.before[-1][-1] + length)
-                pieces = max(1, math.ceil(2 * length / CELL))
-                for piece in range(pieces + 1):
-                    x, y = (a[i] + piece / pieces * (b[i] - a[i]) for i in (0, 1))
-                    self.cells[x // CELL, y // CELL].add((number, step))
+                before.append(before[-1] + math.dist(a, b))
+                place = number, step
+                for cell in _cells(a, b):
+                    self.cells[cell].append(place)
+        for cell, places in self.cells.items():
+            if len(places) > CROWD:
+                corner = [FINE * k for k in cell]
+                small = self.fine[cell] = defaultdict(list)
+                for place in places:
+                    for part in _cells(*lines[place[0]]["points"][place[1]:place[1] + 2], CELL / FINE,
+                                       (*corner, corner[0] + FINE - 1, corner[1] + FINE - 1)):
+                        small[part].append(place)
         self.lines = lines
 
     def at(self, point, within):
-        """{(line, segment): distance}; within must not exceed half a cell."""
-        x, y = point[0] // CELL, point[1] // CELL
-        places = set().union(*(self.cells.get((x + i, y + j), ()) for i in (-1, 0, 1) for j in (-1, 0, 1)))
-        found = {(number, step): _nearest(point, *self.lines[number]["points"][step:step + 2])[0]
-                 for number, step in places}
-        return {place: distance for place, distance in found.items() if distance <= within}
+        """{(line, segment): distance} for everything within this distance of the point."""
+        box = point[0] - within, point[1] - within, point[0] + within, point[1] + within
+        x0, y0, x1, y1 = (int(value // CELL) for value in box)
+        places = set()
+        for cell in itertools.product(range(x0, x1 + 1), range(y0, y1 + 1)):
+            small = self.fine.get(cell) if within < CELL / 4 else None
+            if small is None:
+                places.update(self.cells.get(cell, ()))
+            else:
+                u0, v0, u1, v1 = (int(value // (CELL / FINE)) for value in box)
+                for part in itertools.product(range(u0, u1 + 1), range(v0, v1 + 1)):
+                    places.update(small.get(part, ()))
+        found = {}
+        for number, step in places:
+            distance = _nearest(point, *self.lines[number]["points"][step:step + 2])[0]
+            if distance <= within:
+                found[number, step] = distance
+        return found
 
 
 def _items(report):
@@ -422,7 +459,7 @@ def _covered(pieces, style):
     return covered, None
 
 
-def _alongside(line, chosen, lines, near, tolerance, reach):
+def _alongside(own, chosen, lines, near, tolerance, reach):
     """Other lines that lie within the tolerance of the chosen one for more than a crossing.
 
     Refuses if lines go the same way within the reach, for a good part of it: the wanted line may be drawn in pieces,
@@ -434,7 +471,7 @@ def _alongside(line, chosen, lines, near, tolerance, reach):
         place, (x, y) = along(chosen, (step + 0.5) * length / steps)
         close, same_way = set(), False
         for (number, segment), distance in near.at(place, max(tolerance, reach)).items():
-            if lines[number] is line:
+            if number == own:
                 continue
             if distance <= tolerance:
                 close.add(number)
@@ -481,33 +518,91 @@ def _nodes(line):
                                       if tuple(q) in drawn and not _straight(p, q, r)]
 
 
-def _groups(lines, index, without=None):
+def _contacts(index, nodes, spots):
+    """[(line, which of its nodes, a line that is touched there, does one go on over the other?)] for these (line, node); see _groups."""
+    found = []
+    for number, place in spots:
+        line, node = index.lines[number], nodes[number][place]
+        for other, step in index.at(node, JOIN):
+            if other != number:
+                there = index.lines[other]
+                found.append((number, place, other, there["style"] == line["style"] or place < 2 and (  # the two ends come first
+                    any(math.dist(end, node) <= JOIN for end in nodes[other])
+                    or _along(line["points"][:2] if place == 0 else line["points"][-2:], there["points"][step:step + 2]))))
+    return found
+
+
+def _groups(count, contacts):
     """(for every line the number of its group, {pairs of groups that touch at the side}).
 
     A group: lines of one style that touch at an end or a corner, one after the other, and lines of two styles where one
     ends at an end or a corner of the other, or runs on along it. Where one of another style ends or turns at the side of
     a line, only the two groups are named: over ticks, match lines and property lines everything on a sheet hangs together.
     """
-    group, nodes, sides = list(range(len(lines))), [_nodes(line) for line in lines], []
+    group, sides = list(range(count)), []
 
     def first(number):
         while group[number] != number:
             group[number] = number = group[group[number]]
         return number
 
-    for number, line in enumerate(lines):
-        for place, node in enumerate(nodes[number]):  # the two ends come first
-            for other, step in index.at(node, JOIN):
-                there = lines[other]
-                if other == number or line is without or there is without:
-                    continue
-                if there["style"] == line["style"] or place < 2 and (
-                        any(math.dist(end, node) <= JOIN for end in nodes[other])
-                        or _along(line["points"][:2] if place == 0 else line["points"][-2:], there["points"][step:step + 2])):
-                    group[first(other)] = first(number)
-                else:
-                    sides.append((number, other))
-    return [first(number) for number in range(len(lines))], {(first(a), first(b)) for a, b in sides if first(a) != first(b)}
+    for number, _, other, goes_on in contacts:
+        if goes_on:
+            group[first(other)] = first(number)
+        else:
+            sides.append((number, other))
+    return [first(number) for number in range(count)], {(first(a), first(b)) for a, b in sides if first(a) != first(b)}
+
+
+class Sheet:
+    """The lines of one page, joined, with what finds them. One is enough for all lines that are asked for on the page.
+
+    On a real sheet it takes ten seconds and more, each line after that about one.
+    """
+
+    def __init__(self, report):
+        self.report = report
+
+    @functools.cached_property
+    def lines(self):
+        return whole_lines(self.report)
+
+    @functools.cached_property
+    def index(self):
+        return Near(self.lines)
+
+    @functools.cached_property
+    def nodes(self):
+        return [_nodes(line) for line in self.lines]
+
+    @functools.cached_property
+    def contacts(self):
+        return _contacts(self.index, self.nodes, [(number, place) for number, nodes in enumerate(self.nodes) for place in range(len(nodes))])
+
+
+class Cut:
+    """A sheet on which some lines are replaced by what is left of them: {number: parts}. The parts are numbered on from the last line."""
+
+    def __init__(self, sheet, left):
+        self.whole, self.first, self.left = sheet.index, len(sheet.lines), left
+        self.came_from = [number for number, parts in left.items() for _ in parts]
+        self.lines = sheet.lines + [part for parts in left.values() for part in parts]
+        self.parts = Near(self.lines[self.first:])
+        self.before = sheet.index.before + self.parts.before
+        self.nodes = sheet.nodes + [_nodes(part) for part in self.lines[self.first:]]
+        here = [contact for contact in sheet.contacts if contact[0] not in left]
+        spots = {contact[:2]: None for contact in here if contact[2] in left}
+        spots.update({(number, place): None for number in range(self.first, len(self.lines)) for place in range(len(self.nodes[number]))})
+        self.contacts = [contact for contact in here if contact[2] not in left] + _contacts(self, self.nodes, spots)
+
+    def at(self, point, within):
+        found = {place: distance for place, distance in self.whole.at(point, within).items() if place[0] not in self.left}
+        found.update({(number + self.first, step): distance for (number, step), distance in self.parts.at(point, within).items()})
+        return found
+
+    def drawn(self, number):
+        """The number of the line on the sheet that this one is or belongs to."""
+        return number if number < self.first else self.came_from[number - self.first]
 
 
 def _along(side, other):
@@ -529,18 +624,18 @@ def _runs_past(index, place, within, belongs):
                for p, q in itertools.combinations(arms, 2))
 
 
-def _in_pieces(line, near, index, tolerance):
+def _in_pieces(chosen, near, sheet, tolerance):
     """The lines at the points if others that touch each other come past all of them, though no single one does."""
-    lines = index.lines
-    at_points = [{number for number, _ in index.at(point, tolerance) if lines[number] is not line} for point in near]
+    index = sheet.index
+    at_points = [{number for number, _ in index.at(point, tolerance) if number != chosen} for point in near]
     if not all(at_points):
         return []
-    group, sides = _groups(lines, index, without=line)
+    group, sides = _groups(len(sheet.lines), [contact for contact in sheet.contacts if chosen not in (contact[0], contact[2])])
     groups = [{group[number] for number in there} for there in at_points]
     past_all = set.intersection(*groups).union(*(
         pair for pair in sides if all(there & set(pair) for there in groups)
         and not any(_runs_past(index, point, tolerance, lambda number: group[number] in pair) for point in (near[0], near[-1]))))
-    return [lines[number] for number in sorted(set.union(*at_points)) if group[number] in past_all]
+    return [sheet.lines[number] for number in sorted(set.union(*at_points)) if group[number] in past_all]
 
 
 def _places(index, point):
@@ -582,7 +677,7 @@ def _hatching(lines, meets, style):
     return set().union(*(numbers for numbers in found.values() if len(numbers) >= 3))
 
 
-def _other_ways(pieces, line, places, near, lines, index, tolerance):
+def _other_ways(pieces, line, places, near, sheet, chosen, tolerance):
     """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
 
     The lines of one way may have several styles, as in a main that changes its width at a lateral, and at one place it
@@ -597,17 +692,16 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     """
     stretch = _line(pieces, line["style"], "line", [])
     on_it, nodes = Near([stretch]), _nodes(stretch)
-    by = {number for x, y in on_it.cells for i in (-1, 0, 1) for j in (-1, 0, 1)
-          for number, _ in index.cells.get((x + i, y + j), ())}
-    rest, small, beyond = [], [], set()  # beyond: the rest of the chosen line itself
-    for number, other in enumerate(lines):
-        parts = _without(other, on_it, nodes) if number in by else [other]
-        rest += parts
-        small += [_symbol(other)] * (len(rest) - len(small))  # as it was drawn: one side of it may lie on the chosen line
-        beyond.update(range(len(rest))[len(rest) - len(parts):] if other is line else ())
-    there = Near(rest)
-    group, sides = _groups(rest, there)
-    meets = [(number, node) for number, other in enumerate(rest) for node in _nodes(other)]
+
+    def around(distance):
+        beside = range(-math.ceil(distance / CELL), math.ceil(distance / CELL) + 1)
+        squares = {(x + i, y + j) for x, y in on_it.cells for i in beside for j in beside}
+        return sorted({number for square in squares for number, _ in sheet.index.cells.get(square, ())})
+    there = Cut(sheet, {number: _without(sheet.lines[number], on_it, nodes) for number in around(JOIN)})
+    rest, parts = there.lines, range(there.first, len(there.lines))
+    beyond = {number for number in parts if there.drawn(number) == chosen}  # the rest of the chosen line itself
+    group, sides = _groups(len(rest), there.contacts)
+    meets = [(number, node) for number in parts for node in there.nodes[number]]  # any other line is not near the stretch
     meets += [(number, node) for node in nodes for number, _ in there.at(node, JOIN)]
     meets = [(number, at) for number, node in meets if (at := _places(on_it, node))]
     given = [place - places[0] for place in places]
@@ -631,7 +725,7 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
         between = [along(stretch["points"], place)[0] for place in (low, high)]
         between += [p for place, p in zip(on_it.before[0], stretch["points"]) if low < place < high]
         return any(all(_in_box(box, p, JOIN) for p in between) for box in boxes)
-    boxes = [box for number in by if (box := _symbol(lines[number]))]
+    boxes = [box for number in around(SYMBOL) if (box := _symbol(sheet.lines[number]))]
     beside = [{group[number] for number, _ in there.at(point, tolerance)} for point in near[1:-1]]
     hatch = _hatching(rest, meets, line["style"])
     firm, _ = contacts(without=hatch)
@@ -639,12 +733,15 @@ def _other_ways(pieces, line, places, near, lines, index, tolerance):
     alone = {key for key, at in touched.items() if max(at) - min(at) > 2 * JOIN}
     pairs = {tuple(sorted(pair)) for pair in sides if set(pair) <= set(others)
              and (alone.isdisjoint(pair) or not in_style.isdisjoint(pair))}
+    members = defaultdict(list)
+    for number, key in enumerate(group):
+        members[key].append(number)
     ways = [(sorted(set().union(*((others if len(keys) > 1 else touched)[key] for key in keys))),
              [at_point for at_point, passed in zip(given[1:-1], beside) if passed.isdisjoint(keys)],
-             [other for number, other in enumerate(rest) if group[number] in keys],
+             [rest[number] for number in sorted((number for key in keys for number in members[key]), key=there.drawn)],
              not (in_style if len(keys) > 1 else alike).isdisjoint(keys), keys)
-            for keys in [*((key,) for key in touched), *sorted(pairs)]
-            if not all(symbol for number, symbol in enumerate(small) if group[number] in keys)]
+            for keys in [*((key,) for key in touched), *sorted(pairs)]  # a symbol as it was drawn: one side of it may lie on the chosen line
+            if not all(_symbol(sheet.lines[there.drawn(number)]) for key in keys for number in members[key])]
     ways += [(sorted(at), given[1:-1], [stretch], True, ()) for node in nodes if len(at := _places(on_it, node)) > 1]  # meets itself
     found = []
 
@@ -674,26 +771,29 @@ def _refusal(what, found):
     return error
 
 
-def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
+def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=None):
     """The one line that starts at the first point, passes those between in order and ends at the last one.
 
     With part=True the first and the last point only have to lie on the line, and the stretch between them is
     taken. A second line that fits as well, of whatever style, ends in a refusal; so does a line that does not
-    show in full. Everything in the result is in PDF user space.
+    show in full. Everything in the result is in PDF user space. sheet: Sheet(report), if several lines are asked for.
     """
     asked, near = near, _check_request(report, near, tolerance_pt, frame)
     if len(near) < 2:
         raise TargetRefusal("give at least the start and the end of the line")
     if tolerance_pt > min(math.dist(p, q) for p, q in zip(near, near[1:])) / 10:
         raise TargetRefusal("tolerance exceeds a tenth of the distance between two of the points; use a smaller one")
-    lines = whole_lines(report)
-    index = Near(lines)
+    sheet = sheet or Sheet(report)
+    if sheet.report is not report:
+        raise TargetRefusal("the sheet belongs to another report")
+    lines, index = sheet.lines, sheet.index
     close = {number for point in near for number, _ in index.at(point, 2 * tolerance_pt)}
     fits, rivals, others = [], [], []
     for number in sorted(close):
         places, reason, reaches = _why_not(lines[number], near, tolerance_pt, part)
         if places:
             fits.append((lines[number], places))
+            chosen = number
         elif reaches:
             rivals.append((lines[number], reason))
         else:
@@ -713,7 +813,7 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
                        + ". It may be the wanted one, drawn in pieces. Give the points more exactly.",
                        [_describe(report, line, near, "fits all points")]
                        + [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer])
-    pieces = _in_pieces(line, near, index, tolerance_pt)
+    pieces = _in_pieces(chosen, near, sheet, tolerance_pt)
     if pieces:
         raise _refusal("a line fits, but others that meet end to end come past all points as well. They may be the wanted one, "
                        "drawn in pieces. Give a point between that only the wanted one passes.",
@@ -723,7 +823,6 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
     if turned:
         whole, line = path_length(line["points"]), _turned(line)
         places = [whole - place for place in places]
-        lines[lines.index(fits[0][0])] = line
     pieces = _cut(line, places[0], places[-1])
     points = _points([{"points": [[round(c, 5) for c in p] for p in piece["points"]]} for piece in pieces])
     if not all(_in_box(report["visible_rect"], p) for p in points):
@@ -741,7 +840,7 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
     saved = to_user_space(report, points)
     if any(math.dist(place["taken"], end) > 2 * JOIN for place, end in zip((at_points[0], at_points[-1]), (saved[0], saved[-1]))):
         raise TargetRefusal("the stretch that was cut out does not end at the points; this is an error of the tool")
-    ways = _other_ways(pieces, line, places, near, lines, index, tolerance_pt)
+    ways = _other_ways(pieces, line, places, near, sheet, chosen, tolerance_pt)
     on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]
     for (_, _, undecided, way), (leaves, back) in zip(ways, on_sheet):
         if undecided:
@@ -749,7 +848,7 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf"):
                            f"and at {back[0]:.2f},{back[1]:.2f} they come back to it, some in its style. Give a point between these two "
                            "places that only the wanted way passes.", [_describe(report, line, near, "fits all points")]
                            + [_describe(report, other, near, "is a part of the other way") for other in way[:20]])
-    alongside = _alongside(line, points, lines, index, tolerance_pt,
+    alongside = _alongside(chosen, points, lines, index, tolerance_pt,
                            tolerance_pt + max(place["distance_pt"] for place in at_points))
     return {"source_sha256": report["source_sha256"], "page_index": report["page_index"],
             "page_label": report["page_label"], "coordinate_system": report["page_box_coordinate_system"],
