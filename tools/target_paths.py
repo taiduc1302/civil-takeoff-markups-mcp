@@ -24,7 +24,7 @@ import itertools
 import json
 import math
 import re
-from collections import defaultdict
+from collections import defaultdict, namedtuple
 from pathlib import Path
 
 from markup_register import (SAME_POINT, TOLERANCE, drawn_quantity, drawn_twice, inside_errors, metres_per_point,
@@ -48,6 +48,13 @@ VIEW_KEYS = NEEDED_KEYS | {"resolved", "verified"}
 SYMBOL = 20  # points, 7 mm on paper; a closed outline up to that size that hangs on nothing else is a symbol, not a way
 STRIP = 10  # points; a filled strip up to that width is a line that was drawn with a width of its own
 SAME_WAY = 0.1  # points; two lines that nowhere lie farther apart have one course
+SNAP = 0.2  # points; a point this near was taken from the drawing, by a PDF tool that snaps to its lines
+SAME_LENGTH = 0.005  # part of the length; lines past the same points whose lengths differ by less leave the number as it is
+GAP = 25  # points; letters and symbols in a line, and the gaps between dashes, take less
+TOUCH = 0.3  # points, a tenth of a millimetre on paper; where a line ends this near to another one, a person sees them touch
+STRAIGHT = 5  # degrees; a line goes straight on if it turns by less
+TURN = 50  # degrees; the chords of a curve and the bends of a pipe turn by less
+MOST_WAYS = 8  # from one point to the next; where so many lead there, a point more says it better
 RIVAL = 0.5  # part of the way; what runs beside the chosen line for longer, in pieces, may be the wanted one
 
 
@@ -399,7 +406,8 @@ def _why_not(line, near, tolerance, part):
     if missed:
         return None, f"does not come within {tolerance:g} pt of point {', '.join(map(str, missed))}", False
     if line["closed"]:
-        return None, "is a closed outline, so there are two ways between two points of it", True
+        return None, "is a closed outline, so there are two ways between two points of it; " + (
+            "" if part else "ask for a part of it, and ") + "give a point between", True
     if any(len(found) > 1 for found in passes):
         number = next(n for n, found in enumerate(passes, 1) if len(found) > 1)
         return None, f"comes past point {number} more than once", True
@@ -527,9 +535,9 @@ def _covered(pieces, style):
 
 
 def _alongside(same, chosen, lines, near, tolerance, reach):
-    """Other lines that lie within the tolerance of the chosen one for more than a crossing. same: those on its course, with itself.
+    """(other lines that lie within the tolerance of the chosen one for more than a crossing, a doubt). same: those on its course, with itself.
 
-    Refuses if lines go the same way within the reach, for a good part of it: the wanted line may be drawn in pieces,
+    There is a doubt if lines go the same way within the reach, for a good part of it: the wanted line may be drawn in pieces,
     also of several styles, and then no single one of them comes past all points. One that runs along all the way in one
     piece was looked at before: it does not come within the tolerance of the points.
     """
@@ -550,23 +558,25 @@ def _alongside(same, chosen, lines, near, tolerance, reach):
             together[number] += length / steps
     pieces = {number: at for number, at in beside.items() if len(at) < 0.98 * steps}
     styles = {json.dumps(lines[number]["style"]): lines[number]["style"] for number in pieces}
-    shared = len(set().union(*pieces.values())) * length / steps
+    shared, rival = len(set().union(*pieces.values())) * length / steps, None
     if shared >= RIVAL * length:
-        raise TargetRefusal(
-            f"a line fits, but others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
-            + "; ".join(f"{style['color']} {style['width']} pt {style['dashes']}" for style in styles.values())
-            + ". They may be the wanted line, drawn in pieces. Give the points more exactly, or a smaller tolerance")
+        rival = (f"others run along it, {reach:.2f} pt away or less, for {shared / length:.0%} of the way: "
+                 + "; ".join(f"{style['color']} {style['width']} pt {style['dashes']}" for style in styles.values())
+                 + ". They may be the wanted line, drawn in pieces")
     return [{"style": lines[number]["style"], "kind": lines[number]["kind"], "length_pt": round(shared, 1)}
-            for number, shared in sorted(together.items()) if shared > max(BESIDE, 5 * tolerance)]
+            for number, shared in sorted(together.items()) if shared > max(BESIDE, 5 * tolerance)], rival
 
 
-def _nearer(line, near, index, lines, tolerance):
-    """[(number of the point, the line that lies nearer to it than the chosen one)]."""
+def _nearer(same, near, index, lines, tolerance):
+    """[(number of the point, the line that lies nearer to it than the chosen one)]. same: see _alongside.
+
+    A point in a gap of the chosen line has none of its lines by it; there no other one counts as nearer.
+    """
     found = []
     for number, point in enumerate(near, 1):
         there = [(distance, other) for (other, _), distance in index.at(point, 2 * tolerance).items()]
-        own = min(distance for distance, other in there if lines[other] is line)
-        distance, other = min(there)
+        own = min((distance for distance, other in there if other in same), default=0)
+        distance, other = min(there, default=(0, None))
         if distance < own - JOIN:
             found.append((number, lines[other]))
     return found
@@ -755,7 +765,7 @@ def _hatching(lines, meets, style):
     return set().union(*(numbers for numbers in found.values() if len(numbers) >= 3))
 
 
-def _other_ways(pieces, line, places, near, sheet, chosen, tolerance):
+def _other_ways(pieces, line, places, near, sheet, same, tolerance):
     """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
 
     The lines of one way may have several styles, as in a main that changes its width at a lateral, and at one place it
@@ -777,7 +787,7 @@ def _other_ways(pieces, line, places, near, sheet, chosen, tolerance):
         return sorted({number for square in squares for number, _ in sheet.index.cells.get(square, ())})
     there = Cut(sheet, {number: _without(sheet.lines[number], on_it, nodes) for number in around(JOIN)})
     rest, parts = there.lines, range(there.first, len(there.lines))
-    beyond = {number for number in parts if there.drawn(number) == chosen}  # the rest of the chosen line itself
+    beyond = {number for number in parts if there.drawn(number) in same}  # the rest of the chosen line itself
     group, sides = _groups(len(rest), there.contacts)
     meets = [(number, node) for number in parts for node in there.nodes[number]]  # any other line is not near the stretch
     meets += [(number, node) for node in nodes for number, _ in there.at(node, JOIN)]
@@ -849,13 +859,176 @@ def _refusal(what, found):
     return error
 
 
+def _cut_open(line, near, tolerance):
+    """(a closed outline cut open at the first point, the places of the points on it), or (the outline, None).
+
+    With a point between the first and the last one there is only one way round. Where the outline begins in the file is no matter.
+    """
+    length = path_length(line["points"])
+    start = min(_passes(line, near[0], tolerance))[1] % length
+    opened = _line(_cut(line, start, length) + _cut(line, 0, start), line["style"], "line", line["drawings"], line["filled"], line["again"])
+    passes = [_passes(opened, point, tolerance) for point in near]
+    if any(JOIN < at < length - JOIN for _, at in passes[0]) or any(len(found) != 1 for found in passes[1:]):
+        return line, None
+    places = [found[0][1] for found in passes[1:]]
+    back = places[0] > places[-1]
+    if any(p >= q for p, q in zip(places, places[1:])) and any(p <= q for p, q in zip(places, places[1:])):
+        return line, None
+    return dict(opened, closed=False, runs_on=(True, True)), [length if back else 0, *places]
+
+
+Leg = namedtuple("Leg", "number line low high gap turn")  # one line of a way, see _put_together: its number, itself as the way runs, from where to where, the gap and the turn before it
+
+
+def _go_on(sheet, line, used, most):
+    """([a Leg for every line that goes on behind the end of this one, in its style], why there is none).
+
+    At the end itself with a turn of so many degrees at most. If nothing of its style touches the end, then over a gap and
+    always straight on: a letter, a symbol, the space between two dashes.
+    """
+    before, (tip, way) = sheet.index.before, (line["points"][-1], along(line["points"], max(0, path_length(line["points"]) - 1))[1])
+
+    def turn(other):
+        return math.degrees(abs(math.atan2(way[0] * other[1] - way[1] * other[0], way[0] * other[0] + way[1] * other[1])))
+    arms = []
+    for number, at in sorted({(number, round(before[number][step] + _nearest(tip, *sheet.lines[number]["points"][step:step + 2])[1], 3))
+                              for number, step in sheet.index.at(tip, TOUCH) if number not in used and _alike(sheet.lines[number], line)}):
+        whole = before[number][-1]
+        for there, low in ((sheet.lines[number], at), (_turned(sheet.lines[number]), whole - at)):
+            if whole - low > JOIN:
+                arms.append(Leg(number, there, low, None, 0, turn(along(there["points"], min(whole, low + 1))[1])))
+    if arms:
+        return [arm for arm in arms if arm.turn <= most], f"{len(arms)} other ways in its style leave that place, none of them straight on"
+    found, seen = [], set(used)
+    for ahead in range(1, GAP + 1, 2):
+        for number, _ in sheet.index.at((tip[0] + ahead * way[0], tip[1] + ahead * way[1]), 1.2 + 0.1 * ahead):
+            if number in seen or not _alike(sheet.lines[number], line) or sheet.lines[number]["closed"]:
+                continue
+            seen.add(number)
+            for there in (sheet.lines[number], _turned(sheet.lines[number])):
+                (x, y), direction = there["points"][0], along(there["points"], min(1, before[number][-1]))[1]
+                gap = math.dist(tip, (x, y))
+                aside = max(abs((x - tip[0]) * v - (y - tip[1]) * u) for u, v in (way, direction))  # each end off the line of the other
+                if ((x - tip[0]) * way[0] + (y - tip[1]) * way[1] > 0 and gap <= GAP and aside <= 0.15 + gap * math.tan(math.radians(STRAIGHT))
+                        and turn(direction) <= 2 * STRAIGHT):
+                    found.append(Leg(number, there, 0, None, gap, turn(direction)))
+        nearest = min((leg.gap for leg in found), default=GAP)
+        if nearest <= ahead + 1:
+            break
+    return [leg for leg in found if leg.gap <= nearest + 1], f"nothing in its style goes straight on within {GAP} pt"
+
+
+def _follow(sheet, leg, goal, tolerance, reach, last, most):
+    """(the ways from a leg to a point, where the others ended: [(how far from the point, place, why)]). most: see _go_on.
+
+    A point between may lie in a gap; the way comes to it where the next line begins. The last point has to lie on a line.
+    """
+    ways, ended, unfinished = [], [], [([leg], 0)]
+    while unfinished and len(ways) <= MOST_WAYS and len(ended) < 200:
+        way, gone = unfinished.pop()
+        leg = way[-1]
+        length, tip = path_length(leg.line["points"]), leg.line["points"][-1]
+        there = [at for _, at in _passes(leg.line, goal, tolerance) if at > leg.low + JOIN or len(way) > 1 and at > leg.low - 1e-6]
+        if there and gone + leg.gap + min(there) - leg.low > reach:
+            ended.append((0, goal, "a way leads there, but a long way around; if it is the wanted one, give a point on it"))
+            continue
+        if there:
+            ways.append(way[:-1] + [leg._replace(high=length if math.dist(tip, goal) <= tolerance else min(there))])
+            continue
+        gone += leg.gap + length - leg.low
+        onward, why = _go_on(sheet, leg.line, {used.number for used in way}, most) if gone < reach else ([], "to go on from there is a long way around; if that is the wanted one, give a point on it")
+        if not onward:
+            ended.append((math.dist(tip, goal), tip, why))
+        for after in onward:
+            done = way[:-1] + [leg._replace(high=length)]
+            if after.gap and not last and _nearest(goal, tip, after.line["points"][0])[0] <= tolerance:
+                ways.append(done + [after._replace(high=after.low)])
+            else:
+                unfinished.append((done + [after], gone))
+    return ways, ended
+
+
+def _put_together(sheet, near, tolerance, part):
+    """([(a line, the numbers of the lines it is made of)], why there is none): the ways from point to point over nodes and gaps.
+
+    Where more lines of its style meet, or where a gap breaks it, a line ends for whole_lines. Here it goes on if something of the
+    same style goes straight on. Only if that does not lead to the next point, it may turn by up to TURN degrees at a node.
+    At a given point it may turn into any line of its style that begins there.
+    """
+    ways, why = [], ""
+    for number in sorted({number for number, _ in sheet.index.at(near[0], tolerance)}):
+        line, whole = sheet.lines[number], sheet.index.before[number][-1]
+        for _, at in _passes(line, near[0], tolerance) if not line["closed"] else ():
+            for there, low in ((line, at), (_turned(line), whole - at)):
+                start, end = (math.dist(there["points"][i], near[0]) for i in (0, -1))
+                if start <= min(tolerance, end) or part and min(start, end) > tolerance:
+                    ways.append([Leg(number, there, 0 if start <= tolerance else low, None, 0, 0)])
+    for goal, (point, following) in enumerate(zip(near, near[1:]), 2):
+        begun = list(ways)
+        for way in ways:
+            last = way[-1]
+            tip = last.line["points"][-1]
+            if last.high is not None and math.dist(tip, point) <= tolerance:  # the point is on a node
+                for number, step in sorted(sheet.index.at(tip, TOUCH)):
+                    other, whole = sheet.lines[number], sheet.index.before[number][-1]
+                    if number not in {used.number for used in way} and _alike(other, last.line):
+                        at = sheet.index.before[number][step] + _nearest(tip, *other["points"][step:step + 2])[1]
+                        begun += [way + [Leg(number, there, low, None, 0, 0)] for there, low in ((other, at), (_turned(other), whole - at)) if whole - low > JOIN]
+        for most in (STRAIGHT, TURN):
+            reached, ended = {}, []
+            for way in begun:
+                leg = way[-1]
+                on, off = _follow(sheet, leg if leg.high is None else leg._replace(low=leg.high, high=None), following, tolerance,
+                                  1.6 * math.dist(point, following) + 20, goal == len(near), most)  # half a circle is 1.57 times as long
+                ended += off
+                for found in on:
+                    whole_way = way[:-1] + [found[0]._replace(low=leg.low)] + found[1:]
+                    reached.setdefault((*((each.number, each.low, *each.line["points"][0]) for each in whole_way), round(whole_way[-1].high, 1)), whole_way)
+            if reached:
+                break
+        ways = list(reached.values())
+        if len(ways) > MOST_WAYS:
+            return [], f" More than {MOST_WAYS} ways lead over nodes and gaps to point {goal}. Give a point between, before it."
+        if not ways:
+            places = {}
+            for left, place, reason in sorted(ended, key=lambda end: end[0]):
+                (x, y), = to_user_space(sheet.report, [place])
+                places.setdefault(f"{x:.2f},{y:.2f}", f"{left:.1f} pt before it: {reason}")
+            if places:
+                why = f" On the way to point {goal} a line ends at " + "; or at ".join(f"{place}, {said}" for place, said in list(places.items())[:3])
+                why += ". If the wanted one turns there, give that place as a point." if "leave that place" in why else "."
+            return [], why
+    if not part and ways:
+        ways = [way for way in ways if way[-1].high > path_length(way[-1].line["points"]) - JOIN]
+    found = []
+    for way in ways:
+        pieces = []
+        for leg in way:
+            if leg.gap:
+                pieces.append({"points": [pieces[-1]["points"][-1], leg.line["points"][0]], "lost": 0, "hidden": None, "bare": [], "never": None,
+                               "shown_in": None, "pen_lifted": False, "gap": True})
+            pieces += _cut(leg.line, leg.low, leg.high)
+        line = _line(pieces, way[0].line["style"], "line", [number for leg in way for number in leg.line["drawings"]], way[0].line["filled"])
+        found.append((dict(line, closed=False, runs_on=(way[0].low > 0, way[-1].high < path_length(way[-1].line["points"]) - JOIN),
+                           nodes=sum(not leg.gap for leg in way[1:]), gaps=[leg.gap for leg in way if leg.gap], turn=max(leg.turn for leg in way)),
+                      [leg.number for leg in way]))
+    return found, why
+
+
 def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=None):
     """The one line that starts at the first point, passes those between in order and ends at the last one.
 
-    With part=True the first and the last point only have to lie on the line, and the stretch between them is
-    taken. A second line that fits as well, of whatever style, ends in a refusal, unless it runs on the same course
-    between the points: then both have one length, and it is named under runs_along. So does a line that does not
-    show in full. Everything in the result is in PDF user space. sheet: Sheet(report), if several lines are asked for.
+    With part=True the first and the last point only have to lie on the line, and the stretch between them is taken.
+    A line that does not show in full is refused, and so are two lines that fit, unless they run on one course.
+
+    Sometimes a line fits, but something speaks for another one: a line that lies nearer to a point, others that run along it
+    or lead another way. If only the start and the end are given, this is a refusal. With a point between, the line is given
+    and what speaks against it stands under doubts, for the person who looks. If no line fits in one piece, it is put
+    together where it goes straight on over a node or a gap; that is a doubt, too.
+
+    If more than two points are given and all lie within SNAP of one line, that one is taken, and what else fits is a doubt.
+
+    Everything in the result is in PDF user space. sheet: Sheet(report), if several lines are asked for.
     """
     asked, near = near, _check_request(report, near, tolerance_pt, frame)
     if len(near) < 2:
@@ -865,49 +1038,110 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
     sheet = sheet or Sheet(report)
     if sheet.report is not report:
         raise TargetRefusal("the sheet belongs to another report")
-    lines, index = sheet.lines, sheet.index
+    found = error = None
+    try:
+        found = _choose(sheet, asked, near, tolerance_pt, part, frame)
+    except TargetRefusal as refusal:
+        error = refusal
+    if len(near) > 2 and tolerance_pt > SNAP and (error or found["doubts"]):
+        try:
+            exact = _choose(sheet, asked, near, SNAP, part, frame)
+        except TargetRefusal:
+            exact = None
+        if exact and (error or exact["drawing_objects"] != found["drawing_objects"] or abs(exact["length_pt"] - found["length_pt"]) > JOIN):
+            other = str(error).split(". ")[0] if error else f"{found['length_pt']:.1f} pt fit as well"
+            exact["doubts"].append(f"it lies within {SNAP} pt of every point, so it was taken; within {tolerance_pt:g} pt: {other}")
+            return dict(exact, request=_request(asked, tolerance_pt, part, frame))
+    if error:
+        raise error
+    return found
+
+
+def _request(asked, tolerance, part, frame):
+    return {"near": [list(p) for p in asked], "tolerance_pt": tolerance, "part": part, "frame": frame}
+
+
+def _choose(sheet, asked, near, tolerance_pt, part, frame):
+    """choose_path with one tolerance. asked: the points as they were given; near: the same in the coordinates of the report."""
+    report, lines, index, doubts = sheet.report, sheet.lines, sheet.index, []
+
+    def doubt(text, advice, found=()):
+        if len(near) < 3:
+            raise _refusal(f"a line fits, but {text}. {advice}, or a point between: then the line is given, and this is told as a doubt.",
+                           [_describe(report, line, near, "fits all points"), *found])
+        doubts.append(text)
     close = {number for point in near for number, _ in index.at(point, 2 * tolerance_pt)}
-    fits, rivals, others, same = [], [], [], []  # same: the numbers of those that fit or are rivals
+    fits, rivals, others, same = [], [], [], []  # same: the numbers of the lines that are one course for the answer
     for number in sorted(close):
-        places, reason, reaches = _why_not(lines[number], near, tolerance_pt, part)
+        line = lines[number]
+        places, reason, reaches = _why_not(line, near, tolerance_pt, part)
+        if line["closed"] and reaches and part and len(near) > 2:
+            line, places = _cut_open(line, near, tolerance_pt)
         if places:
-            fits.append((lines[number], places))
-            same.append(number)
+            fits.append((line, places, number))
         elif reaches:
-            rivals.append((lines[number], reason))
-            same.append(number)
+            rivals.append((line, reason, number))
         else:
-            others.append((lines[number], reason))
-    if fits and len(same) > 1:
-        parts = [(number, _why_not(lines[number], near, tolerance_pt, True)[0]) for number in same]
-        ways = [_points(_cut(lines[number], *sorted((places[0], places[-1])))) if places else None for number, places in parts]
+            others.append((line, reason, number))
+    if fits and len(fits) + len(rivals) > 1:
+        parts = [(line, places) for line, places, _ in fits] + [(line, _why_not(line, near, tolerance_pt, True)[0]) for line, _, _ in rivals]
+        ways = [_points(_cut(line, *sorted((places[0], places[-1])))) if places else None for line, places in parts]
+        lengths = [path_length(way) for way in ways if way]
         if all(ways) and all(_one_way(ways[0], way) for way in ways[1:]):  # the one on top, if nothing hides it
+            same = [number for *_, number in fits + rivals]
             fits, rivals = [max(fits, key=lambda fit: (not any(piece["never"] for piece in fit[0]["pieces"]), fit[0]["drawings"]))], []
+        elif all(ways) and len(near) > 2 and max(lengths) - min(lengths) <= SAME_LENGTH * min(lengths) + 2 * SAME_WAY:
+            same = [number for *_, number in fits + rivals]
+            doubts.append(f"{len(ways) - 1} more come past all points; their lengths differ by {max(lengths) - min(lengths):.2f} pt at most")
+            fits, rivals = [min(fits, key=lambda fit: sum(math.dist(point, along(fit[0]["points"], at)[0]) for point, at in zip(near, fit[1])))], []
+    why = ""
+    if not fits and not rivals:
+        whole, why = _put_together(sheet, near, tolerance_pt, part)
+        if not whole and not part:
+            longer, why = _put_together(sheet, near, tolerance_pt, True)
+            if longer:
+                why = " A line over nodes and gaps fits, but it goes on beyond the points; ask for a part of it if that is what you mean."
+        lengths = [path_length(way["points"]) for way, _ in whole]
+        if len(whole) > 1 and len(near) > 2 and max(lengths) - min(lengths) <= SAME_LENGTH * min(lengths) + 2 * SAME_WAY and not all(
+                _one_way(whole[0][0]["points"], way["points"]) for way, _ in whole[1:]):
+            doubts.append(f"{len(whole)} ways lead past all points; their lengths differ by {max(lengths) - min(lengths):.2f} pt at most")
+            whole = [min(whole, key=lambda way: sum(min(_passes(way[0], point, tolerance_pt + JOIN))[0] for point in near))]
+        if whole and all(_one_way(whole[0][0]["points"], way["points"]) for way, _ in whole[1:]):
+            line, same = whole[0]
+            fits = [(line, [min((distance, at) for distance, at in _passes(line, point, tolerance_pt + JOIN))[1] for point in near[1:-1]], None)]
+            fits[0][1][:] = [0, *fits[0][1], path_length(line["points"])]
+        elif whole:
+            why = (f" {len(whole)} ways lead from point to point over nodes and gaps, " + ", ".join(
+                sorted({f"{path_length(way['points']):.1f}" for way, _ in whole}, key=float)) + " pt long. Give a point between that only the wanted one passes.")
     if len(fits) != 1 or rivals:
-        found = [_describe(report, line, near, "fits all points") for line, _ in fits]
-        found += [_describe(report, line, near, reason) for line, reason in rivals + others]
+        found = [_describe(report, line, near, "fits all points") for line, *_ in fits]
+        others.sort(key=lambda other: other[1].count(","))  # those that miss the fewest points first
+        found += [_describe(report, line, near, reason) for line, reason, _ in rivals + others]
         what = f"expected one line through these points; {len(fits)} fit"
-        if fits and rivals:
-            what += f" and {len(rivals)} more come past all of them. Give a point between that only the wanted one passes"
+        if fits:
+            what += (f" and {len(rivals)} more come past all of them" if rivals else "") + ". Give a point between that only the wanted one passes"
         hint = "" if fits or rivals else _nothing_found(report) or _hint(report, asked, tolerance_pt, part, frame, lines)
-        raise _refusal(what + "." + hint, found)
-    line, places = fits[0]
-    chosen = next(number for number in same if lines[number] is line)
-    nearer = _nearer(line, near, index, lines, tolerance_pt)
+        raise _refusal(what + "." + hint + why, found)
+    line, places, chosen = fits[0]
+    same = same or [chosen]
+    if chosen is None:
+        doubt(f"it is put together from {len(same)} lines of its style"
+              + (f", places where more of them meet: {line['nodes']}" if line["nodes"] else "")
+              + (f", the sharpest turn there {line['turn']:.0f} degrees" if line["turn"] > 2 * STRAIGHT else "")
+              + (f", gaps: {len(line['gaps'])}, {sum(line['gaps']):.1f} pt in all, the longest {max(line['gaps']):.1f} pt, which are counted"
+                 if line["gaps"] else ""), "Give the ends of one of them")
+    nearer = _nearer(same, near, index, lines, tolerance_pt)
     if nearer:
-        raise _refusal("a line fits, but another one lies nearer to point " + ", ".join(str(number) for number, _ in nearer)
-                       + ". It may be the wanted one, drawn in pieces. Give the points more exactly.",
-                       [_describe(report, line, near, "fits all points")]
-                       + [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer])
+        doubt("another one lies nearer to point " + ", ".join(str(number) for number, _ in nearer) + ". It may be the wanted one, drawn in pieces",
+              "Give the points more exactly", [_describe(report, other, near, f"lies nearer to point {number}") for number, other in nearer])
     pieces = _in_pieces(same, near, sheet, tolerance_pt)
     if pieces:
-        raise _refusal("a line fits, but others that meet end to end come past all points as well. They may be the wanted one, "
-                       "drawn in pieces. Give a point between that only the wanted one passes.",
-                       [_describe(report, line, near, "fits all points")]
-                       + [_describe(report, other, near, "is a part of another way past all points") for other in pieces])
+        doubt("others that meet end to end come past all points as well. They may be the wanted one, drawn in pieces",
+              "Give points that only the wanted one passes",
+              [_describe(report, other, near, "is a part of another way past all points") for other in pieces])
     turned = places[0] > places[-1]
     if turned:
-        whole, line = path_length(line["points"]), _turned(line)
+        whole, line = path_length(line["points"]), dict(_turned(line), runs_on=line.get("runs_on", (False, False)))
         places = [whole - place for place in places]
     pieces = _cut(line, places[0], places[-1])
     points = _points([{"points": [[round(c, 5) for c in p] for p in piece["points"]]} for piece in pieces])
@@ -919,39 +1153,42 @@ def choose_path(report, near, tolerance_pt=1.0, part=False, frame="pdf", sheet=N
     twice = drawn_twice("Length", points) and "runs twice over the same stretch, which would count twice"
     if never or blank or twice:
         raise TargetRefusal(f"the line {never or blank or twice}")
+    whole, runs_on = path_length(line["points"]), line.get("runs_on", (False, False))
     at_points = [{"asked": list(given), "taken": to_user_space(report, [along(line["points"], place)[0]])[0],
                   "distance_pt": round(math.dist(point, along(line["points"], place)[0]), 3),
-                  "is": "end of the line" if place in (0, path_length(line["points"])) else "on the line"}
+                  "is": "end of the line" if place == 0 and not runs_on[0] or place == whole and not runs_on[1] else "on the line"}
                  for given, point, place in zip(asked, near, places)]
     saved = to_user_space(report, points)
     if any(math.dist(place["taken"], end) > 2 * JOIN for place, end in zip((at_points[0], at_points[-1]), (saved[0], saved[-1]))):
         raise TargetRefusal("the stretch that was cut out does not end at the points; this is an error of the tool")
-    ways = _other_ways(pieces, line, places, near, sheet, chosen, tolerance_pt)
+    ways = _other_ways(pieces, line, places, near, sheet, same, tolerance_pt)
     on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]
     for (_, _, undecided, way), (leaves, back) in zip(ways, on_sheet):
         if undecided:
-            raise _refusal(f"a line fits, but it is not the only way: at {leaves[0]:.2f},{leaves[1]:.2f} other lines leave it, "
-                           f"and at {back[0]:.2f},{back[1]:.2f} they come back to it, some in its style. Give a point between these two "
-                           "places that only the wanted way passes.", [_describe(report, line, near, "fits all points")]
-                           + [_describe(report, other, near, "is a part of the other way") for other in way[:20]])
+            doubt(f"it is not the only way: at {leaves[0]:.2f},{leaves[1]:.2f} other lines leave it, "
+                  f"and at {back[0]:.2f},{back[1]:.2f} they come back to it, some in its style",
+                  "Give a point between these two places that only the wanted way passes",
+                  [_describe(report, other, near, "is a part of the other way") for other in way[:20]])
     alongside = [{"style": lines[number]["style"], "kind": lines[number]["kind"], "length_pt": round(path_length(points), 1)}
-                 for number in same if number != chosen]
-    alongside += _alongside(same, points, lines, index, tolerance_pt, tolerance_pt + max(place["distance_pt"] for place in at_points))
+                 for number in same if number != chosen and chosen is not None]
+    beside, rival = _alongside(same, points, lines, index, tolerance_pt, tolerance_pt + max(place["distance_pt"] for place in at_points))
+    if rival:
+        doubt(rival, "Give the points more exactly, or a smaller tolerance")
     return {"source_sha256": report["source_sha256"], "page_index": report["page_index"],
             "page_label": report["page_label"], "coordinate_system": report["page_box_coordinate_system"],
-            "points": saved, "length_pt": round(path_length(points), 4),
+            "points": saved, "length_pt": round(path_length(points), 4), "doubts": doubts,
             "curves_shorten_by_at_most_pt": round(math.fsum(piece["lost"] for piece in pieces), 4),
-            "part_of_a_longer_line": places[0] > 0 or places[-1] < path_length(line["points"]),
+            "part_of_a_longer_line": places[0] > 0 or places[-1] < whole or any(runs_on),
             "at_the_points": at_points, "style": line["style"], **_drawn_as(line), "drawing_objects": line["drawings"],
             "covered": [[round(end, 1) for end in stretch] for stretch in covered],
-            "runs_along": alongside, "other_ways": [
-                {"style": way[0]["style"], "leaves_at": leaves, "comes_back_at": back, "lines": len(way),
+            "runs_along": alongside + beside, "other_ways": [
+                {"style": way[0]["style"], "leaves_at": leaves, "comes_back_at": back, "undecided": bool(undecided), "lines": len(way),
                  "other_widths": sorted({other["style"]["width"] or 0 for other in way} - {way[0]["style"]["width"] or 0}),
                  "length_pt": round(sum(path_length(other["points"]) for other in way), 1)}
-                for (_, _, _, way), (leaves, back) in zip(ways, on_sheet)],
+                for (_, _, undecided, way), (leaves, back) in zip(ways, on_sheet)],
             "nearby_text": nearby_text(report, points),
-            "not_taken": [_describe(report, other, near, reason, texts=False) for other, reason in others],
-            "request": {"near": [list(p) for p in asked], "tolerance_pt": tolerance_pt, "part": part, "frame": frame},
+            "not_taken": [_describe(report, other, near, reason, texts=False) for other, reason, _ in others],
+            "request": _request(asked, tolerance_pt, part, frame),
             "geometry_hash": _hash(report["source_sha256"], report["page_index"], saved),
             "status": "AI_PROPOSED", "feature_targeting_verified": False, "visual_location_checked": False,
             "scale_verified": False}
@@ -1272,8 +1509,9 @@ def _unchanged(selection, *others):
 def proposed_row(selection, plan_id, subject, source_revision, preview=None, do_not_sum=False, **remarks):
     """A row for the register, version 2, without events and without anything that claims a measurement.
 
-    remarks: bid_item_id, station, note. The scale goes in only if preview_length found nothing against it. The
-    markup id is a placeholder, made from the proposal itself; the PDF tool gives the real one.
+    remarks: bid_item_id, station, note. The scale goes in only if preview_length found nothing against it. What speaks
+    against the line goes into the note, so that whoever approves the row reads it. The markup id is a placeholder, made
+    from the proposal itself; the PDF tool gives the real one.
     """
     if set(remarks) - {"bid_item_id", "station", "note"}:
         raise ValueError(f"unknown field: {', '.join(sorted(set(remarks) - {'bid_item_id', 'station', 'note'}))}")
@@ -1285,8 +1523,10 @@ def proposed_row(selection, plan_id, subject, source_revision, preview=None, do_
            **{key: value for key, value in remarks.items() if value is not None}, "events": []}
     if preview and preview["scale"]:
         row["scale"] = json.loads(json.dumps(preview["scale"]))
-    elif preview:
-        row["note"] = "; ".join([*([row["note"]] if "note" in row else []), "no scale: " + "; ".join(preview["blocked"])])
+    said = [f"to check: {doubt}" for doubt in selection["doubts"]] + (
+        ["no scale: " + "; ".join(preview["blocked"])] if preview and not preview["scale"] else [])
+    if said:
+        row["note"] = "; ".join([*([row["note"]] if "note" in row else []), *said])
     row["markup_id"] = "OP-" + proposal_key(row)[:12].upper()
     problems = row_errors(row)
     if problems:

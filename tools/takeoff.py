@@ -30,6 +30,7 @@ import math
 import os
 import re
 import sys
+from collections import defaultdict
 from pathlib import Path
 
 from markup_register import (WITH_QUANTITY, add_event, check, contradiction, drawn_quantity, fingerprint, not_moved, part, points,
@@ -270,6 +271,22 @@ def given_row(asked, report, revision, spots, scale, created_by, note):
     return {**row, "markup_id": "OP-" + proposal_key(row)[:12].upper()}
 
 
+def drawing_says(choice):
+    """What else the drawing shows about a line, for the person who looks at the picture. See choose_path."""
+    said, together = [], defaultdict(list)
+    if "filled_width_pt" in choice:
+        said.append(f"the drawing has it as a filled strip {choice['filled_width_pt']} pt wide; its middle line is measured")
+    if "drawn_again" in choice:
+        said.append(f"the drawing has it in the file more than once ({choice['drawn_again']} more); it counts once")
+    for line in choice["runs_along"]:
+        together[json.dumps(line["style"])].append(line["length_pt"])
+    said += [f"{'another line runs' if len(lengths) == 1 else f'{len(lengths)} other lines run'} along it, {sum(lengths):.1f} pt in all: {style}"
+             for style, lengths in together.items()]
+    return said + [f"other lines leave it at {way['leaves_at'][0]:.2f},{way['leaves_at'][1]:.2f} and come back at "
+                   f"{way['comes_back_at'][0]:.2f},{way['comes_back_at'][1]:.2f}: {way['style']}. One of them may be the way that is meant"
+                   for way in choice["other_ways"] if not way["undecided"]]
+
+
 def candidate(asked, report, revision, views, sheet=None):
     """One row of the plan against the drawing: {plan_id, state, reasons, proposal, quantity, ...}. sheet: see choose_path."""
     found = {"plan_id": asked["plan_id"], "state": "REFUSED", "reasons": [], "proposal": None, "quantity": None,
@@ -291,10 +308,7 @@ def candidate(asked, report, revision, views, sheet=None):
         preview = preview_length(report, choice, views) if views else {"scale": None, "blocked": ["the plan has no views, "
                                                                        "so no scale belongs to this line"]}
         reasons = preview["blocked"]
-        found["beside"] = [f"another line runs along it: {line}" for line in map(str, choice["runs_along"])]
-        found["beside"] += [f"other lines leave it at {way['leaves_at'][0]:.2f},{way['leaves_at'][1]:.2f} and come back at "
-                            f"{way['comes_back_at'][0]:.2f},{way['comes_back_at'][1]:.2f}: {way['style']}. One of them may be the way "
-                            "that is meant" for way in choice["other_ways"]]
+        found["beside"] = [f"to check: {doubt}" for doubt in choice["doubts"]] + drawing_says(choice)
         found["beside"] += [f"it does not show on the sheet from {low} pt to {high} pt behind its first point; look what is there"
                             for low, high in choice["covered"]]
         remarks = {key: asked.get(key) for key in ("bid_item_id", "station", "note")}
@@ -764,7 +778,7 @@ def look(args):
     if errors:
         raise ValueError("; ".join(errors))
     job.keep(register)
-    return lines + [f"looked at: {file.name}"], unmoved
+    return lines + ([f"          note: {row['note']}"] if "note" in row else []) + [f"looked at: {file.name}"], unmoved
 
 
 def send_back(args):

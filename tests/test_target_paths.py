@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import target_paths  # noqa: E402
 from markup_register import add_event, check, proposal_key, row_errors  # noqa: E402
-from target_paths import (JOIN, Near, Sheet, TargetRefusal, _nearest, choose_path, list_lines, main, nearby_text, preview_length, preview_path,  # noqa: E402
+from target_paths import (GAP, JOIN, Near, Sheet, TargetRefusal, _nearest, choose_path, list_lines, main, nearby_text, preview_length, preview_path,  # noqa: E402
                           printed_ratios, proposed_row, scale_notes, to_reader, to_user_space, whole_lines)
 from vector_readback import flat_curve, inspect_pdf  # noqa: E402
 
@@ -135,16 +135,17 @@ class JoinTests(PathCase):
         """Three lines of one style meet. No way over the branch is offered, whichever two ends are asked for."""
         ends = [(50, 200), (400, 200), (225, 350)]
         report = self.report("".join(way(end, (225, 200)) for end in ends))
-        for pair in itertools.combinations(ends, 2):
+        for pair, words in zip(itertools.combinations(ends, 2), ("places where more of them meet: 1", "0 fit", "0 fit")):
             with self.subTest(pair=pair):
-                error = self.refused("0 fit", report, pair)
-                self.assertEqual(len(error.nearby), 2)
+                self.refused(words, report, pair)
         self.assertAlmostEqual(choose_path(report, [ends[0], (225, 200)])["length_pt"], 175, places=3)
 
     def test_two_lines_that_meet_on_a_third_one_are_not_joined(self):
         """A third line of the same style runs through the joint, so there are three ways on."""
         two = way((50, 200), (225, 200)) + way((225, 200), (400, 260))
-        self.refused("0 fit", self.report(two + way((225, 100), (225, 300))), [(50, 200), (400, 260)])
+        third = self.report(two + way((225, 100), (225, 300)))
+        self.refused("places where more of them meet: 1, the sharpest turn there 19 degrees", third, [(50, 200), (400, 260)])
+        self.refused("0 fit. On the way to point 2 a line ends at 400.00,260.00", third, [(50, 200), (225, 300)])  # a turn of 90 degrees
         other_style = " q 0.3 w " + way((225, 100), (225, 300)) + " Q "
         found = choose_path(self.report(two + other_style), [(50, 200), (400, 260)])
         self.assertAlmostEqual(found["length_pt"], 175 + math.hypot(175, 60), places=3)
@@ -161,7 +162,14 @@ class JoinTests(PathCase):
         for order in ((around, straight, pairs(k, b)), (straight, around, pairs(k, b)), (around, pairs(k, b), straight),
                       (straight, pairs(k, b), around)):
             with self.subTest(order=order):
-                self.refused("0 fit", self.report(pairs(a, j) + "".join(order) + "S"), [a, b])
+                report = self.report(pairs(a, j) + "".join(order) + "S")
+                self.refused("places where more of them meet: 2", report, [a, b])
+                self.assertEqual([choose_path(report, near)["length_pt"] for near in ([a, (250, 200), b], [a, j, (250, 320), k, b])], [400, 640])
+                found = choose_path(report, [a, j, k, b])  # nobody who means the long way around leaves out its corners
+                self.assertEqual((found["length_pt"], [doubt[:27] for doubt in found["doubts"]]),
+                                 (400, ["it is put together from 3 l", "it is not the only way: at "]))
+        near_by = pairs(a, j) + pairs(j, (150, 240), (350, 240), k) + pairs(j, k) + pairs(k, b) + "S"
+        self.refused("0 fit. 2 ways lead from point to point over nodes and gaps, 400.0, 480.0 pt long", self.report(near_by), [a, j, k, b])
         tee = pairs((50, 200), (225, 200)) + pairs((225, 200), (225, 350)) + pairs((225, 200), (400, 200)) + "S"
         self.refused("0 fit", self.report(tee), [(50, 200), (225, 350)])
 
@@ -204,7 +212,9 @@ class JoinTests(PathCase):
                 self.assertAlmostEqual(found["length_pt"], expected, places=3)
                 self.assertEqual([(line["leaves_at"], line["comes_back_at"]) for line in found["other_ways"]], [([150, 200], [350, 200])])
         with self.subTest("a point where the two ways meet decides nothing"):
-            self.refused("not the only way", self.report(cases["straight in one stroke"]), [a, j, b])
+            found = choose_path(self.report(cases["straight in one stroke"]), [a, j, b])
+            self.assertEqual(found["length_pt"], 400)
+            self.assertRegex(found["doubts"][0], "^it is not the only way: at 150.00,200.00 .* at 350.00,200.00 ")
         with self.subTest("a part: straight on from (250, 320), or back and over the short way"):
             self.refused("not the only way", self.report(cases["around in one stroke"]), [(250, 320), b], part=True)
 
@@ -400,8 +410,7 @@ class JoinTests(PathCase):
 
     def test_a_gap_ends_the_line(self):
         report = self.report(way((50, 200), (225, 200)) + way((225.3, 200), (400, 200)))
-        error = self.refused("0 fit", report, [(50, 200), (400, 200)])
-        self.assertEqual(len(error.nearby), 2)
+        self.refused("put together from 2 lines of its style, gaps: 1, 0.3 pt in all", report, [(50, 200), (400, 200)])
         rounded = self.report(way((50, 200), (225, 200)) + way((225.02, 200), (400, 200)))
         self.assertAlmostEqual(choose_path(rounded, [(50, 200), (400, 200)])["length_pt"], 350, places=3)
 
@@ -513,7 +522,7 @@ class StripTests(PathCase):
             found = choose_path(self.report(self.BLACK + content), [curve[0], curve[4], curve[-1]])
             self.assertAlmostEqual(found["length_pt"], sum(math.dist(p, q) for p, q in zip(curve, curve[1:])), places=2)
         dashes = "".join(" " + strip((50 + 20 * n, 200), (60 + 20 * n, 200)) for n in range(10))
-        self.refused("0 fit", self.report(self.BLACK + dashes), [(50, 200), (240, 200)])
+        self.refused("put together from 10 lines of its style, gaps: 9, 90.0 pt in all", self.report(self.BLACK + dashes), [(50, 200), (240, 200)])
         wide = " " + strip((50, 200), (200, 200)) + " " + strip((200, 200), (400, 200), width=4)
         self.refused("0 fit", self.report(self.BLACK + wide), [(50, 200), (400, 200)])  # it gets wider: another line
 
@@ -545,6 +554,116 @@ class StripTests(PathCase):
                 found = choose_path(self.report(content), [(x, y + side) for x, y in ends])
                 self.assertEqual((found["length_pt"], found["style"]["color"], found["filled_width_pt"]), (450, color, width))
         self.refused("2 fit|nearer|run along", self.report(content), [(x, y + 0.6) for x, y in ends])
+
+
+class DoubtTests(PathCase):
+    """With a point between, a line is given although something speaks against it, and what that is stands under doubts."""
+
+    def test_points_that_were_taken_from_the_drawing_decide(self):
+        """A grey line in pieces, 350 pt, and 0.8 pt beside it a black one in one piece, 351 pt. A PDF tool that snaps gives points on one of them."""
+        node = (200, 200)
+        report = self.report(way((49.5, 200.8), (400.5, 200.8)) + " 0.5 G" + way((50, 200), node) + way(node, (400, 200)) + way(node, (200, 300)))
+        for y, length, color in ((200, 350, 0.5), (200.1, 350, 0.5), (200.8, 351, 0), (200.45, 351, 0)):
+            with self.subTest(y):
+                found = choose_path(report, [(50, y), (120, y), (400, y)])
+                self.assertEqual((found["length_pt"], found["style"]["color"]), (length, [color] * 3))
+        self.assertIn("run along it", found["doubts"][-1])  # from between the two: the nearer one, and the other as a doubt
+        found = choose_path(report, [(50, 200), (120, 200), (400, 200)])
+        self.assertEqual(found["doubts"][-1], "it lies within 0.2 pt of every point, so it was taken; within 1 pt: 351.0 pt fit as well")
+        self.assertEqual(found["request"]["tolerance_pt"], 1)
+        self.refused("a line fits, but another one lies nearer", report, [(50, 200), (400, 200)])  # no point between: not given
+        # 0.7 pt before the end of a line with another one beside it: the point stays where it is
+        double = self.report(way((50, 200), (400, 200)) + " 0.5 G" + way((50, 200.6), (400, 200.6)))
+        for start, length in ((50.7, 349.3), (50, 350)):
+            self.assertEqual(choose_path(double, [(start, 200), (120, 200), (400, 200)], part=True)["length_pt"], length)
+
+    def test_a_line_goes_straight_on_over_a_node_and_turns_only_at_a_point(self):
+        """Three lines of one style meet: straight on, 350 pt; around the corner, 325 pt."""
+        a, node, b, c = (50, 200), (225, 200), (400, 200), (225, 350)
+        report = self.report(way(a, node) + way(node, b) + way(node, c))
+        found = choose_path(report, [a, (100, 200), b])
+        self.assertEqual((found["length_pt"], found["drawing_objects"]), (350, [0, 1]))
+        self.assertEqual(found["doubts"], ["it is put together from 2 lines of its style, places where more of them meet: 1"])
+        self.refused("0 fit. On the way to point 3 a line ends at 400.00,200.00, 230.5 pt before it: nothing in its style goes straight on",
+                     report, [a, (100, 200), c])
+        self.assertEqual(choose_path(report, [a, node, c])["length_pt"], 325)
+        for points in ([(100, 200), node, c], [a, node, (225, 300)]):
+            self.refused("0 fit. A line over nodes and gaps fits, but it goes on beyond the points; ask for a part of it", report, points)
+        found = choose_path(report, [(100, 200), node, (225, 300)], part=True)
+        self.assertEqual((found["length_pt"], found["part_of_a_longer_line"], {place["is"] for place in found["at_the_points"]}),
+                         (225, True, {"on the line"}))
+
+    def test_ends_that_nobody_sees_apart_touch(self):
+        """A line ends 0.2 pt beside another one that began before it, as slab joints do on a real sheet."""
+        report = self.report(way((50, 200), (150, 200)) + way((100, 200.2), (400, 200.2)))
+        found = choose_path(report, [(50, 200), (75, 200), (400, 200.2)])
+        self.assertAlmostEqual(found["length_pt"], 350, delta=0.3)
+        self.assertEqual(found["doubts"][0], "it is put together from 2 lines of its style, places where more of them meet: 1")
+        self.refused("0 fit", self.report(way((50, 200), (150, 200)) + way((100, 200.5), (400, 200.5))), [(50, 200), (75, 200), (400, 200.5)])
+
+    def test_a_long_way_around_is_not_taken(self):
+        """From the node the short way to the end has a gap of 40 pt; another way of the same style leads there around the block."""
+        around = pairs((200, 200), (240, 160), (380, 160), (420, 200), (400, 260), (300, 200)) + "S"
+        content = way((50, 200), (200, 200)) + way((200, 200), (220, 240)) + way((260, 200), (300, 200)) + " " + around
+        self.refused("a line ends at 300.00,200.00, 0.0 pt before it: a way leads there, but a long way around", self.report(content),
+                     [(50, 200), (200, 200), (300, 200)])
+        found = choose_path(self.report(content), [(50, 200), (200, 200), (380, 160), (420, 200), (400, 260), (300, 200)], part=True)
+        self.assertAlmostEqual(found["length_pt"], 150 + sum(math.dist(p, q) for p, q in itertools.pairwise(
+            [(200, 200), (240, 160), (380, 160), (420, 200), (400, 260), (300, 200)])), places=3)
+
+    def test_a_curve_of_chords_goes_on_over_a_node(self):
+        """At the node the chords turn by 12 degrees, and a line of the same style leaves at a right angle."""
+        curve = [(300 + 200 * math.sin(math.radians(12 * n)), 300 - 200 * math.cos(math.radians(12 * n))) for n in range(8)]
+        lateral = way(curve[4], (curve[4][0] + 80 * math.sin(math.radians(48)), curve[4][1] - 80 * math.cos(math.radians(48))))
+        report = self.report("".join(way(p, q) for p, q in zip(curve, curve[1:])) + lateral)
+        found = choose_path(report, [curve[0], curve[2], curve[-1]])
+        self.assertAlmostEqual(found["length_pt"], sum(math.dist(p, q) for p, q in zip(curve, curve[1:])), places=2)
+        self.assertEqual(found["doubts"], ["it is put together from 2 lines of its style, places where more of them meet: 1, "
+                                           "the sharpest turn there 12 degrees"])
+
+    def test_dashes_and_letters_in_a_line_are_gaps_that_count(self):
+        dashes = "".join(way((50 + 20 * n, 200), (60 + 20 * n, 200)) for n in range(10))
+        for between in ((110, 200), (125, 200), (120, 200.5)):  # on a dash, in a gap, at the end of a dash
+            found = choose_path(self.report(dashes), [(50, 200), between, (240, 200)])
+            self.assertEqual((found["length_pt"], len(found["drawing_objects"])), (190, 10))
+            self.assertEqual(found["doubts"], ["it is put together from 10 lines of its style, gaps: 9, 90.0 pt in all, "
+                                               "the longest 10.0 pt, which are counted"])
+        wide = way((50, 200), (150, 200)) + way((150 + GAP + 1, 200), (300, 200))
+        self.refused("On the way to point 3 a line ends at 150.00,200.00, 150.0 pt before it: nothing in its style goes straight on within 25 pt",
+                     self.report(wide), [(50, 200), (100, 200), (300, 200)])
+        aside = way((50, 200), (150, 200)) + way((160, 202), (300, 202))
+        self.refused("On the way to point 3", self.report(aside), [(50, 200), (100, 200), (300, 202)])
+        other = way((50, 200), (150, 200)) + " q 3 w" + way((160, 200), (300, 200)) + " Q"
+        self.refused("On the way to point 3", self.report(other), [(50, 200), (100, 200), (300, 200)])
+
+    def test_the_end_has_to_lie_on_a_line(self):
+        dashes = "".join(way((50 + 20 * n, 200), (60 + 20 * n, 200)) for n in range(10))
+        self.refused("0 fit", self.report(dashes), [(50, 200), (110, 200), (225, 200)], part=True)
+        found = choose_path(self.report(dashes), [(50, 200), (110, 200), (215, 200)], part=True)
+        self.assertEqual((found["length_pt"], found["part_of_a_longer_line"]), (165, True))
+        self.refused("0 fit", self.report(dashes), [(50, 200), (110, 200), (215, 200)])
+
+    def test_a_closed_outline_is_cut_open_if_a_point_says_which_way_round(self):
+        report = self.report(" 100 200 m 300 200 l 300 300 l 100 300 l h S")
+        near = [(150, 200), (300, 250), (250, 300)]
+        self.refused("closed outline", report, [near[0], near[-1]], part=True)
+        for points, expected in ((near, 300), (near[::-1], 300), ([(150, 200), (100, 250), (250, 300)], 300),
+                                 ([(110, 200), (300, 250), (110, 300)], 480), ([(110, 200), (100, 250), (110, 300)], 120),
+                                 ([(100, 250), (100, 200), (250, 200)], 200), ([(100, 200), (300, 200), (300, 300)], 300),
+                                 ([(250, 300), (300, 250), (100, 200)], 350)):  # the last three pass the corner where the file begins
+            with self.subTest(points=points):
+                found = choose_path(report, points, part=True)
+                self.assertAlmostEqual(found["length_pt"], expected, places=3)
+                self.assertEqual((found["part_of_a_longer_line"], found["at_the_points"][0]["is"]), (True, "on the line"))
+                self.assertEqual([place["taken"] for place in found["at_the_points"]], [list(point) for point in points])
+
+    def test_lines_past_the_same_points_that_differ_in_length_stay_a_refusal(self):
+        """Two lines past three points: 0.4 pt apart, the one or the other; and one with a detour of 40 pt."""
+        beside = way((50, 200), (400, 200)) + " q 0.6 G" + way((50, 200.4), (400, 200.4)) + " Q"
+        found = choose_path(self.report(beside), [(50, 200), (225, 200), (400, 200)])
+        self.assertEqual((found["length_pt"], found["doubts"][0]), (350, "1 more come past all points; their lengths differ by 0.00 pt at most"))
+        detour = way((50, 200), (400, 200)) + " q 0.6 G" + way((50, 200), (100, 200), (100, 220), (120, 220), (120, 200), (400, 200)) + " Q"
+        self.refused("2 fit", self.report(detour), [(50, 200), (225, 200), (400, 200)])
 
 
 class NeighbourTests(PathCase):

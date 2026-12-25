@@ -198,6 +198,34 @@ class WholeWayTests(JobCase):
         self.assertRegex(text, r"\| VAULTS \|.*\| NOT PROPOSED \| none \| UNVERIFIED \|")
 
 
+class DoubtTests(JobCase):
+    def test_what_speaks_against_a_line_reaches_the_person_who_looks(self):
+        """The line is broken at a letter, 14 pt wide. With a point between it is given, and the gap is told at every step."""
+        self.sheet = self.draw_sheet("broken.pdf", lines=((RUN[0], [230, 200]), ([244, 200], RUN[1]), OTHER))
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        text = self.run_it("candidates", "--plan", self.plan(asked()), code=1)
+        self.assertRegex(text, "REFUSED +S-1: no number\n.* or a point between: then the line is given")
+        text = self.run_it("candidates", "--plan", self.plan(asked(near=[RUN[0], [150, 200], RUN[1]])))
+        words = "to check: it is put together from 2 lines of its style, gaps: 1, 14.0 pt in all, the longest 14.0 pt, which are counted"
+        self.assertRegex(text, f"FOUND +S-1: 50.00 m, .*\n +{words}\n")
+        self.run_it("propose", "--by", "agent")
+        self.assertEqual(self.register()["markups"][0]["note"], words)
+        self.run_it("dry-run")
+        file = self.saved(("DUCT | S-1 | synthetic", RUN, "50.00 m"))
+        self.run_it("readback", "--saved", file, "--by", "agent", "--host-version", VERSION)
+        self.assertIn(words, self.run_it("look", "--plan-id", "S-1", "--by", "agent"))
+
+    def test_neighbours_are_told_once_for_each_style(self):
+        choice = {"filled_width_pt": 1.2, "drawn_again": 2, "runs_along": [
+            {"style": {"width": 1}, "length_pt": 20.0}, {"style": {"width": 2}, "length_pt": 7.5}, {"style": {"width": 1}, "length_pt": 30.5}],
+            "other_ways": [{"style": {"width": 1}, "leaves_at": [1, 2], "comes_back_at": [3, 4], "undecided": told} for told in (True, False)]}
+        self.assertEqual(takeoff.drawing_says(choice), [
+            "the drawing has it as a filled strip 1.2 pt wide; its middle line is measured",
+            "the drawing has it in the file more than once (2 more); it counts once",
+            '2 other lines run along it, 50.5 pt in all: {"width": 1}', 'another line runs along it, 7.5 pt in all: {"width": 2}',
+            "other lines leave it at 1.00,2.00 and come back at 3.00,4.00: {'width': 1}. One of them may be the way that is meant"])
+
+
 class ByHandTests(JobCase):
     def test_scan_goes_by_hand(self):
         self.sheet = self.draw_sheet("scan.pdf", scan=True)
