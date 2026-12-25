@@ -1057,7 +1057,7 @@ def over_the_points(selection):
     line, straight = (math.fsum(leg[key] for leg in legs) for key in ("pt", "straight_pt"))
     more, room = line / straight - 1, 2 * selection["request"]["tolerance_pt"]
     detours = [(leg["pt"] - leg["straight_pt"], number) for number, leg in enumerate(legs, 1) if leg["pt"] > leg["straight_pt"] * (1 + DETOUR) + room]
-    if -SHORTER <= more <= LONGER and not detours:
+    if (-SHORTER <= more <= LONGER or abs(line - straight) <= room) and not detours:
         return more, None
     said = f"the line is {abs(more):.0%} {'longer' if more >= 0 else 'shorter'} than the way over the points, {line:.1f} pt against {straight:.1f} pt"
     if detours:

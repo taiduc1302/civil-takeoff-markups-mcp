@@ -720,6 +720,8 @@ class DoubtTests(PathCase):
                 self.assertIn(expected or "", "".join(doubts))
         shorter = {"request": {"tolerance_pt": 1}, "from_point_to_point": [{"pt": 47, "straight_pt": 50}, {"pt": 49, "straight_pt": 50}]}
         self.assertIn("4% shorter than the way over the points, 96.0 pt against 100.0 pt. Is it another line?", target_paths.over_the_points(shorter)[1])
+        shorter["request"]["tolerance_pt"] = 3  # that much a hand clicks to and fro on a short line
+        self.assertIsNone(target_paths.over_the_points(shorter)[1])
         found = choose_path(self.report(way((50, 200), (250, 200), (250, 300))), [(50, 200), (250, 300)])  # with two points nobody knows the corners
         self.assertEqual((found["doubts"], target_paths.over_the_points(found)), ([], (None, None)))
 
