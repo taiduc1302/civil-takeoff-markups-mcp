@@ -967,16 +967,46 @@ def _doubt(note):
     return None if note["ratios"] else "a scale note that this tool cannot read"
 
 
-def _printed_problems(view, notes, elsewhere):
-    """What the sheet prints against the ratio of this view. elsewhere: notes that stand at no view."""
+def _belongs(note, view):
+    """Is this note the one of the view it stands at? One that prints another ratio than that view has may be meant for any."""
+    ratio = (view.get("resolved") or {}).get("ratio")
+    return bool(_doubt(note)) or not good_quantity(ratio) or all(_agrees(ratio, printed) for printed in note["ratios"])
+
+
+def _other_notes(view, views, notes, mine):
+    """(scale notes that no view explains, those that belong to another view), without those at this view."""
+    mine, open_ones, of_others = [note["box"] for note in mine], [], []
+    at = [(other, [note["box"] for note in _notes_of(other, views, notes)]) for other in views if other is not view]
+    for note in notes:
+        if note["is"] == "scale" and note["box"] not in mine:
+            there = [other for other, boxes in at if note["box"] in boxes]
+            owner = next((other for other in there if _belongs(note, other)), None)
+            where = f"at the view {(owner or there[0])['viewport']}" if there else "at no view"
+            (of_others if owner else open_ones).append(dict(note, where=where))
+    return open_ones, of_others
+
+
+def _where_printed(ratio, notes, elsewhere, at_others):
+    """Where the sheet prints this ratio, for a person who wants to look it up; None without a ratio."""
+    if not good_quantity(ratio):
+        return None
+    here, free, there = ([note for note in some if note["is"] == "scale" and any(_agrees(ratio, printed) for printed in note["ratios"])]
+                         for some in (notes, elsewhere, at_others))
+    return "at this view" if here else "elsewhere on the sheet" if free else "only at another view: " + ", ".join(
+        dict.fromkeys(note["where"].removeprefix("at the view ") for note in there)) if there else "nowhere on the sheet"
+
+
+def _printed_problems(view, notes, elsewhere, at_others):
+    """What the sheet prints against the ratio of this view. elsewhere: notes that no view explains; see _other_notes."""
     ratio, problems = (view.get("resolved") or {}).get("ratio"), []
     said = [note for note in notes if note["is"] == "scale"]
-    if not said and any(note["ratios"] for note in elsewhere) and good_quantity(ratio) \
-            and not any(_agrees(ratio, printed) for note in elsewhere for printed in note["ratios"]):
+    printed_somewhere = any(_agrees(ratio, printed) for note in elsewhere + at_others for printed in note["ratios"]) if good_quantity(ratio) else None
+    if not said and any(note["ratios"] for note in elsewhere) and printed_somewhere is False:
         problems.append(f"1:{ratio:g} was given, no scale is printed at this view, and elsewhere the sheet only has "
                         + ", ".join(repr(note["text"]) for note in elsewhere if note["ratios"]))
     for note in elsewhere if not said and good_quantity(ratio) else ():  # it may be the note of this view
-        if _doubt(note) and (note["one_direction"] or note["exaggerated"] or any(_agrees(ratio, printed) for printed in note["ratios"])):
+        if _doubt(note) and (note["one_direction"] or note["exaggerated"] or any(_agrees(ratio, printed) for printed in note["ratios"])
+                             or note["not_to_scale"] and not printed_somewhere):
             problems.append(f"no scale is printed at this view, and elsewhere the sheet has {_doubt(note)}: {note['text']!r}; "
                             "if that belongs to another view, give that view as well")
     for note in said:
@@ -992,7 +1022,8 @@ def preview_length(report, selection, views):
     """The length that the chosen line has at the scale of its view, or None and every reason against a number.
 
     Returns length_m, blocked (reasons), view (its name), scale (for the register row; None if anything is
-    blocked) and scale_notes (what the sheet prints about scales at this view).
+    blocked), scale_notes (what the sheet prints about scales and where) and printed_scale (where it prints the ratio
+    of this view: a length whose ratio stands "nowhere on the sheet" rests on the known length alone).
     """
     _unchanged(selection, report)
     mine = [view for view in check_views(views) if view["source_sha256"] == report["source_sha256"]]
@@ -1000,7 +1031,7 @@ def preview_length(report, selection, views):
     old = [view["viewport"] for view in views if view not in mine
            and (view["page_index"], view["viewport"].strip().casefold()) not in named]
     page_views = [view for view in mine if view["page_index"] == report["page_index"]]
-    path, blocked, notes = selection["points"], [], []
+    path, blocked, notes, where = selection["points"], [], [], None
     if not mine:
         blocked.append("the views belong to another file; read the scale on this one, test it on a known length, and give "
                        f"views with source_sha256 {report['source_sha256']}")
@@ -1021,11 +1052,11 @@ def preview_length(report, selection, views):
     view = touched[0] if len(touched) == 1 else None
     if view:
         printed = scale_notes(report)
-        notes, at_views = _notes_of(view, page_views, printed), [_notes_of(other, page_views, printed) for other in page_views]
-        taken = [note["box"] for found in at_views for note in found]
-        elsewhere = [dict(note, where="at no view") for note in printed if note["is"] == "scale" and note["box"] not in taken]
-        blocked += _printed_problems(view, notes, elsewhere)
-        notes += elsewhere
+        notes = _notes_of(view, page_views, printed)
+        elsewhere, at_others = _other_notes(view, page_views, printed, notes)
+        blocked += _printed_problems(view, notes, elsewhere, at_others)
+        where = _where_printed((view.get("resolved") or {}).get("ratio"), notes, elsewhere, at_others)
+        notes += elsewhere + at_others
         scale = {key: view.get(key) for key in ("viewport", "box", "resolved", "verified")}
         row = {"measurement_type": "Length", "geometry": {"points": path}, "scale": scale}
         blocked += scale_problems(row)
@@ -1038,8 +1069,7 @@ def preview_length(report, selection, views):
             "curves_shorten_by_at_most_m": None if blocked else round(lost * metres_per_point(row), 4),
             "blocked": blocked, "scale": None if blocked else scale,
             "geometry_hash": selection["geometry_hash"], "scale_notes": notes,
-            "printed_scale_agrees": not blocked and any(_agrees(scale["resolved"]["ratio"], printed) for note in notes
-                                                        if note["is"] == "scale" for printed in note["ratios"]),
+            "printed_scale": where, "printed_scale_agrees": not blocked and where in ("at this view", "elsewhere on the sheet"),
             "warning": "computed from the drawing, not measured by the PDF tool; NOT FOR BID"}
 
 

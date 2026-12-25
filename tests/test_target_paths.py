@@ -1004,6 +1004,53 @@ class ViewTests(PathCase):
                 self.assertAlmostEqual(found["length_m"], 30, places=3)
                 self.assertEqual(found["printed_scale_agrees"], name != "nothing printed")
 
+    def test_a_note_that_contradicts_the_view_it_stands_at_speaks_to_the_others_as_well(self):
+        """A real sheet: two views at 1:750 by the file, and the only printed note, 1:1000, beside the first one.
+
+        With both views given, the second got a length and nobody was told; given alone, it was refused.
+        """
+        def alike(name, box):
+            return changed(DETAIL, viewport=name, box=box, resolved=PLAN["resolved"], verified=dict(DETAIL["verified"], known_m=20))
+        second = alike("plan B", DETAIL["box"])
+        report = self.drawing(plan="SCALE 1:1000", detail="PLAN B")
+        words = "no scale is printed at this view, and elsewhere the sheet only has 'SCALE 1:1000'"
+        for views in ([PLAN, second], [second]):
+            found = self.length(report, views, SAME_IN_DETAIL)
+            self.assertIsNone(found["length_m"])
+            self.assertIn(words, " / ".join(found["blocked"]))
+        # the first view explains the note, or the sheet prints the ratio somewhere as well: a length, and what is printed is said
+        explained = changed(PLAN, resolved={"ratio": 1000, "read_from": "title under the view"}, verified=dict(PLAN["verified"], known_m=40))
+        found = self.length(report, [explained, second], SAME_IN_DETAIL)
+        self.assertAlmostEqual(found["length_m"], 30, places=3)
+        self.assertEqual((found["printed_scale_agrees"], found["printed_scale"]), (False, "nowhere on the sheet"))
+        self.assertEqual([(note["text"], note["where"]) for note in found["scale_notes"]], [("SCALE 1:1000", "at the view plan")])
+        found = self.length(self.drawing(text(520, 390, "SCALE 1:500"), plan="SCALE 1:1000", detail="PLAN B"),
+                            [PLAN, alike("plan B", [310, 20, 580, 300])], SAME_IN_DETAIL)
+        self.assertAlmostEqual(found["length_m"], 30, places=3)
+        self.assertEqual((found["printed_scale_agrees"], found["printed_scale"]), (True, "elsewhere on the sheet"))
+
+    def test_where_the_scale_of_a_view_is_printed(self):
+        views = [changed(PLAN, box=[20, 20, 290, 250]), changed(DETAIL, viewport="plan B", box=[310, 20, 580, 250],
+                                                               resolved=PLAN["resolved"], verified=dict(DETAIL["verified"], known_m=20))]
+        for where, plan, other, extra in (("at this view", "SCALE 1:500", "PLAN B", ""), ("only at another view: plan B", "PLAN A", "SCALE 1:500", ""),
+                                          ("elsewhere on the sheet", "PLAN A", "PLAN B", text(520, 390, "SCALE 1:500")), ("nowhere on the sheet", "PLAN A", "PLAN B", "")):
+            with self.subTest(where):
+                found = self.length(self.drawing(extra, plan=plan, detail=other), views)
+                self.assertAlmostEqual(found["length_m"], 30, places=3)
+                self.assertEqual((found["printed_scale"], found["printed_scale_agrees"]), (where, where in ("at this view", "elsewhere on the sheet")))
+
+    def test_not_to_scale_in_the_title_block_holds_for_a_view_without_a_note(self):
+        """12 views on 3 real sheets: the sheet says N.T.S. once, in the title block, and each view got a length."""
+        views = [changed(PLAN, box=[20, 20, 290, 250]), changed(DETAIL, box=[310, 20, 580, 250])]
+        found = self.length(self.drawing(text(520, 390, "SCALE: N.T.S."), plan="PLAN", detail="DETAIL A"), views)
+        self.assertIsNone(found["length_m"])
+        self.assertIn("no scale is printed at this view, and elsewhere the sheet has NOT TO SCALE: 'SCALE: N.T.S.'", " / ".join(found["blocked"]))
+        # one that prints its scale is not concerned, nor one whose scale the sheet prints somewhere, nor the plan when a detail is meant
+        for extra, plan in ((text(520, 390, "SCALE: N.T.S."), "SCALE 1:500"), (text(520, 390, "SCALE: N.T.S.") + text(300, 385, "SCALE 1:500"), "PLAN"),
+                            (text(400, 230, "DETAIL A NTS"), "PLAN")):
+            with self.subTest(extra=extra, plan=plan):
+                self.assertAlmostEqual(self.length(self.drawing(extra, plan=plan, detail="DETAIL A"), views)["length_m"], 30, places=3)
+
     def test_ordinary_slope_notes_are_no_scale(self):
         for note, length in (("DITCH SIDE SLOPES 1:3", 30), ("SLOPE 1:3 TO MATCH EXISTING GROUND", 30), ("EMBANKMENT SLOPE 1:2", 30),
                              ("GRASSED SLOPE 1:3", 30), ("1:3 SLOPE TO DITCH", 30), ("RIPRAP ON 1:2 SLOPE", 30), ("SLOPES 1:3 U.N.O.", 30),
