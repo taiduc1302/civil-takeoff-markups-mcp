@@ -1230,10 +1230,11 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
         raise refused[0]
     legs = [(q - p, math.dist(a, b)) for (p, q), (a, b) in zip(_segments(places), _segments(near))]  # from point to point: over the line, and straight
     ways = _other_ways(pieces, line, places, near, sheet, same, tolerance_pt)
+    # Other lines lead from the one point to the other as well, or, if the line makes a detour there, from one place of it to another.
     for number, (on_line, straight) in enumerate(legs, 1) if len(near) > 2 else ():
-        low, high = (places[number + i] - places[0] for i in (-1, 0))
-        if on_line > straight * (1 + SAME_LENGTH) + 2 * tolerance_pt and any(
-                all(any(abs(place - end) <= 2 * tolerance_pt for place in at) for end in (low, high)) for *_, at in ways):
+        low, high, room = (*(places[number + i] - places[0] for i in (-1, 0)), 2 * tolerance_pt)
+        if on_line > straight * (1 + SAME_LENGTH) + room and any(all(any(abs(place - end) <= room for place in at) for end in (low, high))
+                or on_line > straight * (1 + DETOUR) + room and sum(low - room <= place <= high + room for place in at) > 1 for *_, at in ways):
             raise _refusal(f"2 ways lead from point {number} to point {number + 1}: this line, {on_line:.1f} pt where it is {straight:.1f} pt straight, and other "
                            "lines, some in its style. Give a point between these two that only the wanted one passes.", [_describe(report, line, near, "fits all points")])
     on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]

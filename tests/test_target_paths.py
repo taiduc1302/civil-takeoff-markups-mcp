@@ -690,6 +690,9 @@ class DoubtTests(PathCase):
         for points in (corners, corners[::-1], [(100.3, 299.6), (100.4, 107.3), (129.7, 107.4), (130.2, 299.7)]):
             with self.subTest(points=points):
                 self.refused("2 ways lead from point 2 to point 3: this line, 4.* pt where it is .* pt straight", report, points)
+        # the wanted cross piece has another width; something else in the style of the line leaves the lower one and comes back to it
+        lower = self.report(way((100, 300), (100, 100), (130, 100), (130, 300)) + way((100, 100), (115, 96), (130, 100)) + " 2 w" + way((100, 107), (130, 107)))
+        self.refused("2 ways lead from point 2 to point 3: this line, 44.0 pt where it is 30.0 pt straight", lower, corners)
         for between, expected in (((115, 107), 416), ((115, 106.5), 416), ((115, 100), 430)):
             for points in (corners[:2] + [between] + corners[2:], (corners[:2] + [between] + corners[2:])[::-1]):
                 with self.subTest(between=between, first=points[0]):
