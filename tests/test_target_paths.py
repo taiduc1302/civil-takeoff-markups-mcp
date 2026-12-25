@@ -210,11 +210,12 @@ class JoinTests(PathCase):
             "around in one stroke, the other way in two": around + way(j, m) + way(m, k) + lateral,
             "around in one stroke, the other way over a corner of another line": around + way(j, m, (250, 100)) + way(m, k),
             "around in one stroke, the other way is an outline": around + " 150 150 200 50 re S",
-            "a loop in one stroke that meets itself": way(a, j, up, (100, 320), j, b),
         }
         for name, content in cases.items():
             with self.subTest(name):
                 self.refused("not the only way: .* from 150.00,200.00 to (350|150).00,200.00", self.report(content), [a, b])
+        with self.subTest("a loop in one stroke that meets itself"):
+            self.refused("comes back to 150.00,200.00 after a loop of", self.report(way(a, j, up, (100, 320), j, b)), [a, b])
         for name, between, expected in (("straight in one stroke", (250, 200), 400), ("around in one stroke", (250, 320), 640),
                                         ("around in one stroke, the other way in two", (250, 320), 640)):
             with self.subTest(name, between=between):
@@ -328,7 +329,7 @@ class JoinTests(PathCase):
                                                          + circle(400)), [a, d])
         with self.subTest("a loop that comes back to the symbol"):
             loop = way(a, b, (200, 300), (150, 300), b, d)
-            self.refused("not the only way", self.report("1.2 w" + loop + " 0.5 w" + circle(200)), [a, d])
+            self.refused("comes back to 200.00,200.00 after a loop of", self.report("1.2 w" + loop + " 0.5 w" + circle(200)), [a, d])
 
     def test_a_lateral_beside_others_that_end_on_the_same_line(self):
         """From the main to the property line, 120 pt; back over the main, the next lateral and the property line it is 320 pt."""
@@ -653,6 +654,34 @@ class DoubtTests(PathCase):
         found = choose_path(report, [a, (175, 200), (416, 216), (432, 200)], part=True)
         self.assertAlmostEqual(found["length_pt"], 300 + 16 * math.pi, delta=0.05)
         self.assertTrue(all(p != q for p, q in itertools.pairwise(found["points"])))
+
+    def test_a_loop_at_the_end_of_a_stroke_does_not_count(self):
+        """A main that is cut at a lateral ends at a manhole, 300 pt; its circle, 101 pt around, was drawn in the same stroke."""
+        a, node, end, between = (100, 200), (250, 200), (400, 200), (175, 200)
+        lateral = way(node, (250, 260))
+        for name, first in (("cut at a lateral", way(a, node) + lateral), ("cut by a letter", way(a, (240, 200)))):
+            report = self.report(first + ring(node, end))
+            for points in ([a, between, end], [end, between, a], [(100.3, 200.5), (175, 200.4), (399.6, 200.5)]):
+                with self.subTest(name, points=points):
+                    self.assertAlmostEqual(choose_path(report, points, part=True)["length_pt"], 300, delta=0.5)
+                    self.refused("fits, but it goes on beyond the points; ask for a part of it", report, points)
+            with self.subTest(name, points="and once around"):
+                self.refused("comes past point 4 more than once", report, [a, between, (432, 200), end], part=True)
+        with self.subTest("an outline of four lines, each with a lateral at its corner"):  # the first point is the last one, too
+            corners = [(100, 100), (300, 100), (300, 300), (100, 300), (100, 100)]
+            sides = "".join(way(p, q) + way(p, (2 * p[0] - 200, 2 * p[1] - 200)) for p, q in itertools.pairwise(corners))
+            self.assertEqual(choose_path(self.report(sides), corners)["length_pt"], 800)
+
+    def test_a_loop_in_the_middle_of_a_stroke_is_refused(self):
+        """As above, but the main goes on behind the manhole: 500 pt. A given point on the loop says that it belongs to the line."""
+        a, node, manhole, end = (50, 200), (150, 200), (300, 200), (500, 200)
+        for name, content in (("cut at a lateral", way(a, node) + way(node, (150, 260)) + ring(node, manhole, ends=end)), ("one stroke", ring(a, manhole, ends=end))):
+            for points in ([a, (100, 200), end], [a, end]):
+                with self.subTest(name, points=points):
+                    self.refused("comes back to 300.00,200.00 after a loop of 100.5 pt, which would count", self.report(content), points)
+        corners = [a, manhole, (300, 300), (250, 300), manhole, end]
+        found = choose_path(self.report(way(*corners)), [a, (275, 300), end])
+        self.assertAlmostEqual(found["length_pt"], length(corners), places=3)
 
     def test_what_stops_a_line_anyway_is_said_first(self):
         """Nobody is asked for a point between if the line is refused with that point, too: here for a lane line of filled dashes."""

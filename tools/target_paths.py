@@ -844,6 +844,14 @@ def _other_ways(pieces, line, places, near, sheet, same, tolerance):
     return found
 
 
+def _loop(pieces, places):
+    """(place, how long) of the first loop in the chosen stretch: it comes back to where it was, and no given point lies on the way round."""
+    stretch = _line(pieces, None, "line", [])
+    on_it, given = Near([stretch]), [place - places[0] for place in places[1:-1]]
+    return next(((node, q - p) for node in _nodes(stretch) for at in [sorted(_places(on_it, node))] for p, q in zip(at, at[1:])
+                 if q - p > 2 * JOIN and not any(p < point < q for point in given)), None)
+
+
 def _hash(sha, page, points):
     way = [[round(c, 3) + 0.0 for c in p] for p in points]
     return hashlib.sha256(f"{sha}:{page}:{min(way, way[::-1])}".encode()).hexdigest()
@@ -937,7 +945,8 @@ def _follow(sheet, leg, goal, tolerance, reach, last, most):
             ended.append((0, goal, "a way leads there, but a long way around; if it is the wanted one, give a point on it"))
             continue
         if there:
-            ways.append(way[:-1] + [leg._replace(high=length if math.dist(tip, goal) <= tolerance else min(there))])
+            # The first time that it comes to the point. Behind that the stroke may run once around a manhole, back to the same place.
+            ways.append(way[:-1] + [leg._replace(high=length if len(there) == 1 and math.dist(tip, goal) <= tolerance else min(there))])
             continue
         gone += leg.gap + length - leg.low
         onward, why = _go_on(sheet, leg.line, {used.number for used in way}, most) if gone < reach else ([], "to go on from there is a long way around; if that is the wanted one, give a point on it")
@@ -962,11 +971,12 @@ def _put_together(sheet, near, tolerance, part):
     ways, why = [], ""
     for number in sorted({number for number, _ in sheet.index.at(near[0], tolerance)}):
         line, whole = sheet.lines[number], sheet.index.before[number][-1]
-        for _, at in _passes(line, near[0], tolerance) if not line["closed"] else ():
-            for there, low in ((line, at), (_turned(line), whole - at)):
-                start, end = (math.dist(there["points"][i], near[0]) for i in (0, -1))
-                if start <= min(tolerance, end) or part and min(start, end) > tolerance:
-                    ways.append([Leg(number, there, 0 if start <= tolerance else low, None, 0, 0)])
+        comes_past = [at for _, at in _passes(line, near[0], tolerance)] if not line["closed"] else []
+        for there, lows in (line, sorted(comes_past)), (_turned(line), sorted(whole - at for at in comes_past)):
+            start, end = (math.dist(there["points"][i], near[0]) for i in (0, -1))
+            for time, low in enumerate(lows):
+                if start <= min(tolerance, end) and (part or not time) or part and min(start, end) > tolerance:
+                    ways.append([Leg(number, there, 0 if start <= tolerance and not time else low, None, 0, 0)])
     for goal, (point, following) in enumerate(zip(near, near[1:]), 2):
         begun = list(ways)
         for way in ways:
@@ -1016,6 +1026,11 @@ def _put_together(sheet, near, tolerance, part):
         found.append((dict(line, closed=False, runs_on=(way[0].low > 0, way[-1].high < path_length(way[-1].line["points"]) - JOIN),
                            nodes=sum(not leg.gap for leg in way[1:]), gaps=[leg.gap for leg in way if leg.gap], turn=max(leg.turn for leg in way)),
                       [leg.number for leg in way]))
+    for number, point in enumerate(near, 1):
+        once = [way for way in found if len(_passes(way[0], point, tolerance)) <= sum(math.dist(point, other) <= 2 * tolerance for other in near)]
+        if found and not once:
+            return [], f" A way over nodes and gaps comes past point {number} more than once, so a loop in it would count."
+        found = once
     return found, why
 
 
@@ -1167,6 +1182,11 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
     saved = to_user_space(report, points)
     if any(math.dist(place["taken"], end) > 2 * JOIN for place, end in zip((at_points[0], at_points[-1]), (saved[0], saved[-1]))):
         raise TargetRefusal("the stretch that was cut out does not end at the points; this is an error of the tool")
+    loop = _loop(pieces, places)
+    if loop:  # as in a stroke that runs around a manhole and goes on; whoever gives points beside it does not mean to count it
+        (x, y), = to_user_space(report, loop[:1])
+        raise TargetRefusal(f"the line comes back to {x:.2f},{y:.2f} after a loop of {loop[1]:.1f} pt, which would count in the length. "
+                            "If the loop belongs to the line, give a point on it; if not, draw the line by hand")
     if refused:  # not before what stops the line with a point between as well
         raise refused[0]
     ways = _other_ways(pieces, line, places, near, sheet, same, tolerance_pt)
