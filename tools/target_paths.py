@@ -764,11 +764,12 @@ def _hatching(lines, meets, style):
 
 
 def _other_ways(pieces, line, places, near, sheet, same, tolerance):
-    """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way)].
+    """Ways over other lines that leave the chosen stretch and come back to it: [(from, to, open, lines of the way, places)].
 
     The lines of one way may have several styles, as in a main that changes its width at a lateral, and at one place it
     may go on from the side of a line of another style; see _groups. from and to: how far along the stretch. open: a line
     of the chosen style leaves it or comes back to it, and no given point between these two places tells which way is meant.
+    places: every place at which such an open way touches the stretch.
     Two groups that only touch at the side count if both touch the stretch with more than its own rest and the lines of a
     hatch. They are listed and leave nothing open where one of them runs past the chosen line:
     a main and the property line pass both ends of a lateral, and the next lateral joins them. Nor does a way leave
@@ -840,7 +841,8 @@ def _other_ways(pieces, line, places, near, sheet, same, tolerance):
             undecided = [(p, q) for p, q in apart if not any(p < point < q for point in decided)
                          and not (len(keys) == 1 and not firm[keys[0]].issuperset((p, q)))
                          and not (len(keys) > 1 and (runs_past(p, keys) or runs_past(q, keys)))]
-            found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided) and same_style, way))
+            found.append((*(undecided or [(at[0], at[-1])])[0], bool(undecided) and same_style, way, [] if not undecided or not same_style else [
+                place for place in at if (place in firm[keys[0]] if len(keys) == 1 else not runs_past(place, keys))]))
     return found
 
 
@@ -966,7 +968,7 @@ def _put_together(sheet, near, tolerance, part):
 
     Where more lines of its style meet, or where a gap breaks it, a line ends for whole_lines. Here it goes on if something of the
     same style goes straight on. Only if that does not lead to the next point, it may turn by up to TURN degrees at a node.
-    At a given point it may turn into any line of its style that begins there.
+    At a given point it may turn into any line of its style that begins there, also from the side of a longer one.
     """
     ways, why = [], ""
     for number in sorted({number for number, _ in sheet.index.at(near[0], tolerance)}):
@@ -985,9 +987,16 @@ def _put_together(sheet, near, tolerance, part):
             if last.high is not None and math.dist(tip, point) <= tolerance:  # the point is on a node
                 for number, step in sorted(sheet.index.at(tip, TOUCH)):
                     other, whole = sheet.lines[number], sheet.index.before[number][-1]
-                    if number not in {used.number for used in way} and _alike(other, last.line):
+                    if number != last.number and _alike(other, last.line):  # also one that the way has left before, as in a rung between two rails of one stroke
                         at = sheet.index.before[number][step] + _nearest(tip, *other["points"][step:step + 2])[1]
                         begun += [way + [Leg(number, there, low, None, 0, 0)] for there, low in ((other, at), (_turned(other), whole - at)) if whole - low > JOIN]
+            elif last.high is not None:  # or a line of its style begins there, at the side of this one
+                for number in sorted({number for number, _ in sheet.index.at(point, tolerance)} - {last.number}):
+                    for there in (sheet.lines[number], _turned(sheet.lines[number])):
+                        start = there["points"][0]
+                        if math.dist(start, point) <= tolerance and _alike(there, last.line) and not there["closed"]:
+                            begun += [way[:-1] + [last._replace(high=at), Leg(number, there, 0, None, 0, 0)]
+                                      for _, at in _passes(last.line, start, TOUCH)[:1] if at > last.low + JOIN]
         for most in (STRAIGHT, TURN):
             reached, ended = {}, []
             for way in begun:
@@ -1189,10 +1198,17 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
                             "If the loop belongs to the line, give a point on it; if not, draw the line by hand")
     if refused:  # not before what stops the line with a point between as well
         raise refused[0]
+    legs = [(q - p, math.dist(a, b)) for (p, q), (a, b) in zip(_segments(places), _segments(near))]  # from point to point: over the line, and straight
     ways = _other_ways(pieces, line, places, near, sheet, same, tolerance_pt)
+    for number, (on_line, straight) in enumerate(legs, 1) if len(near) > 2 else ():
+        low, high = (places[number + i] - places[0] for i in (-1, 0))
+        if on_line > straight * (1 + SAME_LENGTH) + 2 * tolerance_pt and any(
+                all(any(abs(place - end) <= 2 * tolerance_pt for place in at) for end in (low, high)) for *_, at in ways):
+            raise _refusal(f"2 ways lead from point {number} to point {number + 1}: this line, {on_line:.1f} pt where it is {straight:.1f} pt straight, and other "
+                           "lines, some in its style. Give a point between these two that only the wanted one passes.", [_describe(report, line, near, "fits all points")])
     on_sheet = [to_user_space(report, [along(points, place)[0] for place in way[:2]]) for way in ways]
     around = {}
-    for (_, _, undecided, way), ends in zip(ways, on_sheet):
+    for (_, _, undecided, way, _), ends in zip(ways, on_sheet):
         if undecided:
             around.setdefault(" to ".join(f"{x:.2f},{y:.2f}" for x, y in ends), way)
     if around:
@@ -1221,7 +1237,7 @@ def _choose(sheet, asked, near, tolerance_pt, part, frame):
                 {"style": way[0]["style"], "leaves_at": leaves, "comes_back_at": back, "undecided": bool(undecided), "lines": len(way),
                  "other_widths": sorted({other["style"]["width"] or 0 for other in way} - {way[0]["style"]["width"] or 0}),
                  "length_pt": round(sum(path_length(other["points"]) for other in way), 1)}
-                for (_, _, undecided, way), (leaves, back) in zip(ways, on_sheet)],
+                for (_, _, undecided, way, _), (leaves, back) in zip(ways, on_sheet)],
             "nearby_text": nearby_text(report, points),
             "not_taken": [_describe(report, other, near, reason, texts=False) for other, reason, _ in others],
             "request": _request(asked, tolerance_pt, part, frame),

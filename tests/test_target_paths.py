@@ -683,6 +683,27 @@ class DoubtTests(PathCase):
         found = choose_path(self.report(way(*corners)), [a, (275, 300), end])
         self.assertAlmostEqual(found["length_pt"], length(corners), places=3)
 
+    def test_two_ways_between_two_given_points_need_a_point_between(self):
+        """Two uprights in one stroke with a cross piece at their feet, y = 100, and another cross piece 7 pt above it."""
+        report = self.report(way((100, 300), (100, 100), (130, 100), (130, 300)) + way((100, 107), (130, 107)))
+        corners = [(100, 300), (100, 107), (130, 107), (130, 300)]
+        for points in (corners, corners[::-1], [(100.3, 299.6), (100.4, 107.3), (129.7, 107.4), (130.2, 299.7)]):
+            with self.subTest(points=points):
+                self.refused("2 ways lead from point 2 to point 3: this line, 4.* pt where it is .* pt straight", report, points)
+        for between, expected in (((115, 107), 416), ((115, 106.5), 416), ((115, 100), 430)):
+            for points in (corners[:2] + [between] + corners[2:], (corners[:2] + [between] + corners[2:])[::-1]):
+                with self.subTest(between=between, first=points[0]):
+                    self.assertAlmostEqual(choose_path(report, points)["length_pt"], expected, places=3)
+        self.assertEqual(choose_path(report, [(100, 300), (100, 100), (130, 100), (130, 300)])["length_pt"], 430)
+
+    def test_a_way_turns_at_a_given_point_from_the_side_of_a_longer_line(self):
+        """From a main into a lateral that begins between its ends."""
+        report = self.report(way((100, 300), (500, 300)) + way((300, 300), (300, 200)))
+        for node in ((300, 300), (300.5, 299.5)):
+            found = choose_path(report, [(100, 300), node, (300, 200)])
+            self.assertAlmostEqual(found["length_pt"], 300, places=3)
+            self.assertIn("put together from 2 lines", found["doubts"][0])
+
     def test_what_stops_a_line_anyway_is_said_first(self):
         """Nobody is asked for a point between if the line is refused with that point, too: here for a lane line of filled dashes."""
         def dash(x, end):
