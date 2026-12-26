@@ -33,7 +33,7 @@ from pathlib import Path
 
 from bridge_host import (AUTHOR, SHAPES, VERSION, Refused, asked, capability_refusals, classify, count_route, describe,
                          document_refusals, file_hash, problem, scale_refusals)
-from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, WITH_QUANTITY, add_event, differs, digest, drawn_quantity, drawn_twice,
+from markup_register import (ONE_SPOT, SAME_POINT, TOLERANCE, WITH_QUANTITY, add_event, crosses_itself, differs, digest, drawn_quantity, drawn_twice,
                              fingerprint, moment, part, points, proposal_key, same_path, same_shape, scale_problems, status_of,
                              two_ratios, typed_again, validate)
 from reconcile_quantity_preview import good_text, not_summed
@@ -68,34 +68,6 @@ def operation_in(subject):
 
 def without_operation(subject):
     return OPERATION.sub("", subject).strip()
-
-
-def crosses_itself(ring):
-    """Does the outline of an area cross itself? Its area would be wrong, and the host rejects the whole batch.
-
-    Between two corners that is seen from the sides. Through a corner it is not, so the sheet is cut into strips
-    in which no side starts, ends or meets another one: everywhere the outline has to go around once or not at all.
-    A cut-out over a bridge and two parts that meet in a point are fine.
-    """
-    def side(a, b, c):
-        return (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
-
-    edges = list(zip(ring, ring[1:] + ring[:1]))
-    if any(side(a, b, c) * side(a, b, d) < 0 and side(c, d, a) * side(c, d, b) < 0
-           for i, (a, b) in enumerate(edges) for c, d in edges[:i]):
-        return True
-    levels = sorted({y for _, y in ring})  # sides that do not cross can only meet at a corner of one of them
-    right = wrong = 0
-    around = 1 if sum(a[0] * b[1] - b[0] * a[1] for a, b in edges) > 0 else -1
-    for bottom, top in zip(levels, levels[1:]):
-        middle, turns = (bottom + top) / 2, 0
-        cuts = sorted((a[0] + (middle - a[1]) / (b[1] - a[1]) * (b[0] - a[0]), 1 if a[1] > b[1] else -1)
-                      for a, b in edges if min(a[1], b[1]) < middle < max(a[1], b[1]))
-        for (x, turn), (following, _) in zip(cuts, cuts[1:]):
-            turns += turn * around
-            piece = (following - x) * (top - bottom)
-            right, wrong = right + piece * (turns == 1), wrong + piece * (turns not in (0, 1))
-    return wrong > right / 1000  # less than that is rounding, where two sides lie on each other
 
 
 def payload_of(row):

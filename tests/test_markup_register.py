@@ -158,6 +158,15 @@ class RegisterTests(RegisterCase):
         self.assertEqual((line["scale_resolved"], line["scale_verified"], line["measured_quantity"]), (True, False, None))
         self.assertIn("not resolved", " ".join(validate(register(with_scale(resolved=None)))[0]))
 
+    def test_no_area_of_an_outline_that_crosses_itself(self):
+        """Two lobes that go round in opposite directions cancel each other: 233 m2 were recorded where 833 m2 are covered."""
+        bow = [[100, 100], [400, 300], [400, 100], [100, 250]]
+        for kind, quantity, more in (("Area", 233.35, {}), ("Volume", 466.7, {"depth_m": 2})):
+            with self.subTest(kind=kind):
+                self.refused(take(drawn(kind, bow, quantity, **more), "AI_PROPOSED"), "MEASURED", "the outline crosses itself")
+        bridge = [[100, 100], [400, 100], [400, 400], [100, 400], [100, 100], [200, 200], [200, 300], [300, 300], [300, 200], [200, 200]]
+        take(drawn("Area", bridge, 2489.12), "AI_PROPOSED", "MEASURED")  # a cut-out that is reached over a bridge is fine
+
     def test_scale_is_verified_only_for_the_ratio_in_use(self):
         """The test of the scale was a typed number: with another ratio it still said verified."""
         half = with_scale(resolved={"ratio": 250, "read_from": "title block"})
