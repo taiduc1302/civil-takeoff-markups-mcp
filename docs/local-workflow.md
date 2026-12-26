@@ -45,7 +45,7 @@ A person decides what is measured. The plan is a JSON file; [examples/takeoff_pl
 | `points` | Instead of `near`, the shape itself, for an area or a line that is not on the drawing. Nothing compares it with the drawing |
 | `printed` | What the drawing says about this quantity: `kind`, `ref`, `value`. This is the independent evidence |
 
-Under a line that was found, `candidates` also names what may still speak against it and stops nothing: another line that runs along it, other lines that leave it and come back, a stretch that does not show on the sheet, such as one behind a label. What begins with "to check" is a [doubt](vector-paths.md#doubts), for example a line that was put together over a gap, or another one that lies nearer to a point. If the first one says that the line is longer or shorter than the way over the points, look there first: most other doubts stand on right lines as well. It also stands in the note of the row, and `look` shows it again. Look at the picture for these.
+Under a line that was found, `candidates` also names what may still speak against it and stops nothing: another line that runs along it, other lines that leave it and come back, a stretch that does not show on the sheet, such as one behind a label. What begins with "to check" is a [doubt](vector-paths.md#doubts), for example a line that was put together over a gap, or another one that lies nearer to a point. If the first one says that the line is longer or shorter than the way over the points, look there first: most other doubts stand on right lines as well. It also stands in the note of the row, and `look` shows it again. Look at the picture for these. If no scale note on the sheet says the ratio of the view, or only one at another view, that is told as well: the number then rests on the known length alone.
 
 All coordinates are PDF user space, y counted up. `python tools/target_paths.py sheet.pdf --near "X,Y" --list` shows the lines near a point ([notes](vector-paths.md)).
 
@@ -93,7 +93,7 @@ Everything the tools know is in the folder, and it holds your drawing. **Keep it
 | PROPOSED | a line and a computed quantity. Nobody measured anything |
 | MEASURED | the PDF tool gave the number, and it was read from the saved file |
 | QA_CHECKED | somebody looked, and other evidence agrees. An agent can do that; it is no review |
-| HUMAN REVIEW | the file says that a person decided. Ask that person |
+| HUMAN REVIEW to confirm | the file says that a person decided, and a script could have written that. Ask that person |
 | SENT BACK | wrong, with the reason |
 | UNVERIFIED | beside any of them: do not use the number |
 

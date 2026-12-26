@@ -44,7 +44,8 @@ from revu_bridge import (approve, checklist, drawn_another_way, make_plan, opera
                          without_operation, write)
 from revu_bridge import same_shape as paths_agree
 from saved_markups import read_saved
-from target_paths import Sheet, _hash, _nearest, check_views, choose_path, over_the_points, preview_length, proposed_row, style_text
+from target_paths import (Sheet, _hash, _nearest, check_views, choose_path, over_the_points, preview_length, proposed_row, style_text,
+                          to_reader)
 from target_vectors import TargetRefusal
 from validate_evidence_register import load_json, utf8_output
 from vector_readback import ITEMS_HELP, MAX_ITEMS, inspect_pdf
@@ -53,7 +54,7 @@ PLAN_KEYS = {"schema_version", "scope", "views", "rows"}
 ROW_KEYS = {"plan_id", "subject", "measurement_type", "page_index", "do_not_sum"}
 MORE_KEYS = {"near", "part", "tolerance_pt", "points", "bid_item_id", "station", "note", "printed"}
 WORDS = {None: "NOT PROPOSED", "AI_PROPOSED": "PROPOSED", "MEASURED": "MEASURED", "QA_CHECKED": "QA_CHECKED",
-         "ESTIMATOR_REVIEWED": "HUMAN REVIEW, reviewed", "APPROVED": "HUMAN REVIEW, approved",
+         "ESTIMATOR_REVIEWED": "HUMAN REVIEW to confirm: reviewed", "APPROVED": "HUMAN REVIEW to confirm: approved",
          "REJECTED-REWORK": "SENT BACK"}
 BY_EYE = 5  # points; how far a line drawn by hand may pass beside the points of the plan, 0.9 m on the ground at 1:500
 AROUND = 60  # points of the sheet shown around a line in a picture
@@ -217,12 +218,16 @@ def load_plan(path):
 # ---- candidates ----
 
 def given_shape(report, spots, kind, views):
-    """(scale, reasons against one) for points that come from a person, not from a line of the drawing."""
+    """(scale, reasons against one, remarks) for points that come from a person, not from a line of the drawing."""
+    try:
+        to_reader(report, spots[:1])  # as for a line of the drawing: with a UserUnit a point is no point any more
+    except TargetRefusal as exc:
+        return None, [str(exc)], []
     box, ring = report["cropbox"], [list(map(float, p)) for p in spots] + ([list(map(float, spots[0]))] if kind == "Area" else [])
     if any(not box[i] <= p[i] <= box[i + 2] for p in ring for i in (0, 1)):
-        return None, ["a point lies off the visible sheet"]
+        return None, ["a point lies off the visible sheet"], []
     if not views:
-        return None, ["the plan has no views, so no scale belongs to this"]
+        return None, ["the plan has no views, so no scale belongs to this"], []
     choice = {"source_sha256": report["source_sha256"], "page_index": report["page_index"], "points": ring,
               "curves_shorten_by_at_most_pt": 0, "geometry_hash": _hash(report["source_sha256"], report["page_index"], ring)}
     preview = preview_length(report, choice, views)
@@ -230,8 +235,17 @@ def given_shape(report, spots, kind, views):
         inside = [view["viewport"] for view in views if view["viewport"] != preview["view"] and around(ring, view["box"])
                   and (view["source_sha256"], view["page_index"]) == (report["source_sha256"], report["page_index"])]
         if inside:
-            return None, [f"the view {', '.join(inside)} lies inside this area; draw the outline around it"]
-    return preview["scale"], preview["blocked"]
+            return None, [f"the view {', '.join(inside)} lies inside this area; draw the outline around it"], []
+    return preview["scale"], preview["blocked"], scale_remarks(preview)
+
+
+def scale_remarks(preview):
+    """What a person has to know about a scale that nothing speaks against: the sheet may not say it at all."""
+    where = preview["printed_scale"] or ""
+    if not preview["scale"] or not where.startswith(("nowhere", "only")):
+        return []
+    ratio, alone = f"1:{preview['scale']['resolved']['ratio']:g}", "; the number rests on the known length alone"
+    return [(f"no scale note on the sheet says {ratio}" if where.startswith("nowhere") else f"{ratio} is printed {where}") + alone]
 
 
 def around(ring, box):
@@ -244,7 +258,7 @@ def around(ring, box):
 def drawn_beside(asked, row, report, views):
     """Why a shape that a person drew is not what the plan asks for now, or an empty list."""
     pts, kind = points(part(row, "geometry")), row["measurement_type"]
-    scale, reasons = given_shape(report, pts, kind, views)
+    scale, reasons, _ = given_shape(report, pts, kind, views)
     before = part(part(row, "scale"), "resolved").get("ratio")
     if scale and before is not None and scale["resolved"]["ratio"] != before:
         reasons = reasons + [f"the ratio of the view is {scale['resolved']['ratio']} in the plan and {before} in the register"]
@@ -302,8 +316,8 @@ def candidate(asked, report, revision, views, sheet=None):
             else f"there is no route for a {asked['measurement_type'].lower()} here"
         return {**found, "state": "BY_HAND", "reasons": [f"{why}; a person measures it in the PDF tool"]}
     if "points" in asked:
-        scale, reasons = given_shape(report, asked["points"], asked["measurement_type"], views)
-        found["beside"] = ["the points come from the plan; nothing here compared them with the drawing"]
+        scale, reasons, remarks = given_shape(report, asked["points"], asked["measurement_type"], views)
+        found["beside"] = ["the points come from the plan; nothing here compared them with the drawing"] + remarks
         row = given_row(asked, report, revision, asked["points"], scale, "person",
                         asked.get("note", "points typed in the takeoff plan, not read from the drawing"))
     else:
@@ -316,7 +330,7 @@ def candidate(asked, report, revision, views, sheet=None):
         reasons = preview["blocked"]
         found["beside"] = [f"to check: {doubt}" for doubt in choice["doubts"]] + drawing_says(choice)
         found["beside"] += [f"it does not show on the sheet from {low} pt to {high} pt behind its first point; look what is there"
-                            for low, high in choice["covered"]]
+                            for low, high in choice["covered"]] + (scale_remarks(preview) if views else [])
         remarks = {key: asked.get(key) for key in ("bid_item_id", "station", "note")}
         row = proposed_row(choice, asked["plan_id"], asked["subject"], revision, preview if views else None,
                            asked["do_not_sum"], **remarks)
@@ -736,7 +750,7 @@ def adopt(args):
             continue
         if page not in reports:
             reports[page] = inspect_pdf(job.drawing, page_index=page, max_items=args.max_items)
-        scale, reasons = given_shape(reports[page], mark["points"], mark["measurement_type"], plan.get("views"))
+        scale, reasons, _ = given_shape(reports[page], mark["points"], mark["measurement_type"], plan.get("views"))
         if not reasons:
             row = given_row(asked, reports[page], job.source["revision"], mark["points"], scale, "GUI",
                             ADOPTED)
@@ -941,7 +955,8 @@ def quiet_changes(job):
 
 
 def cell(text):
-    return " ".join(str(text).replace("|", "\\|").split())
+    """One cell of a table. A backslash in the text must not take the escape of a bar behind it away: that would open the next column."""
+    return " ".join(str(text).replace("\\", "\\\\").replace("|", "\\|").split())
 
 
 def report_text(job, dropped=()):

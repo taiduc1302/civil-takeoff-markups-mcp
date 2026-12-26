@@ -200,6 +200,15 @@ class WholeWayTests(JobCase):
         self.assertRegex(text, r"\| VAULTS \|.*\| NOT PROPOSED \| none \| UNVERIFIED \|")
 
 
+class ReportTests(unittest.TestCase):
+    def test_description_cannot_fill_the_columns_behind_it(self):
+        """A backslash before the bar took its escape away: the row of a proposal read HUMAN REVIEW, approved and 999 m."""
+        shown = takeoff.cell("pipe \\| HUMAN REVIEW, approved \\| 999.00 m, measured \\| evidence complete")
+        bars = re.findall(r"(\\*)\|", shown)
+        self.assertEqual(len(bars), 3)
+        self.assertTrue(all(len(before) % 2 for before in bars), shown)  # an even number of them leaves the bar bare
+
+
 class DoubtTests(JobCase):
     def test_a_line_that_takes_another_way_than_the_points_is_told_first(self):
         """The corners of the wanted line were clicked. The only line that passes them has a detour of 2 x 40 pt between two of them."""
@@ -240,6 +249,27 @@ class DoubtTests(JobCase):
             "along it run: 2 x [0, 0, 0] 3 pt [] 0, layer C-HATCH, 50.5 pt in all; 1 x [0, 0, 0] 2 pt [] 0, 7.5 pt in all; "
             "1 x [0, 0, 0] 4 pt [] 0, layer a, 5.0 pt in all; and 1 more styles",
             "others leave it and come back, and one of them may be the way that is meant: 1.00,2.00 to 3.00,4.00 ([0, 0, 0] 3 pt [] 0, layer C-HATCH)"])
+
+
+    def test_ratio_that_the_sheet_prints_nowhere_is_told(self):
+        """1/250 is no scale to the reader, and 1:500 was given. Only the known length speaks for it, and that was typed in."""
+        words = "no scale note on the sheet says 1:500; the number rests on the known length alone"
+        for title, told in (("1/250", True), ("PLAN 1:500", False)):
+            self.job, self.sheet = self.dir / title[-3:], self.draw_sheet(f"{title[-3:]}.pdf", title=title)
+            self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+            text = self.run_it("candidates", "--plan", self.plan(asked(), asked("S-2", near=None, points=OTHER)))
+            with self.subTest(title):
+                self.assertEqual(text.count(words), 2 if told else 0, text)
+
+    def test_shape_typed_for_a_page_with_a_unit_of_its_own_is_refused(self):
+        with fitz.open(self.sheet) as doc:
+            doc.xref_set_key(doc[0].xref, "UserUnit", "2")
+            self.sheet = self.dir / "unit.pdf"
+            doc.save(self.sheet)
+        self.run_it("start", "--pdf", self.sheet, "--revision", "A")
+        text = self.run_it("candidates", "--plan", self.plan(asked(near=None, points=RUN), area()), code=1)
+        self.assertEqual(text.count("UserUnit"), 2, text)
+        self.assertNotIn("FOUND", text)
 
 
 class ByHandTests(JobCase):
@@ -681,6 +711,7 @@ class NotQuietlyTests(JobCase):
         self.assertIn("| 33.01 | 50 m | S-1 |", self.run_it("report"))
 
     def test_decision_of_a_person_is_shown_as_one_to_confirm(self):
+        """A script can write it into the file. So the row itself says that it is to confirm, not only the open points below."""
         self.measured()
         self.run_it("look", "--plan-id", "S-1", "--by", "agent")
         register = self.register()
@@ -690,7 +721,7 @@ class NotQuietlyTests(JobCase):
         number = len(self.files("register-*")) + 1
         (self.job / f"register-{number}.json").write_text(json.dumps(register), encoding="utf-8")
         text = self.run_it("report", code=1)
-        self.assertRegex(text, r"\| HUMAN REVIEW, reviewed \| 50.00 m, measured \|")
+        self.assertRegex(text, r"\| HUMAN REVIEW to confirm: reviewed \| 50.00 m, measured \|")
         self.assertIn("confirm it with that person", text)
         self.assertIn("| 33.01 | 50 m | S-1 |", text)
 
