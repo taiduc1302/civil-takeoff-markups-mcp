@@ -245,7 +245,7 @@ def scale_remarks(preview):
     if not preview["scale"] or not where.startswith(("nowhere", "only")):
         return []
     ratio, alone = f"1:{preview['scale']['resolved']['ratio']:g}", "; the number rests on the known length alone"
-    return [(f"no scale note on the sheet says {ratio}" if where.startswith("nowhere") else f"{ratio} is printed {where}") + alone]
+    return [(f"no readable scale note on the sheet says {ratio}" if where.startswith("nowhere") else f"{ratio} is printed {where}") + alone]
 
 
 def around(ring, box):
@@ -730,7 +730,7 @@ def adopt(args):
     if other := same_sheets(job.drawing, args.saved, pages):
         raise ValueError(f"the saved file: {'; '.join(other)}")
     known, wanted, lines, reports = {plan_name(row): status_of(row) for row in job.rows() if status_of(row) != "REJECTED-REWORK"}, [], [], {}
-    proposed = []
+    proposed, told = [], []
     for asked in plan["rows"]:
         marks = [mark for mark in saved["markups"] if mark["measurement_type"]
                  and without_operation(mark["subject"]).split() == asked["subject"].split()]
@@ -750,7 +750,7 @@ def adopt(args):
             continue
         if page not in reports:
             reports[page] = inspect_pdf(job.drawing, page_index=page, max_items=args.max_items)
-        scale, reasons, _ = given_shape(reports[page], mark["points"], mark["measurement_type"], plan.get("views"))
+        scale, reasons, remarks = given_shape(reports[page], mark["points"], mark["measurement_type"], plan.get("views"))
         if not reasons:
             row = given_row(asked, reports[page], job.source["revision"], mark["points"], scale, "GUI",
                             ADOPTED)
@@ -761,11 +761,12 @@ def adopt(args):
         if asked.get("printed") is not None:
             row["independent_evidence"] = copy.deepcopy(asked["printed"])
         wanted.append(row)
+        told += [f"look  {name}: {remark}" for remark in remarks]
     if not wanted:
         raise ValueError("no measurement to take over" + "".join(f"; {line}" for line in lines) + (
             f"; proposed already: {', '.join(proposed)}. To take the drawn line instead of the proposed one, send-back that row first" if proposed else ""))
     more, same_again = take_in(job, wanted, args.by, "Next: takeoff.py dry-run JOB, then readback with the same file", plan)
-    return lines + more, bool(lines) or same_again
+    return lines + told + more, bool(lines) or same_again
 
 
 def look(args):

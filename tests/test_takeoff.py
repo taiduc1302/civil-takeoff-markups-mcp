@@ -253,13 +253,16 @@ class DoubtTests(JobCase):
 
     def test_ratio_that_the_sheet_prints_nowhere_is_told(self):
         """1/250 is no scale to the reader, and 1:500 was given. Only the known length speaks for it, and that was typed in."""
-        words = "no scale note on the sheet says 1:500; the number rests on the known length alone"
+        words = "no readable scale note on the sheet says 1:500; the number rests on the known length alone"
         for title, told in (("1/250", True), ("PLAN 1:500", False)):
             self.job, self.sheet = self.dir / title[-3:], self.draw_sheet(f"{title[-3:]}.pdf", title=title)
             self.run_it("start", "--pdf", self.sheet, "--revision", "A")
             text = self.run_it("candidates", "--plan", self.plan(asked(), asked("S-2", near=None, points=OTHER)))
             with self.subTest(title):
                 self.assertEqual(text.count(words), 2 if told else 0, text)
+                file = self.saved(("DUCT | S-2 | synthetic", OTHER, "50.00 m"))
+                text = self.run_it("adopt", "--saved", file, "--by", "agent")
+                self.assertEqual(text.count("S-2: " + words), 1 if told else 0, text)
 
     def test_shape_typed_for_a_page_with_a_unit_of_its_own_is_refused(self):
         with fitz.open(self.sheet) as doc:
