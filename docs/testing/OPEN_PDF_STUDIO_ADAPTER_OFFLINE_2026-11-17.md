@@ -6,7 +6,7 @@ STATUS: EXPERIMENTAL / MOCK-TESTED ONLY. No actual Open PDF Studio process, Wind
 
 ## Delivered
 
-- tools/open_pdf_studio_adapter.py is a dependency-free **dry-run by default** backend plan for SYNTHETIC PDFs.
+- tools/open_pdf_studio_adapter.py is a **dry-run by default** backend plan for SYNTHETIC PDFs.
 - Exact PDF SHA-256, explicit revision, correct source/output separation, page index, separate scale reference, valid geometry, unique IDs and QA-only flags are checked before dispatch. Incorrect or ambiguous inputs fail closed.
 - Converts zero-based evidence page index to one-based documented vendor API page.
 - Documented upstream annotation kinds: measureDistance; measurePerimeter (open polyline); measureArea; count.
@@ -79,6 +79,10 @@ Also fixed, each with a test. The saved readback is now refused when
 - the vendor returned one annotation id for two features, or the annotation is on another page.
 
 Two counted features on the same geometry are refused before anything is sent.
+
+### Update 2026-12-26: independent review
+
+Each of these was accepted before and is refused now, with a test: a `page_index` that the PDF does not have, a `page_label` that is not the one of that page, an area whose outline crosses itself, a path that runs twice over the same stretch, and a saved annotation that does not say on which page it is. Page and label are read with PyMuPDF, so the dry run needs it now. Whether the real program reports the page of an annotation was not tested; if it does not, every readback is refused.
 
 All of this is still tested against a fake app. The agreement of the number with the geometry does not show that the geometry is on the right feature, and gates 1 to 5 above remain open.
 

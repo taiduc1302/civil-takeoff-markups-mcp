@@ -14,6 +14,7 @@ import math
 import re
 from pathlib import Path
 
+from markup_register import crosses_itself, drawn_twice
 from validate_evidence_register import utf8_output
 
 
@@ -56,6 +57,20 @@ def check_saved_number(action, plan_unit, measure, unit):
         raise AdapterRefusal(f"saved quantity of {action['id']} disagrees with the geometry and scale sent; REVIEW REQUIRED")
 
 
+def check_page(source, page_index, page_label):
+    """Refuse a page that the file does not have, or one that carries another label than the plan says."""
+    import fitz
+    try:
+        with fitz.open(source) as document:
+            labels = [page.get_label() or str(page.number + 1) for page in document]
+    except (RuntimeError, ValueError) as exc:
+        raise AdapterRefusal(f"the source cannot be read: {exc}") from exc
+    if page_index >= len(labels):
+        raise AdapterRefusal(f"the source has {len(labels)} page(s), and page_index counts from zero")
+    if labels[page_index] != page_label:
+        raise AdapterRefusal(f"page_index {page_index} has the label {labels[page_index]!r}, the plan says {page_label!r}")
+
+
 def plan_operations(plan):
     """Validate source identity and return safe proposed vendor operations.
 
@@ -95,6 +110,7 @@ def plan_operations(plan):
         raise AdapterRefusal("page_index must be nonnegative and zero-based")
     if not isinstance(plan.get("page_label"), str) or not plan["page_label"].strip():
         raise AdapterRefusal("page_label required")
+    check_page(source, plan["page_index"], plan["page_label"])
 
     ref = plan.get("scale_reference")
     if not isinstance(ref, dict) or not isinstance(ref.get("unit"), str) or ref["unit"] not in {"m", "mm", "ft"} or not finite_positive(ref.get("known_length")):
@@ -133,6 +149,10 @@ def plan_operations(plan):
         if len(set(coords)) < {"Length": 2, "Area": 3, "Count": 1}[typ]:
             raise AdapterRefusal(f"features[{i}] has degenerate geometry")
         expected = None  # what the geometry and scale give, in the plan unit; no count is implied by a marker
+        if typ != "Count" and drawn_twice(typ, coords):
+            raise AdapterRefusal(f"features[{i}] runs twice over the same stretch")
+        if typ == "Area" and crosses_itself(coords):
+            raise AdapterRefusal(f"features[{i}] has an outline that crosses itself")
         if typ == "Length":
             expected = sum(math.dist(p, q) for p, q in zip(coords, coords[1:])) / ppu
         if typ == "Area":
@@ -218,7 +238,9 @@ def execute_synthetic(operations, app_factory):
                 raise AdapterRefusal(f"saved readback missing annotation {feature_id}; REVIEW REQUIRED")
             if value.get("type") != action["type"]:
                 raise AdapterRefusal(f"saved annotation type changed for {feature_id}; REVIEW REQUIRED")
-            if value.get("page", action["page"]) != action["page"]:
+            if value.get("page") is None:
+                raise AdapterRefusal(f"saved annotation for {feature_id} does not say on which page it is; REVIEW REQUIRED")
+            if value["page"] != action["page"]:
                 raise AdapterRefusal(f"saved annotation for {feature_id} is on another page; REVIEW REQUIRED")
             # Count marker presence is not proof of a counted quantity.
             if action["type"] == "count":
@@ -264,7 +286,7 @@ def main(argv=None):
             result = ops
         print(json.dumps(result, indent=2))
         return 0
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, ImportError) as exc:
         print(f"REVIEW REQUIRED: {exc}")
         return 2
 

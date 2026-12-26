@@ -6,8 +6,13 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import fitz
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from open_pdf_studio_adapter import AdapterRefusal, execute_synthetic, plan_operations
+
+
+ABSENT = object()  # a field that the vendor does not report
 
 
 class FakeAnnotations:
@@ -63,7 +68,11 @@ class AdapterTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.source = Path(self.tmp.name) / "synthetic_plan.pdf"
         self.target = Path(self.tmp.name) / "synthetic_marked.pdf"
-        self.source.write_bytes(b"%PDF-1.7\n% synthetic PDF placeholder")
+        with fitz.open() as doc:
+            for _ in range(2):
+                doc.new_page(width=600, height=400)
+            doc.set_page_labels([{"startpage": 0, "prefix": "SYN-C-", "style": "D", "firstpagenum": 101}])
+            doc.save(self.source)
         self.plan = {
             "synthetic_fixture": True, "source_pdf": str(self.source), "output_pdf": str(self.target),
             "source_sha256": hashlib.sha256(self.source.read_bytes()).hexdigest(),
@@ -191,7 +200,7 @@ class AdapterTests(unittest.TestCase):
         """Execute against a fake vendor whose saved annotations carry the `reported` fields."""
         class ReportingAnnotations(FakeAnnotations):
             def get(self, native_id):
-                return dict(super().get(native_id), **reported)
+                return {key: value for key, value in dict(super().get(native_id), **reported).items() if value is not ABSENT}
         class ReportingDoc(FakeDoc):
             def __init__(self, store, path):
                 super().__init__(store, path)
@@ -269,6 +278,23 @@ class AdapterTests(unittest.TestCase):
         with self.assertRaisesRegex(AdapterRefusal, "same annotation"):
             execute_synthetic(plan_operations(plan), lambda: SameIdApp({}))
         self.assertFalse(self.target.exists())
+
+    def test_shape_whose_number_would_be_wrong_is_refused(self):
+        """The vendor adds up the same way, so its number would agree with the wrong one."""
+        pipe, area = self.plan["features"][:2]
+        for feature, words in ((dict(area, points=[[100, 100], [400, 300], [400, 100], [100, 250]]), "crosses itself"),
+                               (dict(pipe, points=[[50, 50], [150, 50], [50, 50]]), "twice over the same stretch")):
+            with self.subTest(words), self.assertRaisesRegex(AdapterRefusal, words):
+                plan_operations(dict(self.plan, features=[feature]))
+
+    def test_page_and_label_have_to_be_those_of_the_file(self):
+        for change, words in (({"page_index": 7}, "has 2 page"), ({"page_index": 1}, "label"), ({"page_label": "SYN-C-108"}, "label")):
+            with self.subTest(change), self.assertRaisesRegex(AdapterRefusal, words):
+                plan_operations(dict(self.plan, **change))
+
+    def test_saved_annotation_that_does_not_name_its_page_is_refused(self):
+        with self.assertRaisesRegex(AdapterRefusal, "does not say on which page"):
+            self.run_with_readback(self.plan["features"][:1], {"measureValue": 10.0, "measureUnit": "m", "page": ABSENT})
 
     def test_counted_features_must_not_repeat_the_same_geometry(self):
         pipe, area = self.plan["features"][:2]
